@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
+import com.folio.launcher.data.OpenCodeClient
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.Ranking
@@ -92,6 +93,23 @@ fun SettingsScreen(
     // state catches up a frame later; until then the row would ask for the address again).
     var openCodeBadAddress by remember { mutableStateOf(false) }
     var openCodeAddressPasted by remember { mutableStateOf(false) }
+    // The password just pasted: it leaves the clipboard once OpenCode has read it, as Jev's key
+    // does above, and stays there when the check is refused so it can be pasted again.
+    var openCodePasswordPasted by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.openCodeLink) {
+        val password = openCodePasswordPasted ?: return@LaunchedEffect
+        when (state.openCodeLink) {
+            OpenCodeLink.Ok -> {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                val clip = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                // Only while the clip is still that password: anything copied since stays.
+                if (clip != null && clip.trim() == password) clipboard.clearPrimaryClip()
+                openCodePasswordPasted = null
+            }
+            OpenCodeLink.Checking -> Unit
+            else -> openCodePasswordPasted = null
+        }
+    }
     LaunchedEffect(state.brain) {
         val key = pendingKey ?: return@LaunchedEffect
         when (state.brain) {
@@ -261,17 +279,23 @@ fun SettingsScreen(
                 // The clip's own text only, as the Jev row above: never a URI clip's stream.
                 val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
                     ?.getItemAt(0)?.text?.toString().orEmpty()
-                if (!openCodeAddressPasted && !state.openCodeAddressSet) {
+                if (OpenCodeClient.parseAddress(text) != null) {
+                    // An https address is always the address, whatever the row was asking for;
+                    // a different one takes the saved password with the old host.
                     openCodeAddressPasted = onSetOpenCodeAddress(text)
                     openCodeBadAddress = !openCodeAddressPasted
-                } else if (
-                    state.openCodeLink == OpenCodeLink.NotSet ||
-                    state.openCodeLink == OpenCodeLink.Unauthorized
-                ) {
-                    // No password saved yet, or the last one refused: the tap means the password.
+                } else if (text.contains("://")) {
+                    // A scheme that isn't https, or a URL with a path: never a password.
+                    openCodeBadAddress = true
+                } else if (text.isNotBlank()) {
                     onSetOpenCodePassword(text)
+                    openCodePasswordPasted = text.trim()
                     openCodeBadAddress = false
-                } else {
+                } else if (
+                    state.openCodeLink != OpenCodeLink.NotSet &&
+                    state.openCodeLink != OpenCodeLink.Unauthorized
+                ) {
+                    // Nothing to paste and both saved: ask again with the password already kept.
                     onRetryOpenCode()
                 }
             }

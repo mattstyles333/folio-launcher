@@ -2,6 +2,7 @@ package com.folio.launcher.data
 
 import android.os.SystemClock
 import com.folio.hermes.telemetry.Telemetry
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -11,11 +12,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 /** What one read of the OpenCode server found: a board, or why there isn't one. */
 data class SessionFetch(val link: OpenCodeLink, val board: SessionBoard?)
@@ -24,6 +28,10 @@ data class SessionFetch(val link: OpenCodeLink, val board: SessionBoard?)
  * Read-only GETs against the user's own OpenCode server, over the https address and password
  * pasted in Settings (contract folio-opencode-sessions §1, §3). The password goes only into the
  * Authorization header: never a log, an event attribute, an exception message or [toString].
+ *
+ * Holds the parents it has already looked up, so it is meant to outlive one read: the ViewModel
+ * keeps the instance for as long as the address and password stay the same, and runs one read at
+ * a time (the cache is not safe to touch from two coroutines).
  */
 class OpenCodeClient(baseUrl: String, private val password: String) {
     private val base = baseUrl.trim().trimEnd('/')
@@ -31,6 +39,16 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** Built once; [password] itself is never held in anything that prints. */
     private val auth: String = "Basic " + Base64.getEncoder()
         .encodeToString("$AUTH_USER:$password".toByteArray(Charsets.UTF_8))
+
+    /**
+     * id -> parentID for every lookup that landed (null = it is a root). Gone ids (404) are never
+     * kept, and the map is bounded: a few hundred ids is every session this phone will ever see.
+     */
+    private val parentCache = HashMap<String, String?>()
+
+    /** True when this client already reads [address] with [password]: keep it, and its cache. */
+    fun serves(address: String, password: String): Boolean =
+        base == address.trim().trimEnd('/') && this.password == password
 
     /**
      * One tick: the roots list, the active map and the in-flight jobs, the GETs rule 1 needs, then
@@ -54,24 +72,24 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
     private suspend fun tick(): SessionFetch {
         val rows = LinkedHashMap<String, SessionRow>()
-        /** Rule 1's child → parent edges: null is a root, absent is unresolved. */
+        /** Rule 1's child → parent edges this tick: null is a root, absent is unresolved. */
         val parents = HashMap<String, String?>()
+        val gate = Semaphore(MAX_IN_FLIGHT)
 
-        val roots = fetchJson<SessionListResponse>(ROOTS, "roots")
-        for (dto in roots.data) {
+        for (dto in fetchRoots()) {
             dto.toRow()?.let { rows[it.id] = it }
-            if (dto.id.isNotEmpty()) parents[dto.id] = dto.parentID
+            parents[dto.id] = dto.parentID
         }
 
         // Independent, so together.
-        val (activeBody, jobBody) = coroutineScope {
-            val active = async { fetchJson<ActiveResponse>(ACTIVE, "active") }
-            val jobs = async { fetchJson<JobResponse>(JOBS, "jobs") }
-            active.await() to jobs.await()
+        val (activeBody, jobDtos) = coroutineScope {
+            val activeReply = async { fetchJson(ACTIVE, "active") }
+            val jobReply = async { fetchJobs() }
+            activeReply.await() to jobReply.await()
         }
         // Rule 9: only "running" counts; an unknown type is not running.
         val activeIds = activeBody.data.filterValues { it.type == RUNNING }.keys.toSet()
-        val jobs = jobBody.data
+        val jobs = jobDtos
             .filter { it.status == null || it.status == RUNNING }
             .mapNotNull { job ->
                 val parent = job.sessionID ?: return@mapNotNull null
@@ -87,16 +105,21 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             seeds += job.parentId
             seeds += job.childId
         }
-        resolveParents(seeds.filter { it !in parents }, rows, parents)
+        resolveParents(seeds.toList(), rows, parents, gate)
 
-        // Contract §3: probe the working ids and the roots they roll up to, at most 8 sessions,
-        // at most 4 requests in flight.
-        val rootsWithWork = seeds.mapNotNull { SessionRules.rootOf(it, parents) }.distinct()
-        val probing = (rootsWithWork + seeds.filter { it in parents }).distinct().take(PROBES_MAX)
+        // Contract §3: probe the working sessions and the roots they roll up to, at most 8 sessions,
+        // at most 4 requests in flight. Active ids first, then job children, then the roots: a
+        // child's question is the one the tap wants to open.
+        val probing = LinkedHashSet<String>()
+        for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) probing += id
+        for (job in jobs) if (SessionRules.rootOf(job.childId, parents) != null) probing += job.childId
+        for (id in seeds) {
+            val root = SessionRules.rootOf(id, parents) ?: continue
+            probing += root
+        }
         val pending = HashMap<String, Boolean>()
         coroutineScope {
-            val gate = Semaphore(4)
-            probing.map { id ->
+            probing.take(PROBES_MAX).map { id ->
                 async {
                     val form = gate.withPermit { get("/api/session/$id/form", "form") }
                     val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
@@ -122,61 +145,109 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /**
-     * Rule 1's fallback: the job map knows some parents, a cached `GET /api/session/<id>` the rest.
-     * Unknown, looped or too-deep ids are left out of [parents], so the board drops them.
+     * Rule 1's fallback: the job map knows some parents, this client's cache the ones it looked up
+     * before, a `GET /api/session/<id>` the rest — at most [PARENT_GETS_MAX] this tick, under the
+     * read gate. A refused read stops the tick; unknown, gone, looped or too-deep ids stay out of
+     * [parents], so the board drops them rather than guessing.
      */
     private suspend fun resolveParents(
         ids: List<String>,
         rows: MutableMap<String, SessionRow>,
         parents: MutableMap<String, String?>,
+        gate: Semaphore,
     ) {
-        var frontier = ids.distinct()
+        for (id in ids) recall(id, parents)
+        var frontier = ids.distinct().filter { it !in parents }
+        var issued = 0
         var hops = 0
-        while (frontier.isNotEmpty() && hops < SessionRules.MAX_HOPS) {
-            val next = ArrayList<String>()
-            for (id in frontier) {
-                if (id in parents) continue
-                when (val reply = get("/api/session/$id", "session")) {
+        while (frontier.isNotEmpty() && hops < SessionRules.MAX_HOPS && issued < PARENT_GETS_MAX) {
+            currentCoroutineContext().ensureActive()
+            val batch = frontier.take(PARENT_GETS_MAX - issued)
+            issued += batch.size
+            val replies = coroutineScope {
+                batch.map { id -> async { gate.withPermit { get("/api/session/$id", "session") } } }.awaitAll()
+            }
+            val next = LinkedHashSet<String>()
+            for (index in batch.indices) {
+                when (val reply = replies[index]) {
                     is Reply.Body -> {
                         val dto = parseSession(reply.text) ?: continue
                         if (dto.id.isEmpty()) continue
                         parents[dto.id] = dto.parentID
+                        remember(dto.id, dto.parentID)
                         dto.toRow()?.let { rows[it.id] = it }
                         val parent = dto.parentID
-                        if (parent != null && parent !in parents) next += parent
+                        if (parent != null) {
+                            // A parent looked up before needs no second GET.
+                            recall(parent, parents)
+                            if (parent !in parents) next += parent
+                        }
                     }
                     Reply.Unauthorized -> throw AuthFailure()
-                    // A 404 is an id still in the active map but gone: dropped (contract §1).
+                    // A 404 is an id still in the active map but gone: dropped, and never cached (contract §1).
                     Reply.Gone, Reply.Failed -> Unit
                 }
             }
-            frontier = next.distinct()
+            frontier = next.toList()
             hops++
         }
     }
 
-    private suspend fun get(path: String, label: String): Reply = try {
-        withContext(Dispatchers.IO) {
-            val conn = open(path)
-            try {
-                when (val status = conn.responseCode) {
-                    in 200..299 -> Reply.Body(conn.inputStream.bufferedReader().use { it.readText() })
-                    401 -> Reply.Unauthorized
-                    404 -> Reply.Gone
-                    else -> {
-                        Telemetry.warn("opencode.error", null, mapOf("call" to label, "http_status" to status))
-                        Reply.Failed
+    /** Copies whatever this client already knows about [id] into this tick's [parents]. */
+    private fun recall(id: String, parents: MutableMap<String, String?>) {
+        if (id !in parents && parentCache.containsKey(id)) parents[id] = parentCache[id]
+    }
+
+    /** Successful lookups only, bounded; past the bound it starts over. */
+    private fun remember(id: String, parent: String?) {
+        if (parentCache.size >= PARENT_CACHE_MAX) parentCache.clear()
+        parentCache[id] = parent
+    }
+
+    private suspend fun get(path: String, label: String): Reply {
+        // A cancelled read stops at the next request, not after the whole tick.
+        currentCoroutineContext().ensureActive()
+        return try {
+            withContext(Dispatchers.IO) {
+                val conn = open(path)
+                try {
+                    when (val status = conn.responseCode) {
+                        in 200..299 -> readBody(conn, label)
+                        401 -> Reply.Unauthorized
+                        404 -> Reply.Gone
+                        else -> {
+                            Telemetry.warn("opencode.error", null, mapOf("call" to label, "http_status" to status))
+                            Reply.Failed
+                        }
                     }
+                } finally {
+                    conn.disconnect()
                 }
-            } finally {
-                conn.disconnect()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Telemetry.warn("opencode.error", null, mapOf("call" to label, "type" to e.javaClass.simpleName))
+            Reply.Failed
+        }
+    }
+
+    /** A body past [MAX_BODY_BYTES] isn't a session list: nothing is parsed from it. */
+    private fun readBody(conn: HttpURLConnection, label: String): Reply {
+        val out = ByteArrayOutputStream()
+        conn.inputStream.use { stream ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                if (out.size() > MAX_BODY_BYTES) {
+                    Telemetry.warn("opencode.error", null, mapOf("call" to label, "type" to "body_too_large"))
+                    return Reply.Failed
+                }
             }
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Telemetry.warn("opencode.error", null, mapOf("call" to label, "type" to e.javaClass.simpleName))
-        Reply.Failed
+        return Reply.Body(out.toString(Charsets.UTF_8.name()))
     }
 
     private fun open(path: String): HttpURLConnection =
@@ -184,18 +255,34 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             connectTimeout = CONNECT_MS
             readTimeout = READ_MS
             requestMethod = "GET"
+            // A proxy's login redirect must read as a failure, never be parsed as a session.
+            instanceFollowRedirects = false
             setRequestProperty("Authorization", auth)
             setRequestProperty("Accept", "application/json")
         }
 
-    private suspend inline fun <reified T> fetchJson(path: String, label: String): T =
+    private suspend fun fetchJson(path: String, label: String): ActiveResponse =
         when (val reply = get(path, label)) {
             is Reply.Body -> try {
-                json.decodeFromString<T>(reply.text)
+                json.decodeFromString<ActiveResponse>(reply.text)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 throw ReadFailure()
             }
+            Reply.Unauthorized -> throw AuthFailure()
+            else -> throw ReadFailure()
+        }
+
+    private suspend fun fetchRoots(): List<SessionDto> =
+        when (val reply = get(ROOTS, "roots")) {
+            is Reply.Body -> parseSessions(reply.text)
+            Reply.Unauthorized -> throw AuthFailure()
+            else -> throw ReadFailure()
+        }
+
+    private suspend fun fetchJobs(): List<JobDto> =
+        when (val reply = get(JOBS, "jobs")) {
+            is Reply.Body -> parseJobs(reply.text)
             Reply.Unauthorized -> throw AuthFailure()
             else -> throw ReadFailure()
         }
@@ -206,6 +293,26 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         throw e
     } catch (e: Exception) {
         null
+    }
+
+    /** One bad row (an explicit null, a wrong type) is dropped; the rest of the list is kept. */
+    private fun parseSessions(body: String): List<SessionDto> =
+        rowsOf(body).mapNotNull { row ->
+            runCatching { json.decodeFromString<SessionDto>(row.toString()) }
+                .getOrNull()
+                ?.takeIf { it.id.isNotEmpty() }
+        }
+
+    /** As [parseSessions]: a job that doesn't decode is dropped, the others are read. */
+    private fun parseJobs(body: String): List<JobDto> =
+        rowsOf(body).mapNotNull { row -> runCatching { json.decodeFromString<JobDto>(row.toString()) }.getOrNull() }
+
+    private fun rowsOf(body: String): List<JsonElement> = try {
+        json.decodeFromString<RowsResponse>(body).data
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw ReadFailure()
     }
 
     private sealed interface Reply {
@@ -235,12 +342,19 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val CONNECT_MS = 4_000
         private const val READ_MS = 5_000
         private const val PROBES_MAX = 8
+        private const val PARENT_GETS_MAX = 8
+        private const val PARENT_CACHE_MAX = 400
+        private const val MAX_IN_FLIGHT = 4
+        private const val MAX_BODY_BYTES = 1_048_576
 
         private const val ROOTS = "/api/session?parentID=null&order=desc&limit=12"
         private const val ACTIVE = "/api/session/active"
         private const val JOBS = "/api/experimental/job"
 
-        private val json = Json { ignoreUnknownKeys = true }
+        private val json = Json {
+            ignoreUnknownKeys = true
+            coerceInputValues = true
+        }
 
         /**
          * The base URL a pasted address means: https, a host and an optional port, nothing else.
@@ -263,11 +377,11 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 }
 
 @Serializable
-internal data class SessionListResponse(val data: List<SessionDto> = emptyList())
-
-/** `GET /api/session/<id>` answers `{"data":Session}` (probed live 2026-11-29). */
-@Serializable
 internal data class SessionResponse(val data: SessionDto? = null)
+
+/** `{"data":[...]}` with the rows left whole: one row that doesn't fit is dropped later, not here. */
+@Serializable
+internal data class RowsResponse(val data: List<JsonElement> = emptyList())
 
 @Serializable
 internal data class SessionDto(
@@ -314,9 +428,6 @@ internal data class ActiveResponse(val data: Map<String, ActiveDto> = emptyMap()
 
 @Serializable
 internal data class ActiveDto(val type: String? = null)
-
-@Serializable
-internal data class JobResponse(val data: List<JobDto> = emptyList())
 
 @Serializable
 internal data class JobDto(

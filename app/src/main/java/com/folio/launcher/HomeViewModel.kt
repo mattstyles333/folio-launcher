@@ -54,6 +54,7 @@ import com.folio.launcher.onboarding.AccessScreen
 import com.folio.launcher.onboarding.AccessWalk
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -73,6 +74,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -153,6 +155,12 @@ class HomeViewModel(
     /** The OpenCode read in flight, and when the last one started (elapsedRealtime). */
     private var openCodeJob: Job? = null
     private var openCodeCheckedAt: Long? = null
+
+    /** The client for the saved address and password, so its parent cache outlives one read. */
+    private var openCodeClient: OpenCodeClient? = null
+
+    /** One OpenCode read at a time: the client's parent cache isn't safe to share between reads. */
+    private val openCodeLock = Mutex()
 
     /** Hermes Live signed in or out: check again now, not on the next resume. */
     private val hermesObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -745,8 +753,20 @@ class HomeViewModel(
     fun setOpenCodeAddress(text: String): Boolean {
         val url = OpenCodeClient.parseAddress(text) ?: return false
         viewModelScope.launch {
-            prefsStore.update { it.copy(openCodeUrl = url) }
-            refreshOpenCode(force = true)
+            val saved = prefsStore.data.first().openCodeUrl
+            // A new host can't be read with the old password: forget it, and its board, and ask again.
+            val moved = saved.isNotEmpty() && saved != url
+            prefsStore.update { prefs ->
+                if (moved) prefs.copy(openCodeUrl = url, openCodePassword = "") else prefs.copy(openCodeUrl = url)
+            }
+            if (moved) {
+                openCodeJob?.cancel()
+                openCodeClient = null
+                openCodeCheckedAt = null
+                extra.update { it.copy(openCodeLink = null, openCode = null) }
+            } else {
+                refreshOpenCode(force = true)
+            }
         }
         return true
     }
@@ -767,38 +787,72 @@ class HomeViewModel(
     /** Hold on Settings' OpenCode row: both go. */
     fun clearOpenCode() {
         openCodeJob?.cancel()
-        extra.value = extra.value.copy(openCodeLink = null, openCode = null)
+        openCodeClient = null
+        openCodeCheckedAt = null
+        extra.update { it.copy(openCodeLink = null, openCode = null) }
         viewModelScope.launch { prefsStore.update { it.copy(openCodeUrl = "", openCodePassword = "") } }
     }
 
     /**
      * One read of the user's own OpenCode server: on start at most once a minute, or now for a
-     * paste. Address and password both set, or no request goes out at all.
+     * paste. A refused password isn't sent again until the address or password changes (contract
+     * §3), so a plain start leaves it alone. Address and password both set, or no request at all.
      */
     private fun refreshOpenCode(force: Boolean) {
         if (force) {
             openCodeJob?.cancel()
-        } else if (openCodeJob?.isActive == true) {
-            return
+        } else {
+            if (openCodeJob?.isActive == true) return
+            if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
         }
         val now = SystemClock.elapsedRealtime()
         val last = openCodeCheckedAt
         if (!force && last != null && now - last < OPENCODE_RECHECK_MS) return
         openCodeCheckedAt = now
         openCodeJob = viewModelScope.launch {
-            val prefs = prefsStore.data.first()
-            if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
-                extra.value = extra.value.copy(openCodeLink = null)
-                return@launch
+            try {
+                openCodeLock.withLock {
+                    val prefs = prefsStore.data.first()
+                    if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
+                        extra.update { it.copy(openCodeLink = null, openCode = null) }
+                        return@withLock
+                    }
+                    // Both set: Settings says Checking until the read lands.
+                    extra.update { it.copy(openCodeLink = null) }
+                    val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch()
+                    // A paste while the read was on its way has its own read: this one's rows are
+                    // another server's now.
+                    val latest = prefsStore.data.first()
+                    if (latest.openCodeUrl != prefs.openCodeUrl ||
+                        latest.openCodePassword != prefs.openCodePassword
+                    ) {
+                        return@withLock
+                    }
+                    extra.update {
+                        it.copy(
+                            openCodeLink = fetch.link,
+                            // Never another server's rows, nor a refused password's.
+                            openCode = when (fetch.link) {
+                                OpenCodeLink.Ok -> fetch.board
+                                OpenCodeLink.Unauthorized -> null
+                                else -> it.openCode
+                            },
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                extra.update { it.copy(openCodeLink = OpenCodeLink.Unreachable) }
             }
-            // Both set: Settings says Checking until the read lands.
-            extra.value = extra.value.copy(openCodeLink = null)
-            val fetch = OpenCodeClient(prefs.openCodeUrl, prefs.openCodePassword).fetch()
-            extra.value = extra.value.copy(
-                openCodeLink = fetch.link,
-                openCode = fetch.board ?: extra.value.openCode,
-            )
         }
+    }
+
+    /** The one client for [url] and [password]: a different pair replaces it, and its parent cache. */
+    private fun clientFor(url: String, password: String): OpenCodeClient {
+        val cached = openCodeClient
+        if (cached != null && cached.serves(url, password)) return cached
+        return OpenCodeClient(url, password).also { openCodeClient = it }
     }
 
     fun skipRole() {
