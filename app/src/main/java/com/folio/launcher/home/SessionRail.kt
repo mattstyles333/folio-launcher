@@ -71,9 +71,12 @@ private const val SweepStagger = 0.12f
  *
  * One gesture per target, as `PlaybackStrip` does: `detectTapGestures` decides tap or hold in the
  * same coroutine, so a hold never also opens and there is no second hold to fire. The rail's root
- * is a pointer-input node of its own that consumes nothing, so a press in a gap belongs to the rail
- * and never reaches the print's taps, swipe or pull underneath, while each target's gesture still
- * runs. `dim` is the clock cluster's Silent dim.
+ * is a pointer-input node of its own: it takes a press no target took and holds it (the ringer's
+ * long-press), so a press anywhere on the rail belongs to the rail and never reaches the print's
+ * taps, swipe or pull underneath, while each target's gesture still runs. A target's own detector
+ * consumes its down first — a child's Main pass runs before the root's — so the root skips that
+ * press and never doubles its hold, and a tap in a gap does nothing. `dim` is the clock cluster's
+ * Silent dim.
  */
 @Composable
 fun SessionRail(
@@ -100,11 +103,11 @@ fun SessionRail(
         modifier = modifier
             .onGloballyPositioned { railAt.value = it.positionInRoot() }
             .pointerInput(Unit) {
-                // The rail's surface: it takes the press (so nothing behind it hears it) and lets
-                // every event through untouched to the target whose gesture runs the press.
-                awaitPointerEventScope {
-                    while (true) awaitPointerEvent()
-                }
+                // The rail's surface: it takes the press (so nothing behind it hears it) and a hold
+                // in a gap is the ringer's, reported in the rail's own space; a tap in a gap does
+                // nothing. Its awaitFirstDown skips a down a target consumed, and a child's Main
+                // pass runs before this node's, so a target's own hold is never doubled here.
+                detectTapGestures(onLongPress = { down -> holdNow.value(down) })
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
