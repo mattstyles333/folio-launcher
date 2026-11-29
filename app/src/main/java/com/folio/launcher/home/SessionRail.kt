@@ -97,7 +97,7 @@ fun SessionRail(
                 ) { onOpen(first.openId) },
         )
         Spacer(Modifier.height(6.dp))
-        Row(horizontalAlignment = Alignment.CenterVertically) {
+        Row {
             for ((index, session) in sessions.withIndex()) {
                 val age = remember(session, readAtMs) { SessionRules.ageMs(readAtMs, session.sinceMs) }
                 Capsule(
