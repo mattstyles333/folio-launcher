@@ -55,8 +55,25 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** The asks the last probe found, kept for the sessions a probe-skipping tick still probes. */
     private val pendingAsks = HashMap<String, Boolean>()
 
-    /** The active and job ids of the last tick: the roots list is due when those changed. */
+    /** The active and job ids of the last tick: the roots list and the asks are due when those changed. */
     private var lastIds: Set<String>? = null
+
+    /** Set by [startSchedule] and an id-set change; cleared only by a roots read that landed (§3). */
+    private var rootsDue = true
+
+    /** Set by [startSchedule] and an id-set change; cleared only by a probe pass that landed (§3). */
+    private var probesDue = true
+
+    /** True once a roots list has landed since [startSchedule]: no board from a list that hasn't. */
+    private var rootsReady = false
+
+    /** The last read's outcome, so a failure is reported when the link changes into it, not per tick. */
+    @Volatile
+    private var lastLink: OpenCodeLink? = null
+
+    /** Why the last failed read failed, for that one event: a call and a code or type, never a URL. */
+    @Volatile
+    private var lastFail: Map<String, String>? = null
 
     /** True when this client already reads [address] with [password]: keep it, and its cache. */
     fun serves(address: String, password: String): Boolean =
@@ -66,6 +83,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     fun startSchedule() {
         reads = 0
         lastIds = null
+        rootsDue = true
+        probesDue = true
+        rootsReady = false
     }
 
     /**
@@ -75,23 +95,43 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * cancellation, and an address or password not set makes no request at all.
      */
     suspend fun fetch(): SessionFetch = withContext(Dispatchers.IO) {
-        if (base.isEmpty() || password.isEmpty()) return@withContext SessionFetch(OpenCodeLink.NotSet, null)
-        try {
+        if (base.isEmpty() || password.isEmpty()) {
+            lastLink = OpenCodeLink.NotSet
+            return@withContext SessionFetch(OpenCodeLink.NotSet, null)
+        }
+        val outcome = try {
             tick()
         } catch (e: CancellationException) {
+            // Folio stopped, or a new poll replaced this one: not a failure, and nothing to report.
             throw e
         } catch (e: AuthFailure) {
-            Telemetry.warn("opencode.error", null, mapOf("call" to "auth", "http_status" to 401))
+            lastFail = mapOf("call" to "auth", "http_status" to "401")
             SessionFetch(OpenCodeLink.Unauthorized, null)
         } catch (e: Exception) {
-            Telemetry.warn("opencode.error", null, mapOf("call" to "board", "type" to e.javaClass.simpleName))
+            lastFail = lastFail ?: mapOf("call" to "board", "type" to e.javaClass.simpleName)
             SessionFetch(OpenCodeLink.Unreachable, null)
         }
+        noteLink(outcome.link)
+        outcome
+    }
+
+    /**
+     * Telemetry (contract §3, names and codes only): one event when the link changes into a failure,
+     * not one per failed GET — with a 5 s poll a dead server used to report every few seconds. Ok and
+     * NotSet say nothing, and a read cancelled because Folio stopped never gets here.
+     */
+    private fun noteLink(link: OpenCodeLink) {
+        val failed = link == OpenCodeLink.Unreachable || link == OpenCodeLink.Unauthorized
+        if (failed && link != lastLink) {
+            Telemetry.warn("opencode.error", null, lastFail ?: mapOf("call" to "board"))
+        }
+        lastLink = link
     }
 
     private suspend fun tick(): SessionFetch {
         val index = reads
         reads++
+        lastFail = null
         /** Rule 1's child → parent edges this tick: null is a root, absent is unresolved. */
         val parents = HashMap<String, String?>()
         val gate = Semaphore(MAX_IN_FLIGHT)
@@ -121,13 +161,18 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             ids += job.parentId
             ids += job.childId
         }
-        val idsChanged = lastIds?.let { it != ids } ?: false
+        if (lastIds != null && lastIds != ids) {
+            // Another set of running sessions can bring new roots and new asks: read both again.
+            rootsDue = true
+            probesDue = true
+        }
         lastIds = ids
 
-        // Contract §3: the roots list on the first tick, when the ids changed, and every 6th tick.
-        // The other ticks build the board from the roots read before this one.
+        // Contract §3: the roots list on the first tick, when the ids changed and every 6th tick —
+        // and again on the tick after one that didn't land, so a failed first read costs one GET
+        // rather than a 30 s blind spell. The other ticks use the roots read before this one.
         val rows = LinkedHashMap<String, SessionRow>()
-        if (index == 0 || idsChanged || index % ROOTS_EVERY == 0) {
+        if (rootsDue || index % ROOTS_EVERY == 0) {
             val fresh = LinkedHashMap<String, SessionRow>()
             for (dto in fetchRoots()) {
                 dto.toRow()?.let { fresh[it.id] = it }
@@ -137,7 +182,14 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             rootRows.clear()
             rootRows.putAll(fresh)
             rows.putAll(fresh)
+            rootsDue = false
+            rootsReady = true
         } else {
+            if (!rootsReady) {
+                // Contract §3: never a board off a roots list that hasn't been read since the start.
+                lastFail = mapOf("call" to "roots", "type" to "no_roots")
+                return SessionFetch(OpenCodeLink.Unreachable, null)
+            }
             rows.putAll(rootRows)
             // Everything the roots list holds is a root.
             for (id in rootRows.keys) parents.putIfAbsent(id, null)
@@ -152,8 +204,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         resolveParents(seeds.toList(), rows, parents, gate)
 
         // Contract §3: probe the working sessions and the roots they roll up to, at most 8 sessions,
-        // at most 4 requests in flight, on the first and every 3rd tick. Active ids first, then job
-        // children, then the roots: a child's question is the one the tap wants to open.
+        // at most 4 requests in flight, on the first and every 3rd tick — and again after a pass
+        // that didn't land. Active ids first, then job children, then the roots: a child's question
+        // is the one the tap wants to open.
         val probing = LinkedHashSet<String>()
         for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) probing += id
         for (job in jobs) if (SessionRules.rootOf(job.childId, parents) != null) probing += job.childId
@@ -162,7 +215,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             probing += root
         }
         val pending = HashMap<String, Boolean>()
-        if (index == 0 || index % PROBES_EVERY == 0) {
+        if (probesDue || index % PROBES_EVERY == 0) {
             coroutineScope {
                 probing.take(PROBES_MAX).map { id ->
                     async {
@@ -176,6 +229,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             }
             pendingAsks.clear()
             pendingAsks.putAll(pending)
+            probesDue = false
         } else {
             // The asks the last probe found, for the sessions still being probed: skipping a probe
             // keeps a waiting question on the board rather than dropping it for a tick.
@@ -268,7 +322,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         401 -> Reply.Unauthorized
                         404 -> Reply.Gone
                         else -> {
-                            Telemetry.warn("opencode.error", null, mapOf("call" to label, "http_status" to status))
+                            // Kept for the one event [noteLink] may send, never sent from here: a
+                            // 5 s poll would report a dead server every few seconds.
+                            lastFail = mapOf("call" to label, "http_status" to status.toString())
                             Reply.Failed
                         }
                     }
@@ -279,7 +335,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Telemetry.warn("opencode.error", null, mapOf("call" to label, "type" to e.javaClass.simpleName))
+            lastFail = mapOf("call" to label, "type" to e.javaClass.simpleName)
             Reply.Failed
         }
     }
@@ -294,7 +350,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 if (read < 0) break
                 out.write(buffer, 0, read)
                 if (out.size() > MAX_BODY_BYTES) {
-                    Telemetry.warn("opencode.error", null, mapOf("call" to label, "type" to "body_too_large"))
+                    lastFail = mapOf("call" to label, "type" to "body_too_large")
                     return Reply.Failed
                 }
             }

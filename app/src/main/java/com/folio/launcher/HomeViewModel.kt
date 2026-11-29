@@ -59,7 +59,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -818,6 +820,13 @@ class HomeViewModel(
         // Contract §3: only while Folio is started. A paste while stopped is read on the next start.
         if (!started) return
         if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
+        // A board outlives a stop only inside the 60 s hold: older than that, it goes before the
+        // first read, so home doesn't show yesterday's sessions while the link is being re-read.
+        val okAt = openCodeOkAt
+        if (okAt == null || SystemClock.elapsedRealtime() - okAt > OPENCODE_HOLD_MS) {
+            openCodeOkAt = null
+            extra.update { it.copy(openCode = null, openCodeReadAtMs = 0L) }
+        }
         openCodeClient?.startSchedule()
         openCodeJob = viewModelScope.launch { pollOpenCode() }
     }
@@ -835,19 +844,40 @@ class HomeViewModel(
 
     /**
      * First read at once, then every 5 s while Folio is started. Nothing it does may throw into
-     * Home: a failed tick is [OpenCodeLink.Unreachable], and the next tick is the retry.
+     * Home: a failed tick is [openCodeFailed], and the next tick is the retry.
      */
     private suspend fun pollOpenCode() {
         while (true) {
             try {
                 if (openCodeTick()) return
             } catch (e: CancellationException) {
-                throw e
+                // Our own job cancelled (Folio stopped, or a new poll replaced this one) ends the
+                // loop; a timeout inside the tick is not that, and is a failed read like any other.
+                currentCoroutineContext().ensureActive()
+                openCodeFailed()
             } catch (e: Exception) {
-                extra.update { it.copy(openCodeLink = OpenCodeLink.Unreachable) }
+                openCodeFailed()
             }
             delay(OPENCODE_TICK_MS)
         }
+    }
+
+    /**
+     * A read that failed, however it failed: the link is [OpenCodeLink.Unreachable] and the last
+     * board is held 60 s after the last Ok one, then let go (contract §3). One function on purpose:
+     * a tick that throws must not leave its board on home forever.
+     */
+    private fun openCodeFailed() {
+        val okAt = openCodeOkAt
+        val held = okAt != null && SystemClock.elapsedRealtime() - okAt <= OPENCODE_HOLD_MS
+        extra.update {
+            it.copy(
+                openCodeLink = OpenCodeLink.Unreachable,
+                openCode = if (held) it.openCode else null,
+                openCodeReadAtMs = if (held) it.openCodeReadAtMs else 0L,
+            )
+        }
+        if (!held) openCodeOkAt = null
     }
 
     /** One read. True ends the loop, after a refused password; every other outcome goes on. */
@@ -884,20 +914,7 @@ class HomeViewModel(
                 return@withLock true
             }
             OpenCodeLink.NotSet -> forgetOpenCode()
-            else -> {
-                // Contract §3: keep the last board for 60 s after the link stops answering, then
-                // let it go, so the quote comes back. The ticks that keep failing do the timing.
-                val okAt = openCodeOkAt
-                val held = okAt != null && now - okAt <= OPENCODE_HOLD_MS
-                extra.update {
-                    it.copy(
-                        openCodeLink = OpenCodeLink.Unreachable,
-                        openCode = if (held) it.openCode else null,
-                        openCodeReadAtMs = if (held) it.openCodeReadAtMs else 0L,
-                    )
-                }
-                if (!held) openCodeOkAt = null
-            }
+            else -> openCodeFailed()
         }
         false
     }

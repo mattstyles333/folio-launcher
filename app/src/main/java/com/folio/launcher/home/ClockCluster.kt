@@ -88,9 +88,11 @@ fun ClockCluster(
         modifier.onGloballyPositioned { originInParent = it.positionInParent() },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (sessions.isNotEmpty()) {
-            // Contract §6: a board is live, so it takes the quote's slot. Its own hold is the
-            // print's hold, forwarded at the cluster's origin, exactly as the quote does below.
+        // Contract §6: a board is live, so it takes the quote's slot — but only where the quote
+        // would show: a ringer look hides both (the label sits under the clock).
+        if (lookName == null && sessions.isNotEmpty()) {
+            // Contract §6: the rail takes the quote's slot, and its long press is the print's hold,
+            // reported at the cluster's origin, exactly as the quote's own hold is below.
             SessionRail(
                 sessions = sessions,
                 readAtMs = sessionsReadAtMs,

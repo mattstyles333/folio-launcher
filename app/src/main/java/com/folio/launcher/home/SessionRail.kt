@@ -9,8 +9,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,14 +22,25 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,9 +69,11 @@ private const val SweepStagger = 0.12f
  * sessions §6). One headline for the first row, then up to eight capsules in board order, each
  * taking the tap for its own session; the headline takes the tap for the first.
  *
- * The rail is one surface for the finger: it carries the print's own hold, so a press on it is the
- * rail's (a tap belongs to a capsule, a hold still cycles the ringer) and never the print's double-
- * or triple-tap, swipe or pull underneath. `dim` is the clock cluster's Silent dim.
+ * One gesture per target, as `PlaybackStrip` does: `detectTapGestures` decides tap or hold in the
+ * same coroutine, so a hold never also opens and there is no second hold to fire. The rail's root
+ * is a pointer-input node of its own that consumes nothing, so a press in a gap belongs to the rail
+ * and never reaches the print's taps, swipe or pull underneath, while each target's gesture still
+ * runs. `dim` is the clock cluster's Silent dim.
  */
 @Composable
 fun SessionRail(
@@ -78,24 +91,63 @@ fun SessionRail(
     val ageMs = remember(first, readAtMs) { SessionRules.ageMs(readAtMs, first.sinceMs) }
     val live = sessions.any { it.state == SessionState.Working || it.state == SessionState.NeedsYou }
     val motion = rememberRailMotion(live)
+    val openNow = rememberUpdatedState(onOpen)
+    val holdNow = rememberUpdatedState(onHold)
+    // The rail's own origin in root coordinates: a hold reports a point in the rail's space.
+    val railAt = remember { mutableStateOf(Offset.Zero) }
+    val headlineAt = remember { mutableStateOf(Offset.Zero) }
     Column(
-        modifier = modifier.detectPrintHold(enabled = true, onHold = onHold),
+        modifier = modifier
+            .onGloballyPositioned { railAt.value = it.positionInRoot() }
+            .pointerInput(Unit) {
+                // The rail's surface: it takes the press (so nothing behind it hears it) and lets
+                // every event through untouched to the target whose gesture runs the press.
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent()
+                }
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = "${first.title} · ${stateWord(first.state)} · ${ageLabel(ageMs)}",
-            style = QuoteStyle.copy(shadow = shadow),
-            color = PrintInk.copy(alpha = if (dim) 0.78f else 1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier
+                .onGloballyPositioned { headlineAt.value = it.positionInRoot() }
                 .widthIn(max = 340.dp)
                 .padding(horizontal = 28.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { onOpen(first.openId) },
-        )
+                // Keyed on the session, so a board that moves on still opens the row it shows.
+                .pointerInput(first.openId) {
+                    detectTapGestures(
+                        onTap = { openNow.value(first.openId) },
+                        onLongPress = { down -> holdNow.value(headlineAt.value - railAt.value + down) },
+                    )
+                }
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "${first.title} · ${stateWord(first.state)} · ${ageLabel(ageMs)}"
+                    role = Role.Button
+                    onClick {
+                        openNow.value(first.openId)
+                        true
+                    }
+                },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // The title gives way to the ellipsis; the state and age after it are never cut.
+            Text(
+                text = first.title,
+                style = QuoteStyle.copy(shadow = shadow),
+                color = PrintInk.copy(alpha = if (dim) 0.78f else 1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = " · ${stateWord(first.state)} · ${ageLabel(ageMs)}",
+                style = QuoteStyle.copy(shadow = shadow),
+                color = PrintInk.copy(alpha = if (dim) 0.78f else 1f),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
         Spacer(Modifier.height(6.dp))
         Row {
             for ((index, session) in sessions.withIndex()) {
@@ -107,7 +159,9 @@ fun SessionRail(
                     dim = dim,
                     accent = accent,
                     motion = motion,
+                    railAt = railAt,
                     onOpen = onOpen,
+                    onHold = onHold,
                 )
             }
         }
@@ -122,8 +176,13 @@ private fun Capsule(
     dim: Boolean,
     accent: Color,
     motion: RailMotion?,
+    railAt: State<Offset>,
     onOpen: (String) -> Unit,
+    onHold: (Offset) -> Unit,
 ) {
+    val openNow = rememberUpdatedState(onOpen)
+    val holdNow = rememberUpdatedState(onHold)
+    val at = remember { mutableStateOf(Offset.Zero) }
     val shape = RoundedCornerShape(CapsuleCorner)
     val dimmed = if (dim) 0.78f else 1f
     // Done fades with its age: still here, but quieter the longer ago it finished.
@@ -135,10 +194,22 @@ private fun Capsule(
         modifier = Modifier
             .width(CapsuleTouchWidth)
             .height(CapsuleTouchHeight)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onOpen(session.openId) },
+            .onGloballyPositioned { at.value = it.positionInRoot() }
+            // Keyed on this row's session: a capsule whose row changed opens what it now shows.
+            .pointerInput(session.openId) {
+                detectTapGestures(
+                    onTap = { openNow.value(session.openId) },
+                    onLongPress = { down -> holdNow.value(at.value - railAt.value + down) },
+                )
+            }
+            .semantics {
+                contentDescription = "${session.title} · ${stateWord(session.state)}"
+                role = Role.Button
+                onClick {
+                    openNow.value(session.openId)
+                    true
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(
