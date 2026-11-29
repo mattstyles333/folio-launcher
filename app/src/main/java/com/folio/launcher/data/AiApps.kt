@@ -15,6 +15,7 @@ enum class AiKind(
         listOf("com.google.android.apps.gemini", "com.google.android.apps.bard"),
     ),
     Claude("Claude", listOf("com.anthropic.claude")),
+    OpenCode("OpenCode", listOf("ai.opencode.mobilecode")),
 }
 
 object AiApps {
@@ -88,6 +89,9 @@ object AiApps {
         AiKind.Claude -> listOf(
             "https://claude.ai/new?q=$encoded",
         )
+        // OpenCode Mobile documents no prompt deep link, so it gets none: a typed prompt is
+        // shared to its package (ACTION_SEND) or dropped when its launch intent opens it.
+        AiKind.OpenCode -> emptyList()
     }
 
     private fun viewIntent(uri: String, packageName: String, flags: Int): Intent {

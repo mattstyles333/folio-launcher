@@ -169,7 +169,7 @@ fun SettingsScreen(
                 "Ask",
                 when {
                     state.aiLabel.isEmpty() ->
-                        "Install Grok, ChatGPT, Gemini or Claude"
+                        "Install Grok, ChatGPT, Gemini, Claude or OpenCode"
                     state.askHermes ->
                         "Hermes · triple-tap or hold Search; swipe left to talk"
                     else ->
