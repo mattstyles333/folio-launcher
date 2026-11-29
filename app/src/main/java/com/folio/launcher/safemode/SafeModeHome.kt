@@ -1,0 +1,199 @@
+package com.folio.launcher.safemode
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Process
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.folio.launcher.ui.PrintInk
+import com.folio.launcher.ui.PrintMute
+import com.folio.launcher.ui.VoidBlack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * The bare home (rule F): what Folio shows when two starts in a row died before the real home was
+ * up. A plain dark screen, a search field over the installed apps, and three ways out: normal mode,
+ * Folio's system App info page, and the system Settings. It shares nothing with the normal tree
+ * (rule E): no ViewModel, no prefs, no wallpaper, no network.
+ */
+@Composable
+fun SafeModeHome() {
+    val context = LocalContext.current
+    val ledger = remember(context) { StartLedger(context) }
+    var query by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf(emptyList<BareApp>()) }
+
+    LaunchedEffect(Unit) {
+        // Its own query, off the main thread; an empty list is still a usable safe mode.
+        apps = withContext(Dispatchers.IO) { installedApps(context) }
+    }
+
+    val shown = remember(apps, query) { filterApps(apps, query) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(VoidBlack)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding()
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+    ) {
+        Text(
+            text = "Safe mode",
+            color = PrintInk,
+            fontSize = 24.sp,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Light,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Folio stopped twice while starting, so it is running bare.",
+            color = PrintMute,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(18.dp))
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White.copy(alpha = 0.10f))
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicTextField(
+                value = query,
+                onValueChange = { next -> runCatching { query = next } },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                cursorBrush = SolidColor(PrintInk),
+                textStyle = TextStyle(color = PrintInk, fontSize = 17.sp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                decorationBox = { inner ->
+                    Box {
+                        if (query.isEmpty()) Text("Search apps", color = PrintInk.copy(alpha = 0.38f), fontSize = 17.sp)
+                        inner()
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+
+        if (apps.isEmpty()) {
+            Text(
+                text = "No apps were listed. Settings still works below.",
+                color = PrintMute,
+                fontSize = 14.sp,
+            )
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            items(shown, key = { "${it.component.flattenToString()}/${it.user.hashCode()}" }) { app ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { runCatching { app.launch(context) } }
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(app.label, color = PrintInk, fontSize = 16.sp)
+                }
+            }
+        }
+
+        // Next brief: an "Update" action (the latest GitHub Release) goes first in this column.
+        Spacer(Modifier.height(12.dp))
+        SafeModeAction("Try normal mode") {
+            // One failure is already counted, so a start that dies again comes straight back here.
+            if (ledger.tryNormal()) Process.killProcess(Process.myPid())
+        }
+        Spacer(Modifier.height(8.dp))
+        SafeModeAction("App info") {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        SafeModeAction("System settings") {
+            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+/** One action of the bare home; the tap itself is wrapped by the caller's lambda. */
+@Composable
+private fun SafeModeAction(label: String, onClick: () -> Unit) {
+    Button(
+        onClick = { runCatching(onClick) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Color.White.copy(alpha = 0.10f),
+            contentColor = PrintInk,
+        ),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(label, fontSize = 16.sp)
+    }
+}
+
+/** Typed text filters the apps: a prefix match first, then anywhere in the label, both A–Z. */
+internal fun filterApps(apps: List<BareApp>, query: String): List<BareApp> {
+    val typed = query.trim().lowercase()
+    if (typed.isEmpty()) return apps
+    return apps.filter { it.label.lowercase().contains(typed) }
+        .sortedBy { if (it.label.lowercase().startsWith(typed)) 0 else 1 }
+}

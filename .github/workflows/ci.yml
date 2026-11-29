@@ -34,6 +34,30 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # The phone updates in place, so a new versionName must come with a higher versionCode.
+      - name: Version bump
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          base=$(git show FETCH_HEAD:app/build.gradle.kts)
+          code=$(sed -n 's/^ *versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts)
+          name=$(sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
+          base_code=$(printf '%s\n' "$base" | sed -n 's/^ *versionCode = \([0-9][0-9]*\).*/\1/p')
+          base_name=$(printf '%s\n' "$base" | sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p')
+          echo "origin/$BASE_REF: versionName $base_name, versionCode $base_code"
+          echo "this PR: versionName $name, versionCode $code"
+          if [ -z "$code" ] || [ -z "$name" ] || [ -z "$base_code" ] || [ -z "$base_name" ]; then
+            echo "::error::Could not read versionCode/versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          if [ "$name" != "$base_name" ] && [ "$code" -le "$base_code" ]; then
+            echo "::error::versionName changed to $name but versionCode $code is not above origin/$BASE_REF's $base_code"
+            exit 1
+          fi
+          echo "Version bump OK: $base_name ($base_code) -> $name ($code)."
+
       # Build only: tests and lint run locally before every merge (user, 2026-10-14).
       - name: Assemble debug
         run: ./gradlew assembleDebug --no-daemon

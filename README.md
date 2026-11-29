@@ -52,6 +52,10 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 Quotes sit above the clock — one short line a day, from an on-device bank. A new Bing print turns the page; with an OpenRouter key, Jev picks the line that suits the photograph (only its Bing title and caption are sent). With an OpenCode server set up and something running, your sessions take that line's place instead; when nothing is running, or the server hasn't answered for a minute, the quote comes back. The print itself refreshes on the first unlock after midnight (a new Bing, or the next of your photos, offline); Settings → Previous print goes back one.
 
+## Safe mode
+
+If Folio dies twice in a row while starting, the next start opens a bare safe-mode home instead of the normal one. It has a search over your installed apps, **App info**, **System settings**, and **Try normal mode** — which counts one failure, so a start that dies again comes straight back here. Safe mode ends when a start stays up, or when you install an update. Nothing else of Folio starts while it is on (the ringer's restore of your Do Not Disturb policy still does, so a crash loop can't leave the phone silenced), so a bad release can't lock you out of your phone.
+
 ## Permissions
 
 First launch: **Set as Home**. Today's Bing print loads itself. Then one **Allow** walks Do Not Disturb, usage access, and notification access for Spotify (find Folio, switch on, Back). Skip any; they stay in Settings.

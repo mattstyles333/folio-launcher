@@ -4,6 +4,8 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -37,6 +39,7 @@ import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.home.HomeScreen
 import com.folio.launcher.onboarding.AccessScreen
+import com.folio.launcher.safemode.SafeModeHome
 import com.folio.launcher.search.HermesAskActions
 import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
@@ -45,6 +48,13 @@ import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
     private val viewModel: HomeViewModel by viewModels()
+
+    /** Bare mode: two starts in a row died before the home was up (read from FolioApp). */
+    private var bare = false
+
+    /** Declares the start healthy after the settle time; cancelled on stop (rule C). */
+    private val healthyHandler = Handler(Looper.getMainLooper())
+    private val markHealthy = Runnable { (application as FolioApp).declareHealthy() }
 
     /** When the Home role was last asked for (elapsedRealtime). */
     private var roleAskedAt = 0L
@@ -67,6 +77,13 @@ class MainActivity : ComponentActivity() {
         // Back on the idle print stays there, as on any home screen (unhandled, the system finishes
         // Folio). Added before setContent, so the sheet, search, Ask and Settings handlers come first.
         onBackPressedDispatcher.addCallback {}
+
+        // Rule E: in bare mode the normal tree is never composed and the ViewModel is never touched.
+        bare = (application as FolioApp).safeMode
+        if (bare) {
+            setContent { FolioTheme { SafeModeHome() } }
+            return
+        }
 
         setContent {
             FolioTheme {
@@ -244,22 +261,29 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        viewModel.requestIdle()
+        if (!bare) viewModel.requestIdle()
     }
 
     override fun onStart() {
         super.onStart()
+        if (bare) return
         viewModel.onStarted(true)
+        // Rule C: started and showing for the settle time, with no death, is a healthy start. The
+        // ledger only counts a crash during that window, so this is what resets the count to 0.
+        healthyHandler.removeCallbacks(markHealthy)
+        healthyHandler.postDelayed(markHealthy, HEALTHY_AFTER_MS)
     }
 
     override fun onStop() {
+        healthyHandler.removeCallbacks(markHealthy)
         // Battery: the Hermes socket never outlives a visible Folio.
-        viewModel.onStarted(false)
+        if (!bare) viewModel.onStarted(false)
         super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
+        if (bare) return
         if (!startReported) {
             startReported = true
             // Process start to the first resumed home screen (cold start when the process is new).
@@ -272,6 +296,9 @@ class MainActivity : ComponentActivity() {
     private companion object {
         /** Once per process. */
         var startReported = false
+
+        /** Started and showing this long without a death declares the start healthy (rule C). */
+        const val HEALTHY_AFTER_MS = 10_000L
     }
 }
 
