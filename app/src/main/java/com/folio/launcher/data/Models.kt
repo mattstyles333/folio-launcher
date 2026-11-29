@@ -73,4 +73,14 @@ data class HomeUiState(
     /** Ask is answered by Hermes (in the overlay; swipe left calls it). */
     val askHermes: Boolean = false,
     val brain: BrainStatus = BrainStatus.Off,
+    /** The user's own OpenCode server: not set up, being checked, or what the last read found. */
+    val openCodeLink: OpenCodeLink = OpenCodeLink.NotSet,
+    /** An address is saved (the password may not be, and then nothing is asked). */
+    val openCodeAddressSet: Boolean = false,
+    /** "1 needs you · 3 working · 1 finished", while [openCodeLink] is Ok. */
+    val openCodeSummary: String = "",
+    /** The OpenCode rows the home rail draws, board order; empty when there's no board to draw. */
+    val openCodeSessions: List<BoardSession> = emptyList(),
+    /** When those rows were read: a row's age is this minus its `sinceMs`, never below zero. */
+    val openCodeReadAtMs: Long = 0L,
 )

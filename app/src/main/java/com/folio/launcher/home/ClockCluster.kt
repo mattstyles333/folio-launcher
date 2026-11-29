@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.ui.ChargeGreen
 import com.folio.launcher.ui.ClockDateStyle
@@ -66,6 +67,13 @@ fun ClockCluster(
     chargeColor: Color,
     quote: String,
     quoteAuthor: String,
+    /** The OpenCode rows: when there are any, the Pulse Rail takes the quote's slot (contract §6). */
+    sessions: List<BoardSession> = emptyList(),
+    /** When those rows were read, for their ages. */
+    sessionsReadAtMs: Long = 0L,
+    /** The print's wallpaper accent, for a session that needs you. */
+    accent: Color = PrintInk,
+    onOpenSession: (String) -> Unit = {},
     lookName: String?,
     caption: String,
     captionBusy: Boolean,
@@ -80,7 +88,21 @@ fun ClockCluster(
         modifier.onGloballyPositioned { originInParent = it.positionInParent() },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (lookName == null && quote.isNotEmpty()) {
+        // Contract §6: a board is live, so it takes the quote's slot — but only where the quote
+        // would show: a ringer look hides both (the label sits under the clock).
+        if (lookName == null && sessions.isNotEmpty()) {
+            // Contract §6: the rail takes the quote's slot, and its long press is the print's hold,
+            // reported at the cluster's origin, exactly as the quote's own hold is below.
+            SessionRail(
+                sessions = sessions,
+                readAtMs = sessionsReadAtMs,
+                dim = dimClock,
+                accent = accent,
+                onOpen = onOpenSession,
+                onHold = { local -> onPrintLongPress(originInParent + local) },
+            )
+            Spacer(Modifier.height(10.dp))
+        } else if (lookName == null && quote.isNotEmpty()) {
             Text(
                 text = "“$quote”",
                 style = QuoteStyle.copy(shadow = shadow),

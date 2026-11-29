@@ -1,0 +1,313 @@
+package com.folio.launcher.home
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.SessionRules
+import com.folio.launcher.data.SessionState
+import com.folio.launcher.ui.PrintInk
+import com.folio.launcher.ui.PrintMute
+import com.folio.launcher.ui.QuoteStyle
+import com.folio.launcher.ui.printShadow
+import kotlin.math.abs
+
+private val CapsuleWidth = 10.dp
+private val CapsuleHeight = 30.dp
+
+/** The capsule's pressable box: 8 dp of the gap on each side, and 48 dp high for the finger. */
+private val CapsuleTouchWidth = 18.dp
+private val CapsuleTouchHeight = 48.dp
+private val CapsuleCorner = 5.dp
+
+/** How far one working capsule trails the one before it in the sweep, as a share of the cycle. */
+private const val SweepStagger = 0.12f
+
+/**
+ * The Pulse Rail: where the quote sits, while there is a board to draw (contract folio-opencode-
+ * sessions §6). One headline for the first row, then up to eight capsules in board order, each
+ * taking the tap for its own session; the headline takes the tap for the first.
+ *
+ * One gesture per target, as `PlaybackStrip` does: `detectTapGestures` decides tap or hold in the
+ * same coroutine, so a hold never also opens and there is no second hold to fire. The rail's root
+ * is a pointer-input node of its own: it takes a press no target took and holds it (the ringer's
+ * long-press), so a press anywhere on the rail belongs to the rail and never reaches the print's
+ * taps, swipe or pull underneath, while each target's gesture still runs. A target's own detector
+ * consumes its down first — a child's Main pass runs before the root's — so the root skips that
+ * press and never doubles its hold, and a tap in a gap does nothing. `dim` is the clock cluster's
+ * Silent dim.
+ */
+@Composable
+fun SessionRail(
+    sessions: List<BoardSession>,
+    readAtMs: Long,
+    dim: Boolean,
+    accent: Color,
+    onOpen: (String) -> Unit,
+    onHold: (Offset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (sessions.isEmpty()) return
+    val shadow = printShadow()
+    val first = sessions.first()
+    val ageMs = remember(first, readAtMs) { SessionRules.ageMs(readAtMs, first.sinceMs) }
+    val live = sessions.any { it.state == SessionState.Working || it.state == SessionState.NeedsYou }
+    val motion = rememberRailMotion(live)
+    val openNow = rememberUpdatedState(onOpen)
+    val holdNow = rememberUpdatedState(onHold)
+    // The rail's own origin in root coordinates: a hold reports a point in the rail's space.
+    val railAt = remember { mutableStateOf(Offset.Zero) }
+    val headlineAt = remember { mutableStateOf(Offset.Zero) }
+    Column(
+        modifier = modifier
+            .onGloballyPositioned { railAt.value = it.positionInRoot() }
+            .pointerInput(Unit) {
+                // The rail's surface: it takes the press (so nothing behind it hears it) and a hold
+                // in a gap is the ringer's, reported in the rail's own space; a tap in a gap does
+                // nothing. Its awaitFirstDown skips a down a target consumed, and a child's Main
+                // pass runs before this node's, so a target's own hold is never doubled here.
+                detectTapGestures(onLongPress = { down -> holdNow.value(down) })
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            modifier = Modifier
+                .onGloballyPositioned { headlineAt.value = it.positionInRoot() }
+                .widthIn(max = 340.dp)
+                .padding(horizontal = 28.dp)
+                // Keyed on the session, so a board that moves on still opens the row it shows.
+                .pointerInput(first.openId) {
+                    detectTapGestures(
+                        onTap = { openNow.value(first.openId) },
+                        onLongPress = { down -> holdNow.value(headlineAt.value - railAt.value + down) },
+                    )
+                }
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "${first.title} · ${stateWord(first.state)} · ${ageLabel(ageMs)}"
+                    role = Role.Button
+                    onClick {
+                        openNow.value(first.openId)
+                        true
+                    }
+                },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // The title gives way to the ellipsis; the state and age after it are never cut.
+            Text(
+                text = first.title,
+                style = QuoteStyle.copy(shadow = shadow),
+                color = PrintInk.copy(alpha = if (dim) 0.78f else 1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = " · ${stateWord(first.state)} · ${ageLabel(ageMs)}",
+                style = QuoteStyle.copy(shadow = shadow),
+                color = PrintInk.copy(alpha = if (dim) 0.78f else 1f),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Row {
+            for ((index, session) in sessions.withIndex()) {
+                val age = remember(session, readAtMs) { SessionRules.ageMs(readAtMs, session.sinceMs) }
+                Capsule(
+                    session = session,
+                    index = index,
+                    ageMs = age,
+                    dim = dim,
+                    accent = accent,
+                    motion = motion,
+                    railAt = railAt,
+                    onOpen = onOpen,
+                    onHold = onHold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Capsule(
+    session: BoardSession,
+    index: Int,
+    ageMs: Long,
+    dim: Boolean,
+    accent: Color,
+    motion: RailMotion?,
+    railAt: State<Offset>,
+    onOpen: (String) -> Unit,
+    onHold: (Offset) -> Unit,
+) {
+    val openNow = rememberUpdatedState(onOpen)
+    val holdNow = rememberUpdatedState(onHold)
+    val at = remember { mutableStateOf(Offset.Zero) }
+    val shape = RoundedCornerShape(CapsuleCorner)
+    val dimmed = if (dim) 0.78f else 1f
+    // Done fades with its age: still here, but quieter the longer ago it finished.
+    val faded = when (session.state) {
+        SessionState.Done -> (1f - ageMs.toFloat() / SessionRules.DONE_WINDOW_MS).coerceIn(0.25f, 1f)
+        else -> 1f
+    }
+    Box(
+        modifier = Modifier
+            .width(CapsuleTouchWidth)
+            .height(CapsuleTouchHeight)
+            .onGloballyPositioned { at.value = it.positionInRoot() }
+            // Keyed on this row's session: a capsule whose row changed opens what it now shows.
+            .pointerInput(session.openId) {
+                detectTapGestures(
+                    onTap = { openNow.value(session.openId) },
+                    onLongPress = { down -> holdNow.value(at.value - railAt.value + down) },
+                )
+            }
+            .semantics {
+                contentDescription = "${session.title} · ${stateWord(session.state)}"
+                role = Role.Button
+                onClick {
+                    openNow.value(session.openId)
+                    true
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(CapsuleWidth)
+                .height(CapsuleHeight)
+                .clip(shape)
+                .graphicsLayer {
+                    // Read in draw, not in composition: the sweep moves every frame while it runs.
+                    val wave = motion?.sweep?.value ?: 0f
+                    val pulse = motion?.pulse?.value ?: 1f
+                    val moving = when (session.state) {
+                        SessionState.Working -> sweepAlpha(wave, index)
+                        SessionState.NeedsYou -> 0.6f + 0.4f * pulse
+                        SessionState.Failed, SessionState.Done -> 1f
+                    }
+                    alpha = dimmed * faded * moving
+                }
+                .then(
+                    if (session.state == SessionState.Failed) {
+                        // Outline with a cross: a failure is marked, not filled.
+                        Modifier.border(1.dp, PrintInk, shape)
+                    } else {
+                        Modifier.background(stateColor(session.state, accent))
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (session.state == SessionState.Failed) {
+                Text(text = "×", color = PrintInk, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+/** The rail's two animations, off one transition: the working sweep and the needs-you pulse. */
+private class RailMotion(val sweep: State<Float>, val pulse: State<Float>)
+
+/**
+ * One `rememberInfiniteTransition` for the whole rail, and none at all when nothing on the board is
+ * working or waiting: a board of finished rows doesn't animate.
+ */
+@Composable
+private fun rememberRailMotion(live: Boolean): RailMotion? {
+    if (!live) return null
+    val transition = rememberInfiniteTransition(label = "session-rail")
+    val sweep = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "rail-sweep",
+    )
+    val pulse = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "rail-pulse",
+    )
+    return remember(sweep, pulse) { RailMotion(sweep, pulse) }
+}
+
+/** Contract §6's colours: the wallpaper accent for a question, PrintInk, PrintMute for done. */
+private fun stateColor(state: SessionState, accent: Color): Color = when (state) {
+    SessionState.NeedsYou -> accent
+    SessionState.Working -> PrintInk
+    SessionState.Failed -> PrintInk
+    SessionState.Done -> PrintMute
+}
+
+private fun stateWord(state: SessionState): String = when (state) {
+    SessionState.NeedsYou -> "needs you"
+    SessionState.Working -> "working"
+    SessionState.Failed -> "failed"
+    SessionState.Done -> "finished"
+}
+
+/** `now`, `4m`, `2h`, `3d`: rule 8's age, already clamped at zero by [SessionRules.ageMs]. */
+internal fun ageLabel(ageMs: Long): String = when {
+    ageMs < 60_000L -> "now"
+    ageMs < 3_600_000L -> "${ageMs / 60_000L}m"
+    ageMs < 86_400_000L -> "${ageMs / 3_600_000L}h"
+    else -> "${ageMs / 86_400_000L}d"
+}
+
+/**
+ * The working capsules' slow wave left to right: capsule [index] peaks a beat after the one before
+ * it. 0.45 is as faint as PrintInk gets, so every capsule stays legible.
+ */
+internal fun sweepAlpha(progress: Float, index: Int): Float {
+    val phase = ((progress - index * SweepStagger) % 1f + 1f) % 1f
+    return 0.45f + 0.55f * (1f - abs(phase * 2f - 1f))
+}

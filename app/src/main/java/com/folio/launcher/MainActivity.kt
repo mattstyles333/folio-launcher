@@ -194,6 +194,7 @@ class MainActivity : ComponentActivity() {
                             hermesActions = hermesActions,
                             shortcuts = { viewModel.shortcuts(it) },
                             onShortcut = { viewModel.startShortcut(it) },
+                            onOpenSession = { viewModel.openSession(this@MainActivity, it) },
                         )
                     }
                     composable("settings") {
@@ -215,6 +216,10 @@ class MainActivity : ComponentActivity() {
                             onRetryOpenRouterKey = { viewModel.retryOpenRouterKey() },
                             onOpenHermesLive = { viewModel.openHermesLive(this@MainActivity) },
                             onRefreshHermes = { viewModel.refreshHermes() },
+                            onSetOpenCodeAddress = viewModel::setOpenCodeAddress,
+                            onSetOpenCodePassword = viewModel::setOpenCodePassword,
+                            onRetryOpenCode = { viewModel.retryOpenCode() },
+                            onClearOpenCode = { viewModel.clearOpenCode() },
                         )
                     }
                 }

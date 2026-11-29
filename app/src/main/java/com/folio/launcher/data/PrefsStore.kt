@@ -80,6 +80,9 @@ data class Prefs(
     val hermesSessionId: String = "",
     /** Pasted in Settings. Never built into the APK: the repo and its Releases are public. */
     val openRouterKey: String = "",
+    /** The user's own OpenCode server: https base URL only, and the server password (Basic auth). */
+    val openCodeUrl: String = "",
+    val openCodePassword: String = "",
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */
     val diagnostics: Boolean = true,
 ) {
