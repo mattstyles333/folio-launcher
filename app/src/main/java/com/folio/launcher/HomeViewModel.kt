@@ -23,6 +23,8 @@ import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OnboardingStep
+import com.folio.launcher.data.OpenCodeClient
+import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenRouter
 import com.folio.launcher.data.Prefs
 import com.folio.launcher.data.PrintController
@@ -37,6 +39,7 @@ import com.folio.launcher.data.SearchBrain
 import com.folio.launcher.data.SearchCache
 import com.folio.launcher.data.SearchHint
 import com.folio.launcher.data.SearchRoute
+import com.folio.launcher.data.SessionBoard
 import com.folio.launcher.data.SlotPref
 import com.folio.launcher.data.Spotify
 import com.folio.launcher.data.UsageData
@@ -146,6 +149,10 @@ class HomeViewModel(
 
     /** A pasted key being checked. Removing the key, or pasting another, drops it before it's saved. */
     private var keyCheck: Job? = null
+
+    /** The OpenCode read in flight, and when the last one started (elapsedRealtime). */
+    private var openCodeJob: Job? = null
+    private var openCodeCheckedAt: Long? = null
 
     /** Hermes Live signed in or out: check again now, not on the next resume. */
     private val hermesObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -559,6 +566,8 @@ class HomeViewModel(
     fun onStarted(isStarted: Boolean) {
         started = isStarted
         syncHermes()
+        // While Folio is up, the OpenCode board is re-read at most once a minute (contract §3).
+        if (isStarted) refreshOpenCode(force = false)
     }
 
     private fun syncHermes() {
@@ -732,6 +741,66 @@ class HomeViewModel(
         viewModelScope.launch { prefsStore.update { it.copy(openRouterKey = "") } }
     }
 
+    /** Settings' OpenCode row: an https address (scheme, host and optional port). False if it isn't one. */
+    fun setOpenCodeAddress(text: String): Boolean {
+        val url = OpenCodeClient.parseAddress(text) ?: return false
+        viewModelScope.launch {
+            prefsStore.update { it.copy(openCodeUrl = url) }
+            refreshOpenCode(force = true)
+        }
+        return true
+    }
+
+    /** Settings' OpenCode row: the server password, then one check. */
+    fun setOpenCodePassword(text: String) {
+        val password = text.trim()
+        if (password.isEmpty()) return
+        viewModelScope.launch {
+            prefsStore.update { it.copy(openCodePassword = password) }
+            refreshOpenCode(force = true)
+        }
+    }
+
+    /** Settings' OpenCode row tapped with both saved: ask again now. */
+    fun retryOpenCode() = refreshOpenCode(force = true)
+
+    /** Hold on Settings' OpenCode row: both go. */
+    fun clearOpenCode() {
+        openCodeJob?.cancel()
+        extra.value = extra.value.copy(openCodeLink = null, openCode = null)
+        viewModelScope.launch { prefsStore.update { it.copy(openCodeUrl = "", openCodePassword = "") } }
+    }
+
+    /**
+     * One read of the user's own OpenCode server: on start at most once a minute, or now for a
+     * paste. Address and password both set, or no request goes out at all.
+     */
+    private fun refreshOpenCode(force: Boolean) {
+        if (force) {
+            openCodeJob?.cancel()
+        } else if (openCodeJob?.isActive == true) {
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val last = openCodeCheckedAt
+        if (!force && last != null && now - last < OPENCODE_RECHECK_MS) return
+        openCodeCheckedAt = now
+        openCodeJob = viewModelScope.launch {
+            val prefs = prefsStore.data.first()
+            if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
+                extra.value = extra.value.copy(openCodeLink = null)
+                return@launch
+            }
+            // Both set: Settings says Checking until the read lands.
+            extra.value = extra.value.copy(openCodeLink = null)
+            val fetch = OpenCodeClient(prefs.openCodeUrl, prefs.openCodePassword).fetch()
+            extra.value = extra.value.copy(
+                openCodeLink = fetch.link,
+                openCode = fetch.board ?: extra.value.openCode,
+            )
+        }
+    }
+
     fun skipRole() {
         viewModelScope.launch {
             prefsStore.update { it.copy(skippedRole = true) }
@@ -859,6 +928,7 @@ class HomeViewModel(
         }
 
         val grants = extraState.grants
+        val openCode = openCodeLink(prefs, extraState.openCodeLink)
         val roleDone = prefs.skippedRole || extraState.isDefaultHome
         val wallDone = prefs.wallpaperSet || prefs.skippedWallpaper
         val accessDone = prefs.accessOffered || grants.all
@@ -906,6 +976,9 @@ class HomeViewModel(
             hermes = extraState.hermes,
             askHermes = provider == AskProvider.Hermes,
             brain = brainShown(prefs.openRouterKey, extraState.brain, extraState.pasted),
+            openCodeLink = openCode,
+            openCodeAddressSet = prefs.openCodeUrl.isNotEmpty(),
+            openCodeSummary = if (openCode == OpenCodeLink.Ok) extraState.openCode?.summary.orEmpty() else "",
         )
     }
 
@@ -924,6 +997,10 @@ class HomeViewModel(
         /** A pasted key being checked, or refused and so never saved; null once one is saved. Jev keeps the saved key meanwhile. */
         val pasted: BrainStatus? = null,
         val hermes: HermesAvailability = HermesAvailability.NotInstalled,
+        /** What the last OpenCode read found this session; null = not checked yet (or being checked). */
+        val openCodeLink: OpenCodeLink? = null,
+        /** The board that read produced, kept until a later read replaces it. */
+        val openCode: SessionBoard? = null,
     )
 
     companion object {
@@ -931,6 +1008,7 @@ class HomeViewModel(
         private const val KEY_WALKING = "access_walking"
         private const val USAGE_RECHECK_MS = 60_000L
         private const val JEV_PAUSE_MS = 60_000L
+        private const val OPENCODE_RECHECK_MS = 60_000L
 
         private fun today(): Int = LocalDate.now(ZoneId.systemDefault()).toEpochDay().toInt()
 
@@ -947,6 +1025,15 @@ class HomeViewModel(
             pasted != null -> pasted
             savedKey.isEmpty() -> BrainStatus.Off
             else -> checked ?: BrainStatus.Ready
+        }
+
+        /**
+         * Settings' OpenCode row: nothing until an address and a password are both set; then what the
+         * last read found, or Checking while it's on its way.
+         */
+        internal fun openCodeLink(prefs: Prefs, checked: OpenCodeLink?): OpenCodeLink = when {
+            prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty() -> OpenCodeLink.NotSet
+            else -> checked ?: OpenCodeLink.Checking
         }
 
         /** Jev asks with [savedKey] until a call finds it refused or out of credit ([checked]); a refused paste was never saved. */

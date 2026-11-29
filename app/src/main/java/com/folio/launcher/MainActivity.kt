@@ -215,6 +215,10 @@ class MainActivity : ComponentActivity() {
                             onRetryOpenRouterKey = { viewModel.retryOpenRouterKey() },
                             onOpenHermesLive = { viewModel.openHermesLive(this@MainActivity) },
                             onRefreshHermes = { viewModel.refreshHermes() },
+                            onSetOpenCodeAddress = viewModel::setOpenCodeAddress,
+                            onSetOpenCodePassword = viewModel::setOpenCodePassword,
+                            onRetryOpenCode = { viewModel.retryOpenCode() },
+                            onClearOpenCode = { viewModel.clearOpenCode() },
                         )
                     }
                 }

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
+import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.Ranking
 import com.folio.launcher.hermes.HermesAvailability
@@ -73,6 +74,12 @@ fun SettingsScreen(
     onRetryOpenRouterKey: () -> Unit = {},
     onOpenHermesLive: () -> Unit = {},
     onRefreshHermes: () -> Unit = {},
+    /** Settings' OpenCode row: an https address, false if the clipboard text isn't one. */
+    onSetOpenCodeAddress: (String) -> Boolean = { false },
+    onSetOpenCodePassword: (String) -> Unit = {},
+    /** Both set and not refused: a tap asks again with the saved password. */
+    onRetryOpenCode: () -> Unit = {},
+    onClearOpenCode: () -> Unit = {},
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { onRefreshHermes() }
@@ -81,6 +88,10 @@ fun SettingsScreen(
     // A pasted key leaves the clipboard once it's saved, not before: one OpenRouter refuses, or a
     // check cut short, stays there to paste again (OpenRouter shows a key only once).
     var pendingKey by remember { mutableStateOf<String?>(null) }
+    // OpenCode: a clipboard that wasn't an https address, and an address just saved (the prefs
+    // state catches up a frame later; until then the row would ask for the address again).
+    var openCodeBadAddress by remember { mutableStateOf(false) }
+    var openCodeAddressPasted by remember { mutableStateOf(false) }
     LaunchedEffect(state.brain) {
         val key = pendingKey ?: return@LaunchedEffect
         when (state.brain) {
@@ -223,6 +234,46 @@ fun SettingsScreen(
                 keyMissing = !pasted && !retried && state.brain != BrainStatus.Checking
                 // Cleared from the clipboard once the check has saved it (above): the key lives only in Prefs then.
                 if (pasted) pendingKey = text.trim()
+            }
+            // Own server, own password: the address is read from the clipboard first, then the
+            // password; a hold forgets both. Same tap as Jev's row above.
+            SettingsRow(
+                "OpenCode",
+                when {
+                    openCodeBadAddress -> "That isn't an https address"
+                    !openCodeAddressPasted && !state.openCodeAddressSet ->
+                        "Copy your OpenCode address (https://...), then tap."
+                    state.openCodeLink == OpenCodeLink.NotSet ->
+                        "Address saved. Copy the server password, then tap."
+                    state.openCodeLink == OpenCodeLink.Checking -> "Checking..."
+                    state.openCodeLink == OpenCodeLink.Ok -> state.openCodeSummary
+                    state.openCodeLink == OpenCodeLink.Unauthorized ->
+                        "OpenCode refused that password. Copy it again, then tap."
+                    else -> "Your OpenCode isn't answering."
+                },
+                onLongClick = {
+                    openCodeBadAddress = false
+                    openCodeAddressPasted = false
+                    onClearOpenCode()
+                },
+            ) {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                // The clip's own text only, as the Jev row above: never a URI clip's stream.
+                val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.text?.toString().orEmpty()
+                if (!openCodeAddressPasted && !state.openCodeAddressSet) {
+                    openCodeAddressPasted = onSetOpenCodeAddress(text)
+                    openCodeBadAddress = !openCodeAddressPasted
+                } else if (
+                    state.openCodeLink == OpenCodeLink.NotSet ||
+                    state.openCodeLink == OpenCodeLink.Unauthorized
+                ) {
+                    // No password saved yet, or the last one refused: the tap means the password.
+                    onSetOpenCodePassword(text)
+                    openCodeBadAddress = false
+                } else {
+                    onRetryOpenCode()
+                }
             }
             SettingsRow(
                 "Hidden apps",
