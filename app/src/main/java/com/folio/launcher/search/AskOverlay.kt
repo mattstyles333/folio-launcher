@@ -114,7 +114,7 @@ fun AskOverlay(
                     Spacer(Modifier.height(18.dp))
                     if (!ready) {
                         Text(
-                            "Install Grok, ChatGPT, Gemini or Claude, then pick it in Settings.",
+                            "Install Grok, ChatGPT, Gemini, Claude or OpenCode, then pick it in Settings.",
                             color = PrintInk.copy(alpha = 0.55f),
                             fontSize = 16.sp,
                         )
