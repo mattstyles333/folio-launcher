@@ -46,14 +46,33 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      */
     private val parentCache = HashMap<String, String?>()
 
+    /** Ticks since the schedule last started; 0 is the first tick, which reads everything (§3). */
+    private var reads = 0
+
+    /** The roots list as last read, reused by the ticks that don't re-read it (contract §3). */
+    private val rootRows = LinkedHashMap<String, SessionRow>()
+
+    /** The asks the last probe found, kept for the sessions a probe-skipping tick still probes. */
+    private val pendingAsks = HashMap<String, Boolean>()
+
+    /** The active and job ids of the last tick: the roots list is due when those changed. */
+    private var lastIds: Set<String>? = null
+
     /** True when this client already reads [address] with [password]: keep it, and its cache. */
     fun serves(address: String, password: String): Boolean =
         base == address.trim().trimEnd('/') && this.password == password
 
+    /** The poll (re)started: the next read is a first tick — the roots list, and the asks (§3). */
+    fun startSchedule() {
+        reads = 0
+        lastIds = null
+    }
+
     /**
-     * One tick: the roots list, the active map and the in-flight jobs, the GETs rule 1 needs, then
-     * the forms and permissions for the working sessions. Every outcome is a value; nothing throws
-     * out of here but cancellation, and an address or password not set makes no request at all.
+     * One tick: the active map and the in-flight jobs, the roots list when contract §3's budget
+     * calls for it, the GETs rule 1 needs, then the forms and permissions of the working sessions
+     * (on the first tick and every third). Every outcome is a value; nothing throws out of here but
+     * cancellation, and an address or password not set makes no request at all.
      */
     suspend fun fetch(): SessionFetch = withContext(Dispatchers.IO) {
         if (base.isEmpty() || password.isEmpty()) return@withContext SessionFetch(OpenCodeLink.NotSet, null)
@@ -71,17 +90,14 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     private suspend fun tick(): SessionFetch {
-        val rows = LinkedHashMap<String, SessionRow>()
+        val index = reads
+        reads++
         /** Rule 1's child → parent edges this tick: null is a root, absent is unresolved. */
         val parents = HashMap<String, String?>()
         val gate = Semaphore(MAX_IN_FLIGHT)
 
-        for (dto in fetchRoots()) {
-            dto.toRow()?.let { rows[it.id] = it }
-            parents[dto.id] = dto.parentID
-        }
-
-        // Independent, so together.
+        // Contract §3: the active map and the jobs on every tick. They come first because their ids
+        // say whether this tick also needs the roots list.
         val (activeBody, jobDtos) = coroutineScope {
             val activeReply = async { fetchJson(ACTIVE, "active") }
             val jobReply = async { fetchJobs() }
@@ -99,6 +115,34 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 RunningJob(parent, child)
             }
 
+        val ids = LinkedHashSet<String>()
+        ids += activeIds
+        for (job in jobs) {
+            ids += job.parentId
+            ids += job.childId
+        }
+        val idsChanged = lastIds?.let { it != ids } ?: false
+        lastIds = ids
+
+        // Contract §3: the roots list on the first tick, when the ids changed, and every 6th tick.
+        // The other ticks build the board from the roots read before this one.
+        val rows = LinkedHashMap<String, SessionRow>()
+        if (index == 0 || idsChanged || index % ROOTS_EVERY == 0) {
+            val fresh = LinkedHashMap<String, SessionRow>()
+            for (dto in fetchRoots()) {
+                dto.toRow()?.let { fresh[it.id] = it }
+                parents[dto.id] = dto.parentID
+            }
+            // A failed read leaves the last list in place: nothing is swapped in half-read.
+            rootRows.clear()
+            rootRows.putAll(fresh)
+            rows.putAll(fresh)
+        } else {
+            rows.putAll(rootRows)
+            // Everything the roots list holds is a root.
+            for (id in rootRows.keys) parents.putIfAbsent(id, null)
+        }
+
         val seeds = LinkedHashSet<String>()
         seeds += activeIds
         for (job in jobs) {
@@ -108,8 +152,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         resolveParents(seeds.toList(), rows, parents, gate)
 
         // Contract §3: probe the working sessions and the roots they roll up to, at most 8 sessions,
-        // at most 4 requests in flight. Active ids first, then job children, then the roots: a
-        // child's question is the one the tap wants to open.
+        // at most 4 requests in flight, on the first and every 3rd tick. Active ids first, then job
+        // children, then the roots: a child's question is the one the tap wants to open.
         val probing = LinkedHashSet<String>()
         for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) probing += id
         for (job in jobs) if (SessionRules.rootOf(job.childId, parents) != null) probing += job.childId
@@ -118,16 +162,24 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             probing += root
         }
         val pending = HashMap<String, Boolean>()
-        coroutineScope {
-            probing.take(PROBES_MAX).map { id ->
-                async {
-                    val form = gate.withPermit { get("/api/session/$id/form", "form") }
-                    val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
-                    // Contract §3: a 401 anywhere stops the read, so it stops here too.
-                    if (form is Reply.Unauthorized || permission is Reply.Unauthorized) throw AuthFailure()
-                    if (form.asksForASession() || permission.asksForASession()) pending[id] = true
-                }
-            }.awaitAll()
+        if (index == 0 || index % PROBES_EVERY == 0) {
+            coroutineScope {
+                probing.take(PROBES_MAX).map { id ->
+                    async {
+                        val form = gate.withPermit { get("/api/session/$id/form", "form") }
+                        val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
+                        // Contract §3: a 401 anywhere stops the read, so it stops here too.
+                        if (form is Reply.Unauthorized || permission is Reply.Unauthorized) throw AuthFailure()
+                        if (form.asksForASession() || permission.asksForASession()) pending[id] = true
+                    }
+                }.awaitAll()
+            }
+            pendingAsks.clear()
+            pendingAsks.putAll(pending)
+        } else {
+            // The asks the last probe found, for the sessions still being probed: skipping a probe
+            // keeps a waiting question on the board rather than dropping it for a tick.
+            for (id in pendingAsks.keys) if (id in probing) pending[id] = true
         }
 
         return SessionFetch(
@@ -346,6 +398,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val PARENT_CACHE_MAX = 400
         private const val MAX_IN_FLIGHT = 4
         private const val MAX_BODY_BYTES = 1_048_576
+
+        /** Contract §3's fetch budget: the roots list every 6th tick, the asks every 3rd. */
+        private const val ROOTS_EVERY = 6
+        private const val PROBES_EVERY = 3
 
         private const val ROOTS = "/api/session?parentID=null&order=desc&limit=12"
         private const val ACTIVE = "/api/session/active"

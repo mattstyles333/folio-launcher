@@ -23,6 +23,7 @@ import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OnboardingStep
+import com.folio.launcher.data.OpenCodeApp
 import com.folio.launcher.data.OpenCodeClient
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenRouter
@@ -152,9 +153,11 @@ class HomeViewModel(
     /** A pasted key being checked. Removing the key, or pasting another, drops it before it's saved. */
     private var keyCheck: Job? = null
 
-    /** The OpenCode read in flight, and when the last one started (elapsedRealtime). */
+    /** The OpenCode poll (contract §3): runs only between [onStarted] true and false. */
     private var openCodeJob: Job? = null
-    private var openCodeCheckedAt: Long? = null
+
+    /** When the last board landed (elapsedRealtime): an unreachable link keeps that board 60 s. */
+    private var openCodeOkAt: Long? = null
 
     /** The client for the saved address and password, so its parent cache outlives one read. */
     private var openCodeClient: OpenCodeClient? = null
@@ -574,8 +577,8 @@ class HomeViewModel(
     fun onStarted(isStarted: Boolean) {
         started = isStarted
         syncHermes()
-        // While Folio is up, the OpenCode board is re-read at most once a minute (contract §3).
-        if (isStarted) refreshOpenCode(force = false)
+        // The OpenCode board is read only while Folio is up: at once, then every 5 s (contract §3).
+        if (isStarted) startOpenCodePoll() else stopOpenCodePoll()
     }
 
     private fun syncHermes() {
@@ -760,92 +763,143 @@ class HomeViewModel(
                 if (moved) prefs.copy(openCodeUrl = url, openCodePassword = "") else prefs.copy(openCodeUrl = url)
             }
             if (moved) {
-                openCodeJob?.cancel()
+                stopOpenCodePoll()
                 openCodeClient = null
-                openCodeCheckedAt = null
-                extra.update { it.copy(openCodeLink = null, openCode = null) }
+                forgetOpenCode()
             } else {
-                refreshOpenCode(force = true)
+                restartOpenCodePoll()
             }
         }
         return true
     }
 
-    /** Settings' OpenCode row: the server password, then one check. */
+    /** Settings' OpenCode row: the server password, then a read now. */
     fun setOpenCodePassword(text: String) {
         val password = text.trim()
         if (password.isEmpty()) return
         viewModelScope.launch {
             prefsStore.update { it.copy(openCodePassword = password) }
-            refreshOpenCode(force = true)
+            restartOpenCodePoll()
         }
     }
 
-    /** Settings' OpenCode row tapped with both saved: ask again now. */
-    fun retryOpenCode() = refreshOpenCode(force = true)
+    /** Settings' OpenCode row tapped with both saved: ask again now, refused password or not. */
+    fun retryOpenCode() = restartOpenCodePoll()
 
-    /** Hold on Settings' OpenCode row: both go. */
+    /** Hold on Settings' OpenCode row: both go, and so does the poll. */
     fun clearOpenCode() {
-        openCodeJob?.cancel()
+        stopOpenCodePoll()
         openCodeClient = null
-        openCodeCheckedAt = null
-        extra.update { it.copy(openCodeLink = null, openCode = null) }
+        forgetOpenCode()
         viewModelScope.launch { prefsStore.update { it.copy(openCodeUrl = "", openCodePassword = "") } }
     }
 
     /**
-     * One read of the user's own OpenCode server: on start at most once a minute, or now for a
-     * paste. A refused password isn't sent again until the address or password changes (contract
-     * §3), so a plain start leaves it alone. Address and password both set, or no request at all.
+     * A tap on the rail: that session in the OpenCode app, or nothing when it isn't installed
+     * (contract §4). Nothing here can throw into Home.
      */
-    private fun refreshOpenCode(force: Boolean) {
-        if (force) {
-            openCodeJob?.cancel()
-        } else {
-            if (openCodeJob?.isActive == true) return
-            if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
-        }
-        val now = SystemClock.elapsedRealtime()
-        val last = openCodeCheckedAt
-        if (!force && last != null && now - last < OPENCODE_RECHECK_MS) return
-        openCodeCheckedAt = now
-        openCodeJob = viewModelScope.launch {
+    fun openSession(host: Context, sessionId: String) {
+        OpenCodeApp.open(host, sessionId)
+    }
+
+    /** Leaves the board and its status empty: nothing set up, nothing to show. */
+    private fun forgetOpenCode() {
+        openCodeOkAt = null
+        extra.update { it.copy(openCodeLink = null, openCode = null, openCodeReadAtMs = 0L) }
+    }
+
+    /**
+     * The single OpenCode mechanism (contract §3): one loop in the ViewModel's scope, cancelled on
+     * stop. It refuses to start again after a 401 — the password is wrong or changed, and every
+     * read would fail the same way — until a paste clears that ([restartOpenCodePoll]).
+     */
+    private fun startOpenCodePoll() {
+        stopOpenCodePoll()
+        // Contract §3: only while Folio is started. A paste while stopped is read on the next start.
+        if (!started) return
+        if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
+        openCodeClient?.startSchedule()
+        openCodeJob = viewModelScope.launch { pollOpenCode() }
+    }
+
+    private fun stopOpenCodePoll() {
+        openCodeJob?.cancel()
+        openCodeJob = null
+    }
+
+    /** A paste, a retry or a hold: Settings says Checking, and the first tick is straight away. */
+    private fun restartOpenCodePoll() {
+        extra.update { it.copy(openCodeLink = null) }
+        startOpenCodePoll()
+    }
+
+    /**
+     * First read at once, then every 5 s while Folio is started. Nothing it does may throw into
+     * Home: a failed tick is [OpenCodeLink.Unreachable], and the next tick is the retry.
+     */
+    private suspend fun pollOpenCode() {
+        while (true) {
             try {
-                openCodeLock.withLock {
-                    val prefs = prefsStore.data.first()
-                    if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
-                        extra.update { it.copy(openCodeLink = null, openCode = null) }
-                        return@withLock
-                    }
-                    // Both set: Settings says Checking until the read lands.
-                    extra.update { it.copy(openCodeLink = null) }
-                    val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch()
-                    // A paste while the read was on its way has its own read: this one's rows are
-                    // another server's now.
-                    val latest = prefsStore.data.first()
-                    if (latest.openCodeUrl != prefs.openCodeUrl ||
-                        latest.openCodePassword != prefs.openCodePassword
-                    ) {
-                        return@withLock
-                    }
-                    extra.update {
-                        it.copy(
-                            openCodeLink = fetch.link,
-                            // Never another server's rows, nor a refused password's.
-                            openCode = when (fetch.link) {
-                                OpenCodeLink.Ok -> fetch.board
-                                OpenCodeLink.Unauthorized -> null
-                                else -> it.openCode
-                            },
-                        )
-                    }
-                }
+                if (openCodeTick()) return
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 extra.update { it.copy(openCodeLink = OpenCodeLink.Unreachable) }
             }
+            delay(OPENCODE_TICK_MS)
         }
+    }
+
+    /** One read. True ends the loop, after a refused password; every other outcome goes on. */
+    private suspend fun openCodeTick(): Boolean = openCodeLock.withLock {
+        val prefs = prefsStore.data.first()
+        if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
+            // Contract §3: no request at all until both are set. The next tick looks again.
+            forgetOpenCode()
+            return@withLock false
+        }
+        val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch()
+        // A paste while the read was on its way has its own first tick: this one's rows are
+        // another server's now.
+        val latest = prefsStore.data.first()
+        if (latest.openCodeUrl != prefs.openCodeUrl || latest.openCodePassword != prefs.openCodePassword) {
+            return@withLock false
+        }
+        val now = SystemClock.elapsedRealtime()
+        when (fetch.link) {
+            OpenCodeLink.Ok -> {
+                openCodeOkAt = now
+                extra.update {
+                    it.copy(
+                        openCodeLink = OpenCodeLink.Ok,
+                        openCode = fetch.board,
+                        openCodeReadAtMs = System.currentTimeMillis(),
+                    )
+                }
+            }
+            // Contract §3: stop until the address or password changes. Never another server's rows.
+            OpenCodeLink.Unauthorized -> {
+                openCodeOkAt = null
+                extra.update { it.copy(openCodeLink = OpenCodeLink.Unauthorized, openCode = null, openCodeReadAtMs = 0L) }
+                return@withLock true
+            }
+            OpenCodeLink.NotSet -> forgetOpenCode()
+            else -> {
+                // Contract §3: keep the last board for 60 s after the link stops answering, then
+                // let it go, so the quote comes back. The ticks that keep failing do the timing.
+                val okAt = openCodeOkAt
+                val held = okAt != null && now - okAt <= OPENCODE_HOLD_MS
+                extra.update {
+                    it.copy(
+                        openCodeLink = OpenCodeLink.Unreachable,
+                        openCode = if (held) it.openCode else null,
+                        openCodeReadAtMs = if (held) it.openCodeReadAtMs else 0L,
+                    )
+                }
+                if (!held) openCodeOkAt = null
+            }
+        }
+        false
     }
 
     /** The one client for [url] and [password]: a different pair replaces it, and its parent cache. */
@@ -1033,6 +1087,9 @@ class HomeViewModel(
             openCodeLink = openCode,
             openCodeAddressSet = prefs.openCodeUrl.isNotEmpty(),
             openCodeSummary = if (openCode == OpenCodeLink.Ok) extraState.openCode?.summary.orEmpty() else "",
+            // Contract §6: the rail takes the quote's slot only while there is a board to draw.
+            openCodeSessions = if (openCode == OpenCodeLink.NotSet) emptyList() else extraState.openCode?.sessions.orEmpty(),
+            openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else extraState.openCodeReadAtMs,
         )
     }
 
@@ -1053,8 +1110,10 @@ class HomeViewModel(
         val hermes: HermesAvailability = HermesAvailability.NotInstalled,
         /** What the last OpenCode read found this session; null = not checked yet (or being checked). */
         val openCodeLink: OpenCodeLink? = null,
-        /** The board that read produced, kept until a later read replaces it. */
+        /** The board that read produced, kept until a later read replaces it (or 60 s without one). */
         val openCode: SessionBoard? = null,
+        /** Wall clock of that read: each row's age is this minus its `sinceMs`, clamped at 0. */
+        val openCodeReadAtMs: Long = 0L,
     )
 
     companion object {
@@ -1062,7 +1121,10 @@ class HomeViewModel(
         private const val KEY_WALKING = "access_walking"
         private const val USAGE_RECHECK_MS = 60_000L
         private const val JEV_PAUSE_MS = 60_000L
-        private const val OPENCODE_RECHECK_MS = 60_000L
+
+        /** Contract §3: a tick every 5 s, and the last board kept 60 s after the link stops answering. */
+        private const val OPENCODE_TICK_MS = 5_000L
+        private const val OPENCODE_HOLD_MS = 60_000L
 
         private fun today(): Int = LocalDate.now(ZoneId.systemDefault()).toEpochDay().toInt()
 

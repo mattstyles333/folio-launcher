@@ -120,6 +120,8 @@ fun HomeScreen(
     /** A held app's shortcuts for its menu (none unless Folio is Home); read off the main thread. */
     shortcuts: suspend (LaunchableApp) -> List<AppShortcut> = { emptyList() },
     onShortcut: (AppShortcut) -> Unit = {},
+    /** A tap on the OpenCode rail: that session, by the id the board says a tap opens. */
+    onOpenSession: (String) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -451,6 +453,10 @@ fun HomeScreen(
                     chargeColor = chargeOvalColor(state.charging, namedLook),
                     quote = state.quote,
                     quoteAuthor = state.quoteAuthor,
+                    sessions = state.openCodeSessions,
+                    sessionsReadAtMs = state.openCodeReadAtMs,
+                    accent = state.accent,
+                    onOpenSession = onOpenSession,
                     lookName = if (developing || flashLook) namedLook.label() else null,
                     caption = state.wallpaperCaption,
                     captionBusy = state.wallpaperBusy,

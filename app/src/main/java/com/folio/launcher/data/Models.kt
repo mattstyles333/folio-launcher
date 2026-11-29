@@ -79,4 +79,8 @@ data class HomeUiState(
     val openCodeAddressSet: Boolean = false,
     /** "1 needs you · 3 working · 1 finished", while [openCodeLink] is Ok. */
     val openCodeSummary: String = "",
+    /** The OpenCode rows the home rail draws, board order; empty when there's no board to draw. */
+    val openCodeSessions: List<BoardSession> = emptyList(),
+    /** When those rows were read: a row's age is this minus its `sinceMs`, never below zero. */
+    val openCodeReadAtMs: Long = 0L,
 )
