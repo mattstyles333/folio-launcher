@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -43,6 +44,7 @@ import com.folio.launcher.search.HermesAskActions
 import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
 import com.folio.launcher.update.AfterUpdateReceiver
+import com.folio.launcher.update.HomeInFront
 import com.folio.launcher.update.UpdateTap
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.Flow
@@ -323,14 +325,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Visible again, in normal and bare mode alike: an update installed from here must never
+        // pull Folio over the app in front (see AfterUpdateReceiver).
+        HomeInFront.set(this, false)
         if (bare) return
         viewModel.onStarted(true)
     }
 
     override fun onStop() {
+        // The display is sleeping on Folio's own home: only then may an update installed asleep
+        // bring it back. Both modes, before any bare-mode return.
+        if (!isInteractive()) HomeInFront.set(this, true)
         // Battery: the Hermes socket never outlives a visible Folio.
         if (!bare) viewModel.onStarted(false)
         super.onStop()
+    }
+
+    /** True while the display is on; unreadable counts as on, so doubt never arms the repair. */
+    private fun isInteractive(): Boolean = try {
+        getSystemService(PowerManager::class.java)?.isInteractive ?: true
+    } catch (e: Exception) {
+        true
     }
 
     override fun onDestroy() {

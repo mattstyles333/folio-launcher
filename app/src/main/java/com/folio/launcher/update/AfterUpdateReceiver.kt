@@ -29,6 +29,9 @@ class AfterUpdateReceiver : BroadcastReceiver() {
             // itself, and an update must never pull Folio in front of the app the user is using.
             val interactive = app.getSystemService(PowerManager::class.java)?.isInteractive ?: true
             if (interactive) return@runCatching
+            // Only when Folio's own home was the screen that went to sleep: an update installed
+            // while another app was in front must leave that app in front.
+            if (!HomeInFront.consume(app)) return@runCatching
             markRepairPending()
             app.startActivity(
                 Intent(Intent.ACTION_MAIN)
