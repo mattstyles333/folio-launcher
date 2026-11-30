@@ -58,6 +58,7 @@ import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AskProviders
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
@@ -126,6 +127,11 @@ fun HomeScreen(
     onOpenPeek: (BoardSession) -> Unit = {},
     /** The peek card's button: that session in the OpenCode app. */
     onOpenInOpenCode: (String) -> Unit = {},
+    /** Send on the peek card's question: its id, the fingerprint shown at touch-down, and the fields. */
+    onSendPeekAnswer: (String, String, Map<Int, FieldInput>) -> Unit = { _, _, _ -> },
+    /** Deny, or approve once, the peek card's permission: its id and the fingerprint shown. */
+    onDenyPeekPermission: (String, String) -> Unit = { _, _ -> },
+    onApprovePeekPermission: (String, String) -> Unit = { _, _ -> },
     /** The peek card's drag down, a tap outside it, Back or Home. */
     onClosePeek: () -> Unit = {},
 ) {
@@ -690,8 +696,12 @@ fun HomeScreen(
             if (shown != null) {
                 SessionPeekCard(
                     peek = shown,
+                    live = peek != null,
                     onDismiss = onClosePeek,
                     onOpenApp = onOpenInOpenCode,
+                    onSendAnswer = onSendPeekAnswer,
+                    onDenyPermission = onDenyPeekPermission,
+                    onApprovePermission = onApprovePeekPermission,
                 )
             }
         }

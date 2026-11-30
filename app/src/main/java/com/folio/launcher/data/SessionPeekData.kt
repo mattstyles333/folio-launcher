@@ -1,25 +1,58 @@
 package com.folio.launcher.data
 
+import java.security.MessageDigest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
 /**
- * The peek card's pure half (brief folio-7): the types the card draws and the shaping of what the
- * server sent — no Android, no network, no clock. [SessionState], [SessionPeek], [PeekAsk] and the
- * text functions are all plain values, so the shape of a card can be read without a device.
+ * The peek card's pure half (briefs folio-7 and folio-8): the types the card draws, the shaping of
+ * what the server sent, the building and checking of an answer, and the fingerprint of what is
+ * shown — no Android, no network, no clock. [SessionState], [SessionPeek], [PeekAsk],
+ * [PeekAnswer], [PeekFingerprint] and the text functions are all plain values, so the shape of a
+ * card and the exact reply it would send can be read without a device.
  */
 
-/** What a session is asking: a question form, or a permission. The card shows both read-only. */
+/** What a session is asking: a question form, or a permission. */
 enum class PeekAskKind { Question, Permission }
 
-/** One question field: its title, its description, and its options' labels (empty when it has none). */
+/** What one question field asks for. Only these three are answered on the card (folio-8-fix §7). */
+enum class PeekFieldType { Text, Multiselect, Boolean }
+
+/** One option of a question field: what is sent ([value], byte for byte) and what is shown ([label]). */
+data class PeekOption(val value: String, val label: String)
+
+/**
+ * One question field. [supported] is false for any shape the card can't answer faithfully — an
+ * external or numeric field, a condition, a constraint it can't check, a malformed option — and
+ * then the whole form is read-only: its text still shows, its controls don't.
+ */
 data class PeekField(
+    val key: String,
     val title: String,
-    val description: String,
-    val options: List<String> = emptyList(),
+    val description: String = "",
+    val type: PeekFieldType = PeekFieldType.Text,
+    /**
+     * The server's raw tri-state (folio-8f): true, explicit false, or null when it didn't say.
+     * A field needs a value unless this is explicitly `false`; null and absent both need one.
+     */
+    val required: Boolean? = null,
+    val options: List<PeekOption> = emptyList(),
+    /** Free text is allowed beside the options. */
+    val custom: Boolean = false,
+    val supported: Boolean = true,
 )
 
 /**
  * One ask waiting on a session. A question carries its [fields]; a permission carries its
  * [resources] and [message], which the card shows whole in monospace. [title] is the form's title
- * or the permission's action.
+ * or the permission's action. [id] is the server's form id (`frm_…`) or permission request id
+ * (`per_…`), and [sessionId] the session that owns it: both are what the reply's path needs.
+ * [intact] is false when the read dropped or reduced something it meant to show (a hidden or
+ * over-cap field, a resource that isn't a plain string, a missing action): the card still shows
+ * what it can, but [PeekDisplay.answerable] and [PeekDisplay.approvable] say whether a press may
+ * act on it at all.
  */
 data class PeekAsk(
     val kind: PeekAskKind,
@@ -27,7 +60,255 @@ data class PeekAsk(
     val fields: List<PeekField> = emptyList(),
     val resources: List<String> = emptyList(),
     val message: String = "",
+    val id: String = "",
+    val sessionId: String = "",
+    /** The parse kept every element the card means to show; false when something was lost or capped. */
+    val intact: Boolean = true,
+) {
+    /**
+     * The one model of what the card draws (brief folio-8b note 1c): every string after parsing,
+     * trimming and capping, and whether the card may answer or approve it. The card draws from it
+     * and [PeekFingerprint] hashes it, so what is shown and what is hashed are the same by
+     * construction.
+     */
+    fun display(): PeekDisplay {
+        val views = fields.map { PeekFieldView(it, PeekText.capAsk(it.description)) }
+        val resourcesChunk = PeekText.capAsk(resources.joinToString("\n"))
+        val messageChunk = PeekText.capAsk(message)
+        // A resource that carries a line/paragraph separator or a control/format character could
+        // render as more lines than it has; an action or message with a format or stray control
+        // could read deceptively. Shown as received, never approvable (briefs folio-8d/8h).
+        val textSafe = resources.none { deceptiveResource(it) } &&
+            !deceptiveLine(title) && !deceptiveLine(message)
+        // Nothing lost by parsing and nothing capped on screen: only then is a press faithful.
+        val whole = intact && views.none { it.description.more } &&
+            !resourcesChunk.more && !messageChunk.more && textSafe
+        val answerable = id.isNotEmpty() && when (kind) {
+            // Deny is available whenever the request has an id, however much of it was lost.
+            PeekAskKind.Permission -> true
+            PeekAskKind.Question -> whole && views.isNotEmpty() &&
+                views.all { it.field.supported } &&
+                views.map { it.field.key }.toSet().size == views.size
+        }
+        return PeekDisplay(
+            kind = kind,
+            title = title,
+            id = id,
+            sessionId = sessionId,
+            fields = views,
+            resources = resourcesChunk,
+            resourceParts = resources,
+            message = messageChunk,
+            answerable = answerable,
+            approvable = kind == PeekAskKind.Permission && id.isNotEmpty() && whole,
+        )
+    }
+}
+
+/** One field as the card draws it: the field itself, and its description already capped. */
+data class PeekFieldView(val field: PeekField, val description: PeekTextChunk)
+
+/**
+ * One ask exactly as the card draws it, and the only thing [PeekFingerprint] hashes (note 1c).
+ * [answerable] is a question the card may send (an id, every field supported, nothing lost or
+ * capped) or a permission it may deny (the request id is there). [approvable] is a permission
+ * whose action, resources and message are all shown whole: the hold may approve it once.
+ */
+data class PeekDisplay(
+    val kind: PeekAskKind,
+    val title: String,
+    val id: String,
+    val sessionId: String,
+    val fields: List<PeekFieldView> = emptyList(),
+    val resources: PeekTextChunk = PeekTextChunk("", more = false),
+    /** The resources one by one as received: the fingerprint tells two from one with a line break. */
+    val resourceParts: List<String> = emptyList(),
+    val message: PeekTextChunk = PeekTextChunk("", more = false),
+    val answerable: Boolean = false,
+    val approvable: Boolean = false,
 )
+
+/**
+ * True when a resource holds a character that can render as a line of its own or as an invisible
+ * control (brief folio-8h): CONTROL, LINE_SEPARATOR, PARAGRAPH_SEPARATOR or FORMAT. That covers
+ * `\n`, `\r`, tab, U+2028, U+2029 and the bidi overrides/isolates; the card still shows it as
+ * received, but never offers the approve hold.
+ */
+private fun deceptiveResource(text: String): Boolean = text.any { ch ->
+    when (Character.getType(ch).toInt()) {
+        Character.CONTROL.toInt(),
+        Character.LINE_SEPARATOR.toInt(),
+        Character.PARAGRAPH_SEPARATOR.toInt(),
+        Character.FORMAT.toInt(),
+        -> true
+        else -> false
+    }
+}
+
+/**
+ * True when an action or message holds a FORMAT character or a CONTROL other than `\n` and `\t`
+ * (brief folio-8h): a plain newline or tab in the message is harmless, a bidi override is not.
+ */
+private fun deceptiveLine(text: String): Boolean = text.any { ch ->
+    when (Character.getType(ch).toInt()) {
+        Character.FORMAT.toInt() -> true
+        Character.CONTROL.toInt() -> ch != '\n' && ch != '\t'
+        else -> false
+    }
+}
+
+/** What the user put in one field of a form, as the card keeps it while it is open. */
+data class FieldInput(
+    /** Free text, trimmed when it is sent. */
+    val text: String = "",
+    /** The `value`s of the options chosen. */
+    val picked: List<String> = emptyList(),
+    /** Yes (true), No (false), or not chosen yet (null). */
+    val flag: Boolean? = null,
+)
+
+/** A form's answer, or why Send stays off. */
+sealed interface PeekAnswerResult {
+    /** The body to POST as `answer`: field key to a string, boolean or array of option values. */
+    data class Ready(val answer: JsonObject) : PeekAnswerResult
+    /** A field that needs a value has none: [fieldIndex] says which. */
+    data class Missing(val fieldIndex: Int) : PeekAnswerResult
+    /** A value isn't one this field can take: [fieldIndex] says which. */
+    data class Invalid(val fieldIndex: Int) : PeekAnswerResult
+    /** Every field is optional and none has a value: an empty answer is never sent. */
+    data object Empty : PeekAnswerResult
+    /** The form has a field shape this card doesn't answer: no controls at all. */
+    data object Unsupported : PeekAnswerResult
+}
+
+/**
+ * The answer to one question form, built and validated from values alone (briefs folio-8,
+ * behaviour 3, folio-8f). Option chips send the option's `value` byte for byte; typed free text is
+ * trimmed and empty is not a value; a multiselect is an array of option values. A field needs a
+ * value unless the server said explicitly `required: false`; true, absent and JSON null all need
+ * one ([PeekAnswerResult.Missing]). A form where every field is explicitly optional still needs at
+ * least one value: with none it is [PeekAnswerResult.Empty], never an empty POST.
+ */
+object PeekAnswer {
+    fun build(fields: List<PeekField>, inputs: Map<Int, FieldInput>): PeekAnswerResult {
+        if (fields.isEmpty() || fields.any { !it.supported }) return PeekAnswerResult.Unsupported
+        val answer = LinkedHashMap<String, JsonElement>()
+        fields.forEachIndexed { index, field ->
+            val input = inputs[index] ?: FieldInput()
+            // Only an explicit required:false lets a field go unanswered (true, null/absent need one).
+            val needsValue = field.required != false
+            when (field.type) {
+                PeekFieldType.Boolean -> {
+                    val flag = input.flag
+                    if (flag == null) {
+                        if (needsValue) return PeekAnswerResult.Missing(index)
+                    } else {
+                        answer[field.key] = JsonPrimitive(flag)
+                    }
+                }
+                PeekFieldType.Multiselect -> {
+                    if (input.picked.any { picked -> field.options.none { it.value == picked } }) {
+                        return PeekAnswerResult.Invalid(index)
+                    }
+                    val values = ArrayList<String>(input.picked)
+                    val typed = input.text.trim()
+                    if (field.custom && typed.isNotEmpty()) values += typed
+                    if (values.isEmpty()) {
+                        if (needsValue) return PeekAnswerResult.Missing(index)
+                    } else {
+                        answer[field.key] = JsonArray(values.map { JsonPrimitive(it) })
+                    }
+                }
+                PeekFieldType.Text -> {
+                    val typed = input.text.trim()
+                    val value = when {
+                        // What was typed last is what is sent, and a chip is never silently kept.
+                        typed.isNotEmpty() -> {
+                            if (field.options.isNotEmpty() && !field.custom) return PeekAnswerResult.Invalid(index)
+                            typed
+                        }
+                        input.picked.isNotEmpty() -> {
+                            val picked = input.picked.first()
+                            if (field.options.none { it.value == picked }) return PeekAnswerResult.Invalid(index)
+                            picked
+                        }
+                        else -> null
+                    }
+                    if (value == null) {
+                        if (needsValue) return PeekAnswerResult.Missing(index)
+                    } else {
+                        answer[field.key] = JsonPrimitive(value)
+                    }
+                }
+            }
+        }
+        if (answer.isEmpty()) return PeekAnswerResult.Empty
+        return PeekAnswerResult.Ready(JsonObject(answer))
+    }
+}
+
+/**
+ * A stable hash of exactly what the card shows for one ask (briefs folio-8-fix note 1, folio-8b
+ * note 1 and folio-8d): the [PeekAsk.display] model, after parsing, trimming and capping, and
+ * nothing else. A press captures it at touch-down; the client recomputes it from the fresh read
+ * before its POST and sends only when the id and the fingerprint both still match. The form's title
+ * is part of it, so two forms that differ only by title hash differently; a permission hashes its
+ * action, the resource count, each resource separately and the message.
+ */
+object PeekFingerprint {
+    fun of(ask: PeekAsk): String = of(ask.display())
+
+    fun of(display: PeekDisplay): String {
+        val canonical = StringBuilder()
+        fun part(value: String) {
+            canonical.append(value.length).append(':').append(value).append(';')
+        }
+        part(display.kind.name)
+        part(display.title)
+        when (display.kind) {
+            PeekAskKind.Permission -> {
+                // Each resource as its own part, with the count: ["alpha","beta"] and one
+                // "alpha\nbeta" must not collide (brief folio-8d). Title (action) is above.
+                part(display.resourceParts.size.toString())
+                for (resource in display.resourceParts) part(resource)
+                part(display.message.text)
+            }
+            PeekAskKind.Question -> {
+                part(display.fields.size.toString())
+                for (view in display.fields) {
+                    val field = view.field
+                    // Every input the card's rendering of an answerable form reads (folio-8c note 1):
+                    // key/title/description as drawn, the type that picks the control, `custom` that
+                    // adds the free-text box, `required` (its raw tri-state) that gates Send,
+                    // `supported`/type that made the form answerable at all, and the option values
+                    // and labels as chips.
+                    part(field.key)
+                    part(field.type.name)
+                    part(field.title)
+                    part(view.description.text)
+                    part(if (view.description.more) "1" else "0")
+                    part(if (field.custom) "1" else "0")
+                    part(field.required?.let { if (it) "1" else "0" } ?: "n")
+                    part(if (field.supported) "1" else "0")
+                    part(field.options.size.toString())
+                    for (option in field.options) {
+                        part(option.value)
+                        part(option.label)
+                    }
+                }
+            }
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toString().toByteArray(Charsets.UTF_8))
+        val hex = StringBuilder(digest.size * 2)
+        for (byte in digest) {
+            val value = byte.toInt() and 0xFF
+            hex.append(HEX[value ushr 4]).append(HEX[value and 0x0F])
+        }
+        return hex.toString()
+    }
+
+    private val HEX = "0123456789abcdef".toCharArray()
+}
 
 /**
  * What one read of a session found for its peek. The three GETs are judged on their own: a message
@@ -46,6 +327,20 @@ data class PeekData(
     /** The form or permission GET didn't land: a needs-you row's asks can't be shown. */
     val asksFailed: Boolean = false,
 )
+
+/** What the last answer attempt said, for the card to show once (kept across the card's refreshes). */
+data class PeekNotice(val askId: String, val text: String)
+
+/**
+ * The server a peek card's data was read from (brief folio-8b note 3). The answer ticket is built
+ * from this, never from a fresh preferences read, so a press can't be sent to a server the card
+ * wasn't showing. The password is held only for that press and never printed.
+ */
+class PeekServer(val url: String, private val secret: String) {
+    val password: String get() = secret
+
+    override fun toString(): String = "PeekServer(url=$url)"
+}
 
 /**
  * The peek card's state: the board row it is showing, and what was last read of that session.
@@ -71,6 +366,19 @@ data class SessionPeek(
     val asksFailed: Boolean = false,
     /** Wall-clock ms of the card's last good read (or when it opened): its age counts from here. */
     val readAtMs: Long = 0L,
+    /** The id of the ask whose answer is on the wire; empty when nothing is sending. */
+    val sendingId: String = "",
+    /** What the last send said ("Sent." …), shown once under the header and kept across a refresh. */
+    val notice: PeekNotice? = null,
+    /**
+     * Identifies this card instance: a new one each time a card opens, so an answer that was on the
+     * wire can only write back to the card it came from (brief folio-8-fix note 3).
+     */
+    val token: Long = 0L,
+    /** An answer's outcome is unknown: no control acts until the card's next good read (note 9). */
+    val awaitingRefresh: Boolean = false,
+    /** The address and password the last data in this card was read from (note 3); null before it. */
+    val server: PeekServer? = null,
 )
 
 /** One message reduced to what a peek reads: its type and its parts. */
