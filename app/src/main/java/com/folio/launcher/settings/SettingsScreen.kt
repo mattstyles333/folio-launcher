@@ -48,8 +48,6 @@ import com.folio.launcher.data.OpenCodeClient
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.Ranking
-import com.folio.launcher.hermes.HermesAvailability
-import com.folio.launcher.hermes.LiveTokenProvider
 import com.folio.launcher.search.AppPicker
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.VoidBlack
@@ -73,8 +71,6 @@ fun SettingsScreen(
     onClearOpenRouterKey: () -> Unit,
     /** Out of credit, tapped with no new key on the clipboard (topped up since): try the saved key again. */
     onRetryOpenRouterKey: () -> Unit = {},
-    onOpenHermesLive: () -> Unit = {},
-    onRefreshHermes: () -> Unit = {},
     /** Settings' OpenCode row: an https address, false if the clipboard text isn't one. */
     onSetOpenCodeAddress: (String) -> Boolean = { false },
     onSetOpenCodePassword: (String) -> Unit = {},
@@ -87,7 +83,6 @@ fun SettingsScreen(
     onUpdateHold: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    LaunchedEffect(Unit) { onRefreshHermes() }
     var hiddenOpen by remember { mutableStateOf(false) }
     var keyMissing by remember { mutableStateOf(false) }
     // A pasted key leaves the clipboard once it's saved, not before: one OpenRouter refuses, or a
@@ -208,29 +203,12 @@ fun SettingsScreen(
             )
             SettingsRow(
                 "Ask",
-                when {
-                    state.aiLabel.isEmpty() ->
-                        "Install Grok, ChatGPT, Gemini, Claude or OpenCode"
-                    state.askHermes ->
-                        "Hermes · triple-tap or hold Search; swipe left to talk"
-                    else ->
-                        "${state.aiLabel} · swipe left, or triple-tap"
+                if (state.aiLabel.isEmpty()) {
+                    "Install Grok, ChatGPT, Gemini, Claude or OpenCode"
+                } else {
+                    "${state.aiLabel} · swipe left, or triple-tap"
                 },
             ) { onCycleAi() }
-            SettingsRow(
-                "Hermes",
-                when (state.hermes) {
-                    HermesAvailability.NotInstalled -> "Install Hermes Live from the Folio release to talk to your Hermes"
-                    HermesAvailability.SignedOut -> "Open Hermes Live to sign in"
-                    HermesAvailability.Unreachable -> "Signed in, but your Hermes isn't answering. Check the connection"
-                    HermesAvailability.PlainHttp -> LiveTokenProvider.PLAIN_HTTP
-                    HermesAvailability.Ready -> if (state.askHermes) {
-                        "Hermes answers Ask; swipe left to talk"
-                    } else {
-                        "Ready. Tap Ask until it says Hermes."
-                    }
-                },
-            ) { onOpenHermesLive() }
             SettingsRow(
                 "Jev",
                 when {

@@ -40,7 +40,6 @@ import com.folio.launcher.data.RingerController
 import com.folio.launcher.home.HomeScreen
 import com.folio.launcher.onboarding.AccessScreen
 import com.folio.launcher.safemode.SafeModeHome
-import com.folio.launcher.search.HermesAskActions
 import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
 import com.folio.launcher.update.AfterUpdateReceiver
@@ -114,19 +113,7 @@ class MainActivity : ComponentActivity() {
             FolioTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val searchHint by viewModel.searchHint.collectAsStateWithLifecycle()
-                val hermes by viewModel.hermes.collectAsStateWithLifecycle()
                 val updateRow by app.updates.row.collectAsStateWithLifecycle()
-                val hermesActions = remember {
-                    HermesAskActions(
-                        ask = viewModel::askHermes,
-                        stop = viewModel::stopHermes,
-                        newSession = viewModel::newHermesSession,
-                        approve = viewModel::answerHermesApproval,
-                        clarify = viewModel::answerHermesClarify,
-                        call = { viewModel.callHermes(this@MainActivity, it) },
-                        visible = viewModel::onHermesVisible,
-                    )
-                }
                 val nav = rememberNavController()
                 var idleEpoch by remember { mutableIntStateOf(0) }
 
@@ -233,8 +220,6 @@ class MainActivity : ComponentActivity() {
                             onSearchQuery = viewModel::onSearchQuery,
                             onSearchOpen = viewModel::onSearchOpened,
                             onSearchRoute = { route, query -> viewModel.follow(this@MainActivity, route, query) },
-                            hermes = hermes,
-                            hermesActions = hermesActions,
                             shortcuts = { viewModel.shortcuts(it) },
                             onShortcut = { viewModel.startShortcut(it) },
                             onOpenPeek = { viewModel.openPeek(it) },
@@ -262,8 +247,6 @@ class MainActivity : ComponentActivity() {
                             onSetOpenRouterKey = viewModel::setOpenRouterKey,
                             onClearOpenRouterKey = { viewModel.clearOpenRouterKey() },
                             onRetryOpenRouterKey = { viewModel.retryOpenRouterKey() },
-                            onOpenHermesLive = { viewModel.openHermesLive(this@MainActivity) },
-                            onRefreshHermes = { viewModel.refreshHermes() },
                             onSetOpenCodeAddress = viewModel::setOpenCodeAddress,
                             onSetOpenCodePassword = viewModel::setOpenCodePassword,
                             onRetryOpenCode = { viewModel.retryOpenCode() },
@@ -345,7 +328,6 @@ class MainActivity : ComponentActivity() {
         } else {
             HomeInFront.set(this, true)
         }
-        // Battery: the Hermes socket never outlives a visible Folio.
         if (!bare) viewModel.onStarted(false)
         super.onStop()
     }

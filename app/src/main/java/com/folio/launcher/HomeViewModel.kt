@@ -2,11 +2,8 @@ package com.folio.launcher
 
 import android.app.Application
 import android.content.Context
-import android.database.ContentObserver
 import android.graphics.Rect
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -14,8 +11,6 @@ import androidx.lifecycle.viewModelScope
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AppIndex
 import com.folio.launcher.data.AppShortcut
-import com.folio.launcher.data.AskProvider
-import com.folio.launcher.data.AskProviders
 import com.folio.launcher.data.AnswerOutcome
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
@@ -57,11 +52,6 @@ import com.folio.launcher.data.SlotPref
 import com.folio.launcher.data.Spotify
 import com.folio.launcher.data.UsageData
 import com.folio.launcher.data.WallpaperRepository
-import com.folio.launcher.hermes.HermesAsk
-import com.folio.launcher.hermes.HermesAskState
-import com.folio.launcher.hermes.HermesAvailability
-import com.folio.launcher.hermes.HermesLive
-import com.folio.hermes.ApprovalChoice
 import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
@@ -84,7 +74,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
@@ -143,22 +132,6 @@ class HomeViewModel(
     /** When OpenRouter's connection was last opened ahead of Jev (elapsedRealtime); null: not yet. */
     private var jevWarmedAt: Long? = null
 
-    private val hermesAsk = HermesAsk(
-        parent = viewModelScope,
-        connection = { withContext(Dispatchers.IO) { hermesConnection() } },
-        renewedConnection = { withContext(Dispatchers.IO) { hermesConnection(forceRefresh = true) } },
-        loadSessionId = { prefsStore.data.first().hermesSessionId },
-        saveSessionId = { id -> prefsStore.update { it.copy(hermesSessionId = id) } },
-    )
-
-    /** The Hermes Ask overlay: exchanges, tool line, approvals. */
-    val hermes: StateFlow<HermesAskState> = hermesAsk.state
-
-    private var hermesJob: Job? = null
-
-    /** When Hermes Live was last asked (elapsedRealtime); null until the first ask. */
-    private var hermesCheckedAt: Long? = null
-
     /** When system usage was last read (elapsedRealtime); null until the first read. */
     private var usageQueriedAt: Long? = null
 
@@ -215,12 +188,6 @@ class HomeViewModel(
      */
     private val buzzed = HashMap<String, Long>()
 
-    /** Hermes Live signed in or out: check again now, not on the next resume. */
-    private val hermesObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) = refreshHermes(force = true)
-    }
-    private var hermesObserved = false
-    private var hermesVisible = false
     private var started = false
 
     /** Screen currently open in Settings, and whether it's part of the onboarding walk. */
@@ -256,15 +223,6 @@ class HomeViewModel(
                 .collect { (prefs, usage, apps) ->
                     noteFirstSeen(apps, prefs)
                     recomputeRail(prefs, usage, apps, force = false)
-                }
-        }
-        viewModelScope.launch {
-            // Hermes Live installed, updated or removed: check again.
-            appsRepo.apps.map { list -> list.any { it.packageName == HermesLive.PACKAGE } }
-                .distinctUntilChanged()
-                .collect { installed ->
-                    watchHermes(installed)
-                    refreshHermes(force = true)
                 }
         }
         viewModelScope.launch {
@@ -304,26 +262,6 @@ class HomeViewModel(
                     )
                 }
         }
-    }
-
-    /**
-     * Watch Hermes Live's sign-in only while it's installed: Android throws if Folio registers an
-     * observer for a provider that isn't there (that crashed Folio 2.3.0 at launch).
-     */
-    private fun watchHermes(installed: Boolean) {
-        if (installed && !hermesObserved) {
-            hermesObserved = HermesLive.observe(app, hermesObserver)
-        } else if (!installed && hermesObserved) {
-            app.contentResolver.unregisterContentObserver(hermesObserver)
-            hermesObserved = false
-        }
-    }
-
-    // The app list and ringer listeners stay: they are FolioApp's, and another MainActivity may still need them.
-    override fun onCleared() {
-        if (hermesObserved) app.contentResolver.unregisterContentObserver(hermesObserver)
-        hermesAsk.close()
-        super.onCleared()
     }
 
     fun skipTrack() {
@@ -383,7 +321,6 @@ class HomeViewModel(
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
         )
         app.signals.refresh()
-        refreshHermes(force = false)
         // Each read makes the system parse every day of events it keeps, and Home resumes all day.
         val now = SystemClock.elapsedRealtime()
         val readUsage = grants.usage && usageQueryDue(now, usageQueriedAt, justGranted = !wasGranted)
@@ -552,81 +489,28 @@ class HomeViewModel(
         viewModelScope.launch { prefsStore.update { it.copy(diagnostics = on) } }
     }
 
-    private fun askProviders(): List<AskProvider> = AskProviders.list(
-        // Signed in counts while the server is out of reach: Ask stays on Hermes and says so.
-        hermesReady = extra.value.hermes.signedIn,
-        installed = AiApps.installed(appsRepo.apps.value),
-    )
-
     fun cycleAi() {
         viewModelScope.launch {
-            val providers = askProviders()
+            val installed = AiApps.installed(appsRepo.apps.value)
             prefsStore.update { prefs ->
-                prefs.copy(aiPackage = AskProviders.cycle(prefs.aiPackage, providers))
+                prefs.copy(aiPackage = AiApps.cyclePackage(prefs.aiPackage, installed))
             }
         }
     }
 
-    /** Hand [prompt] to the chosen Ask provider. With Hermes chosen this is a Hermes Live call, never another app. */
+    /** Hand [prompt] to the chosen AI app. */
     fun openAi(host: Context, prompt: String) {
         val packages = appsRepo.apps.value.map { it.packageName }.toSet()
-        // state.aiPackage is the resolved provider's key, so this lands on the same provider the UI shows.
-        when (val provider = AskProviders.resolve(state.value.aiPackage, askProviders()) ?: return) {
-            AskProvider.Hermes -> callHermes(host, prompt)
-            is AskProvider.App -> {
-                val pkg = AiApps.matchedPackage(provider.kind, packages) ?: return
-                if (AiApps.open(host, provider.kind, prompt, pkg) && !appsRepo.isPaused(pkg)) {
-                    viewModelScope.launch { usageStore.record(pkg) }
-                }
-            }
+        // state.aiPackage is the resolved app's package, so this lands on the same app the UI shows.
+        val kind = AiApps.resolve(state.value.aiPackage, AiApps.installedFrom(packages)) ?: return
+        val pkg = AiApps.matchedPackage(kind, packages) ?: return
+        if (AiApps.open(host, kind, prompt, pkg) && !appsRepo.isPaused(pkg)) {
+            viewModelScope.launch { usageStore.record(pkg) }
         }
-    }
-
-    /** Start a Hermes Live voice call, with [prompt] as its first request when typed. */
-    fun callHermes(host: Context, prompt: String) {
-        if (HermesLive.startCall(host, prompt)) {
-            viewModelScope.launch { usageStore.record(HermesLive.PACKAGE) }
-        }
-    }
-
-    /** Settings → Hermes: open Hermes Live (to sign in), or its release page when absent. */
-    fun openHermesLive(host: Context) {
-        if (!HermesLive.open(host)) HermesLive.openReleases(host)
-    }
-
-    /**
-     * Re-read whether Hermes Live is installed and signed in. Off the main thread; never blocks resume.
-     * A resume (not [force]) asks only while Hermes is out of reach or signed out, at most every few
-     * minutes ([HermesLive.resumeCheckDue]); Hermes Live announces sign-in and sign-out itself.
-     */
-    fun refreshHermes(force: Boolean = true) {
-        val now = SystemClock.elapsedRealtime()
-        if (!force && !HermesLive.resumeCheckDue(extra.value.hermes, hermesCheckedAt, now)) return
-        if (hermesJob?.isActive == true) return
-        hermesCheckedAt = now
-        hermesJob = viewModelScope.launch {
-            val availability = withContext(Dispatchers.IO) {
-                val installed = HermesLive.isInstalled(app)
-                HermesLive.availability(installed, if (installed) HermesLive.query(app) else null)
-            }
-            extra.value = extra.value.copy(hermes = availability)
-        }
-    }
-
-    /** Only Hermes Live's own provider; nothing when it is not installed. */
-    private fun hermesConnection(forceRefresh: Boolean = false) =
-        if (HermesLive.isInstalled(app)) HermesLive.query(app, forceRefresh) else null
-
-    /** The Hermes overlay is on screen (or gone). The gateway is connected only while it is, and Folio is started. */
-    fun onHermesVisible(visible: Boolean) {
-        hermesVisible = visible
-        if (visible) refreshHermes(force = true)
-        syncHermes()
     }
 
     fun onStarted(isStarted: Boolean) {
         started = isStarted
-        syncHermes()
         // The OpenCode board is read only while Folio is up: at once, then every 5 s (contract §3).
         if (isStarted) {
             startOpenCodePoll()
@@ -636,20 +520,6 @@ class HomeViewModel(
             closePeek()
         }
     }
-
-    private fun syncHermes() {
-        if (hermesVisible && started) hermesAsk.attach() else hermesAsk.detach()
-    }
-
-    fun askHermes(text: String) = hermesAsk.ask(text)
-
-    fun stopHermes() = hermesAsk.stop()
-
-    fun newHermesSession() = hermesAsk.newSession()
-
-    fun answerHermesApproval(choice: ApprovalChoice) = hermesAsk.approve(choice)
-
-    fun answerHermesClarify(answers: Map<String, String?>) = hermesAsk.clarify(answers)
 
     fun openGoogleSearch(host: Context) {
         if (GoogleSearch.open(host)) {
@@ -731,7 +601,6 @@ class HomeViewModel(
         when (route) {
             is SearchRoute.App -> Unit
             SearchRoute.Web -> openWeb(host, query)
-            // HomeScreen sends these to the Hermes overlay when Hermes is chosen; openAi never opens another app then.
             SearchRoute.Answer, SearchRoute.Ask ->
                 if (state.value.aiLabel.isNotEmpty()) openAi(host, query) else openWeb(host, query)
             is SearchRoute.Music -> if (Spotify.search(host, route.term)) {
@@ -1534,15 +1403,8 @@ class HomeViewModel(
             ?: QuoteBank.pick(bank, QuoteBank.todayIndex(), prefs.quoteSalt)
         val packages = apps.mapTo(HashSet()) { it.packageName }
         val aiInstalled = AiApps.installedFrom(packages)
-        val provider = AskProviders.resolve(
-            prefs.aiPackage,
-            AskProviders.list(extraState.hermes.signedIn, aiInstalled),
-        )
-        val aiPackage = when (provider) {
-            AskProvider.Hermes -> HermesLive.PACKAGE
-            is AskProvider.App -> AiApps.matchedPackage(provider.kind, packages).orEmpty()
-            null -> ""
-        }
+        val aiKind = AiApps.resolve(prefs.aiPackage, aiInstalled)
+        val aiPackage = aiKind?.let { AiApps.matchedPackage(it, packages) }.orEmpty()
 
         val grants = extraState.grants
         val openCode = openCodeLink(prefs, extraState.openCodeLink)
@@ -1588,10 +1450,8 @@ class HomeViewModel(
             quoteAuthor = quote?.author.orEmpty(),
             hiddenPackages = hidden,
             aiPackage = aiPackage,
-            aiLabel = provider?.label.orEmpty(),
+            aiLabel = aiKind?.label.orEmpty(),
             aiInstalled = aiInstalled,
-            hermes = extraState.hermes,
-            askHermes = provider == AskProvider.Hermes,
             brain = brainShown(prefs.openRouterKey, extraState.brain, extraState.pasted),
             openCodeLink = openCode,
             openCodeAddressSet = prefs.openCodeUrl.isNotEmpty(),
@@ -1617,7 +1477,6 @@ class HomeViewModel(
         val brain: BrainStatus? = null,
         /** A pasted key being checked, or refused and so never saved; null once one is saved. Jev keeps the saved key meanwhile. */
         val pasted: BrainStatus? = null,
-        val hermes: HermesAvailability = HermesAvailability.NotInstalled,
         /** What the last OpenCode read found this session; null = not checked yet (or being checked). */
         val openCodeLink: OpenCodeLink? = null,
         /** The board that read produced, kept until a later read replaces it (or 60 s without one). */
