@@ -1,6 +1,9 @@
 package com.folio.launcher
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
@@ -42,6 +45,7 @@ import com.folio.launcher.safemode.SafeModeHome
 import com.folio.launcher.search.HermesAskActions
 import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
+import com.folio.launcher.update.AfterUpdateReceiver
 import com.folio.launcher.update.UpdateTap
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -54,6 +58,21 @@ class MainActivity : ComponentActivity() {
 
     /** When the Home role was last asked for (elapsedRealtime). */
     private var roleAskedAt = 0L
+
+    /** This instance was started by [com.folio.launcher.update.AfterUpdateReceiver], not by the system as Home. */
+    private var afterUpdate = false
+
+    /** It has been resumed once: from then on a stop means the user has left it. */
+    private var afterUpdateResumed = false
+
+    /** The repair instance holds no Home task, so the screen sleeping again removes it too. */
+    private var afterUpdateListening = false
+
+    private val afterUpdateScreenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) removeAfterUpdate()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -80,6 +99,11 @@ class MainActivity : ComponentActivity() {
         val app = application as FolioApp
         bare = app.safeMode
         app.armStart()
+
+        // The after-update repair's instance is an ordinary task (an app can't make a Home one):
+        // it removes itself as soon as it is left, so exactly one Folio activity remains.
+        afterUpdate = intent?.getBooleanExtra(AfterUpdateReceiver.EXTRA_AFTER_UPDATE, false) == true
+        if (afterUpdate) registerAfterUpdateScreenOff()
 
         // Rule E: in bare mode the normal tree is never composed and the ViewModel is never touched.
         if (bare) {
@@ -301,10 +325,42 @@ class MainActivity : ComponentActivity() {
         // Battery: the Hermes socket never outlives a visible Folio.
         if (!bare) viewModel.onStarted(false)
         super.onStop()
+        // Left after being in front: the repair instance goes, and the next Home press starts the
+        // proper home instance (the system's own, with a Home task).
+        if (afterUpdate && afterUpdateResumed) removeAfterUpdate()
+    }
+
+    override fun onDestroy() {
+        if (afterUpdateListening) {
+            afterUpdateListening = false
+            runCatching { unregisterReceiver(afterUpdateScreenOff) }
+        }
+        super.onDestroy()
+    }
+
+    /** The repair instance is not a Home task: it goes as soon as it is left or the screen sleeps. */
+    private fun removeAfterUpdate() {
+        if (!afterUpdate) return
+        afterUpdate = false
+        runCatching { finishAndRemoveTask() }
+    }
+
+    /** System broadcast only (the screen), and only while a repair instance is alive. */
+    private fun registerAfterUpdateScreenOff() {
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(afterUpdateScreenOff, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(afterUpdateScreenOff, filter)
+        }
+        afterUpdateListening = true
     }
 
     override fun onResume() {
         super.onResume()
+        // The repair instance has been in front: its next stop means the user has left it.
+        if (afterUpdate) afterUpdateResumed = true
         // Both modes: today's check happens on the normal home, in Settings and in the bare home
         // (contract 3, 10). The controller is safe when the process was just rebuilt for a result.
         runCatching { (application as FolioApp).updates.onResume() }
