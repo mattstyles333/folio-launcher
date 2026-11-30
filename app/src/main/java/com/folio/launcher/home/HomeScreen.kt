@@ -690,7 +690,6 @@ fun HomeScreen(
             if (shown != null) {
                 SessionPeekCard(
                     peek = shown,
-                    readAtMs = state.openCodeReadAtMs,
                     onDismiss = onClosePeek,
                     onOpenApp = onOpenInOpenCode,
                 )

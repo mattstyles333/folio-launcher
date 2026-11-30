@@ -168,8 +168,15 @@ class HomeViewModel(
     /** The client for the saved address and password, so its parent cache outlives one read. */
     private var openCodeClient: OpenCodeClient? = null
 
-    /** One OpenCode read at a time: the client's parent cache isn't safe to share between reads. */
+    /** One board read at a time: the client's parent cache isn't safe to share between ticks. */
     private val openCodeLock = Mutex()
+
+    /**
+     * The peek's own read lock, never the board's (brief folio-7-fix note 1): at most one peek
+     * fetch in flight, and the poll never waits on it. The client's GETs are quiet, so the two
+     * readers share only the immutable base URL/auth and the concurrent directory cache.
+     */
+    private val peekLock = Mutex()
 
     /** The peek card's own read: cancelled when the card closes and when Folio stops. */
     private var peekJob: Job? = null
@@ -843,6 +850,7 @@ class HomeViewModel(
                     state = session.state,
                     sinceMs = session.sinceMs,
                     openInstalled = installed,
+                    readAtMs = System.currentTimeMillis(),
                 ),
             )
         }
@@ -878,7 +886,7 @@ class HomeViewModel(
             return
         }
         val fetch = try {
-            openCodeLock.withLock {
+            peekLock.withLock {
                 clientFor(prefs.openCodeUrl, prefs.openCodePassword).peek(opened.openId, opened.rootId)
             }
         } catch (e: CancellationException) {
@@ -886,8 +894,17 @@ class HomeViewModel(
         } catch (e: Exception) {
             PeekFetch(OpenCodeLink.Unreachable, null)
         }
+        // A paste while the read was on its way has its own card: this answer is another server's
+        // (the poll's guard at openCodeTick). Drop it without touching the link or the board.
+        val latest = prefsStore.data.first()
+        if (latest.openCodeUrl != prefs.openCodeUrl || latest.openCodePassword != prefs.openCodePassword) return
         val current = extra.value.peek ?: return
         if (current.openId != opened.openId) return
+        // 404 on the session: it is gone, so the card closes instead of retrying every 5 s.
+        if (fetch.gone) {
+            closePeek()
+            return
+        }
         when (fetch.link) {
             OpenCodeLink.Ok -> {
                 val data = fetch.data ?: return
@@ -900,7 +917,10 @@ class HomeViewModel(
                             peek = peek.copy(
                                 project = data.project,
                                 said = data.said,
+                                saidFailed = data.saidFailed,
                                 asks = data.asks,
+                                asksFailed = data.asksFailed,
+                                readAtMs = System.currentTimeMillis(),
                                 loading = false,
                                 failed = false,
                             ),

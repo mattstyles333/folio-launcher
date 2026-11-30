@@ -1,5 +1,7 @@
 package com.folio.launcher.home
 
+import android.os.SystemClock
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,12 +26,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +50,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.PeekAsk
@@ -53,6 +67,12 @@ import com.folio.launcher.ui.printShadow
 /** How far a drag has to travel down, in px, before it counts as a dismiss (the Ask overlay's 80). */
 private const val DismissAtPx = 80f
 
+/** How far the card follows the finger down before it lets go. */
+private val CardDismissHeight = 120.dp
+
+/** A press on the scrim this soon after the card appears is the double tap that opened it, not a dismissal. */
+private const val ScrimTapGraceMs = 350L
+
 private val CardShape = RoundedCornerShape(16.dp)
 
 /**
@@ -60,33 +80,63 @@ private val CardShape = RoundedCornerShape(16.dp)
  * print's ink, serif and hard shadow over a dark scrim. It is read-only: answering and approving are
  * the next brief's, so the asks are drawn as text and the only action is "Open in OpenCode".
  *
- * A tap on the scrim, a drag down on it, Back (the caller's) or Home dismisses it. Presses on the
- * card itself are the card's: its tap detector consumes the down, so the scrim's tap and drag never
- * see a press that started on the card, and the card scrolls instead of dismissing. A full-size
- * overlay is a later sibling than the print and the rail, so their taps, swipes and holds never
- * hear a press from here either.
+ * It dismisses by dragging down, on the scrim or on the card itself, by tapping the scrim outside
+ * it, and by Back or Home (the caller's). A downward drag on the card moves it once its text is at
+ * its top: the stock nested-scroll connection takes that drag before the card's own scroll does, so
+ * with the text scrolled down the same drag scrolls up first, and an upward drag is the scroll's.
+ * Past [CardDismissHeight] the card goes; short of it, it settles back.
+ *
+ * Presses on the card are the card's: its tap detector consumes the down, so the scrim's tap and
+ * drag never see a press that started on the card, and a press on the scrim never reaches the rail
+ * or the print under it (this is a full-size later sibling). A scrim tap in the first
+ * [ScrimTapGraceMs] after the card appears is ignored: the second tap of a double tap on a capsule
+ * lands there, and must not close the card the first tap opened.
  */
 @Composable
 fun SessionPeekCard(
     peek: SessionPeek,
-    readAtMs: Long,
     onDismiss: () -> Unit,
     onOpenApp: (String) -> Unit,
 ) {
     val shadow = printShadow()
+    val dismissNow = rememberUpdatedState(onDismiss)
+    val openedAt = remember(peek.openId) { SystemClock.uptimeMillis() }
+    val scroll = rememberScrollState()
+    var pull by remember(peek.openId) { mutableFloatStateOf(0f) }
+    val dismissPx = with(LocalDensity.current) { CardDismissHeight.toPx() }
+    val connection = remember(scroll, dismissPx, peek.openId) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Downward with the text at its top: the card follows the finger, not the scroll.
+                if (available.y <= 0f || scroll.value > 0) return Offset.Zero
+                pull = (pull + available.y).coerceIn(0f, dismissPx * 1.5f)
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pull <= 0f) return Velocity.Zero
+                if (pull > dismissPx) dismissNow.value() else animate(pull, 0f) { value, _ -> pull = value }
+                return Velocity(0f, available.y)
+            }
+        }
+    }
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.90f))
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onDismiss() })
+                detectTapGestures(
+                    onTap = {
+                        if (SystemClock.uptimeMillis() - openedAt >= ScrimTapGraceMs) dismissNow.value()
+                    },
+                )
             }
             .pointerInput(Unit) {
                 var total = 0f
                 detectVerticalDragGestures(
                     // Each drag on its own: small nudges must not add up to a dismiss.
                     onDragStart = { total = 0f },
-                    onDragEnd = { if (total > DismissAtPx) onDismiss() },
+                    onDragEnd = { if (total > DismissAtPx) dismissNow.value() },
                     onVerticalDrag = { _, dy -> total += dy },
                 )
             }
@@ -101,14 +151,19 @@ fun SessionPeekCard(
                     .widthIn(max = 360.dp)
                     .heightIn(max = cardMaxHeight)
                     .clip(CardShape)
+                    .graphicsLayer {
+                        translationY = pull
+                        alpha = 1f - (pull / (dismissPx * 3f)).coerceIn(0f, 0.35f)
+                    }
                     .background(Color.Black.copy(alpha = 0.62f))
                     .border(1.dp, PrintInk.copy(alpha = 0.14f), CardShape)
                     // The card's own press: consumed here, so the scrim's dismiss never fires on it.
                     .pointerInput(Unit) { detectTapGestures { } }
-                    .verticalScroll(rememberScrollState())
+                    .nestedScroll(connection)
+                    .verticalScroll(scroll)
                     .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
-                val ageMs = SessionRules.ageMs(readAtMs, peek.sinceMs)
+                val ageMs = SessionRules.ageMs(peek.readAtMs, peek.sinceMs)
                 Text(
                     text = peek.title,
                     style = QuoteStyle.copy(shadow = shadow, fontSize = 19.sp, lineHeight = 25.sp),
@@ -127,11 +182,16 @@ fun SessionPeekCard(
                 )
 
                 // What it is asking: only while the row still needs you (the board is the truth).
-                if (peek.state == SessionState.NeedsYou && peek.asks.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
-                    for (ask in peek.asks) {
-                        AskBlock(ask, shadow)
+                if (peek.state == SessionState.NeedsYou) {
+                    if (peek.asks.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        for (ask in peek.asks) {
+                            AskBlock(ask, shadow)
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    } else if (peek.asksFailed) {
                         Spacer(Modifier.height(10.dp))
+                        Text("Couldn't read what it is asking.", style = NoteStyle, color = PrintMute)
                     }
                 }
 
@@ -143,11 +203,17 @@ fun SessionPeekCard(
                         .background(PrintInk.copy(alpha = 0.14f)),
                 )
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    text = peek.said.ifEmpty { PeekText.NOTHING_SAID },
-                    style = QuoteStyle.copy(shadow = shadow),
-                    color = PrintInk,
-                )
+                // The three GETs are judged on their own: the asks above can be here while this
+                // line says the message couldn't be read, and the other way round.
+                if (peek.saidFailed) {
+                    Text("Couldn't read what it last said.", style = NoteStyle, color = PrintMute)
+                } else {
+                    Text(
+                        text = peek.said.ifEmpty { PeekText.NOTHING_SAID },
+                        style = QuoteStyle.copy(shadow = shadow),
+                        color = PrintInk,
+                    )
+                }
 
                 if (peek.loading) {
                     Spacer(Modifier.height(10.dp))
@@ -202,15 +268,11 @@ private fun AskBlock(ask: PeekAsk, shadow: Shadow) {
                 Text(field.title, style = FieldStyle.copy(shadow = shadow), color = PrintInk)
                 if (field.description.isNotEmpty()) {
                     Spacer(Modifier.height(2.dp))
-                    Text(field.description, style = BodyStyle, color = PrintInk.copy(alpha = 0.72f))
+                    CappedBlock(field.description, BodyStyle, PrintInk.copy(alpha = 0.72f))
                 }
                 if (field.options.isNotEmpty()) {
                     Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = field.options.joinToString("\n") { "· $it" },
-                        style = BodyStyle,
-                        color = PrintInk.copy(alpha = 0.86f),
-                    )
+                    CappedBlock(field.options.joinToString("\n") { "· $it" }, BodyStyle, PrintInk.copy(alpha = 0.86f))
                 }
             }
         }
@@ -218,17 +280,24 @@ private fun AskBlock(ask: PeekAsk, shadow: Shadow) {
             // The command or path is shown whole: monospace, wrapped, never ellipsised.
             if (ask.resources.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = ask.resources.joinToString("\n"),
-                    style = MonoStyle,
-                    color = PrintInk.copy(alpha = 0.9f),
-                )
+                CappedBlock(ask.resources.joinToString("\n"), MonoStyle, PrintInk.copy(alpha = 0.9f))
             }
             if (ask.message.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                Text(ask.message, style = MonoStyle, color = PrintInk.copy(alpha = 0.82f))
+                CappedBlock(ask.message, MonoStyle, PrintInk.copy(alpha = 0.82f))
             }
         }
+    }
+}
+
+/** One ask's block, capped by the pure shaping: a whole diff can't fill the card. */
+@Composable
+private fun CappedBlock(text: String, style: TextStyle, color: Color) {
+    val chunk = PeekText.capAsk(text)
+    Text(chunk.text, style = style, color = color)
+    if (chunk.more) {
+        Spacer(Modifier.height(4.dp))
+        Text(PeekText.MORE_IN_OPENCODE, style = NoteStyle, color = PrintMute)
     }
 }
 
