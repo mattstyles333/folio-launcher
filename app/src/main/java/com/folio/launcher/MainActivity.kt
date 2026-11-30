@@ -37,6 +37,7 @@ import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.home.HomeScreen
 import com.folio.launcher.onboarding.AccessScreen
+import com.folio.launcher.safemode.SafeModeHome
 import com.folio.launcher.search.HermesAskActions
 import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
@@ -45,6 +46,9 @@ import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
     private val viewModel: HomeViewModel by viewModels()
+
+    /** Bare mode: two starts in a row died before the home was up (read from FolioApp). */
+    private var bare = false
 
     /** When the Home role was last asked for (elapsedRealtime). */
     private var roleAskedAt = 0L
@@ -67,6 +71,19 @@ class MainActivity : ComponentActivity() {
         // Back on the idle print stays there, as on any home screen (unhandled, the system finishes
         // Folio). Added before setContent, so the sheet, search, Ask and Settings handlers come first.
         onBackPressedDispatcher.addCallback {}
+
+        // Rules B' and C': every activity create re-arms the crash window and restarts the one
+        // healthy timer the process owns (FolioApp holds it, so it outlives and holds no activity,
+        // and the countdown is not cancelled on stop: living on in the background is a healthy start).
+        val app = application as FolioApp
+        bare = app.safeMode
+        app.armStart()
+
+        // Rule E: in bare mode the normal tree is never composed and the ViewModel is never touched.
+        if (bare) {
+            setContent { FolioTheme { SafeModeHome() } }
+            return
+        }
 
         setContent {
             FolioTheme {
@@ -244,22 +261,24 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        viewModel.requestIdle()
+        if (!bare) viewModel.requestIdle()
     }
 
     override fun onStart() {
         super.onStart()
+        if (bare) return
         viewModel.onStarted(true)
     }
 
     override fun onStop() {
         // Battery: the Hermes socket never outlives a visible Folio.
-        viewModel.onStarted(false)
+        if (!bare) viewModel.onStarted(false)
         super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
+        if (bare) return
         if (!startReported) {
             startReported = true
             // Process start to the first resumed home screen (cold start when the process is new).

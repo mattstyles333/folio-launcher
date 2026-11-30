@@ -1,6 +1,8 @@
 package com.folio.launcher
 
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import com.folio.hermes.telemetry.DiagnosticsEndpoint
 import com.folio.hermes.telemetry.Telemetry
 import com.folio.launcher.data.AppRepository
@@ -9,13 +11,43 @@ import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.UsageStore
 import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
+import com.folio.launcher.safemode.START_WINDOW_MS
+import com.folio.launcher.safemode.StartDecision
+import com.folio.launcher.safemode.StartLedger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 class FolioApp : Application() {
     /** The endpoint in force (telemetry thread only: it may read DataStore). */
     private fun diagnosticsEndpoint(): String? =
-        diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { runBlocking { prefsStore.data.first().diagnostics } }
+        if (::prefsStore.isInitialized) {
+            diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { runBlocking { prefsStore.data.first().diagnostics } }
+        } else {
+            // Bare mode may not read DataStore (rule E): the ledger keeps the copy a healthy start
+            // made of Settings › Diagnostics, and that copy is on until one has been made.
+            diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { ledger?.diagnostics() ?: true }
+        }
+
+    private var ledger: StartLedger? = null
+
+    /** For the diagnostics copy a healthy start makes, off the main thread. */
+    private val healthyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * The one healthy timer this process has (rule C'): main looper, owned here so it holds no
+     * activity. Every MainActivity.onCreate cancels the pending tick and posts a new one, so
+     * "healthy" always means the window after the *latest* arm passed with the process alive.
+     */
+    private val healthyHandler = Handler(Looper.getMainLooper())
+    private val markHealthy = Runnable { declareHealthy() }
+
+    /** True when this process shows the bare home: two starts in a row died before the home was up. */
+    var safeMode: Boolean = false
+        private set
 
     lateinit var prefsStore: PrefsStore
         private set
@@ -32,9 +64,24 @@ class FolioApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // First, so a crash anywhere below is caught. The endpoint is asked on the telemetry
+        // First, before Telemetry and before anything else is constructed: the start ledger decides
+        // normal or bare (rules A, D). It never throws; any failure is normal mode.
+        val start = runCatching { StartLedger(this).also { ledger = it }.begin(BuildConfig.VERSION_CODE) }
+            .getOrNull() ?: StartDecision.NORMAL
+        safeMode = start.bare
+        // Still first, so a crash anywhere below is caught. The endpoint is asked on the telemetry
         // thread: none in debug/local builds; in release, off when Settings › Diagnostics is off.
-        Telemetry.install(this, "folio", BuildConfig.VERSION_NAME) { diagnosticsEndpoint() }
+        runCatching { Telemetry.install(this, "folio", BuildConfig.VERSION_NAME) { diagnosticsEndpoint() } }
+        if (start.bare) {
+            // Rule E: bare mode shares nothing with the code that may be crashing. Only telemetry
+            // (one event, counts only) and the ringer's restore of the user's own DND policy start,
+            // so a crash loop can never leave the phone silenced.
+            if (start.enteredBare) {
+                runCatching { Telemetry.event("safe_mode.enter", mapOf("failures" to start.count)) }
+            }
+            runCatching { RingerController(this).start() }
+            return
+        }
         prefsStore = PrefsStore(this)
         usageStore = UsageStore(this)
         appRepository = AppRepository(this)
@@ -46,6 +93,24 @@ class FolioApp : Application() {
         appRepository.start()
         ringer.start()
         signals.start()
+    }
+
+    /** The healthy tick: an activity create has been alive for the start window, in normal mode (rule C'). */
+    private fun declareHealthy() {
+        runCatching { ledger?.markHealthy() }
+        if (safeMode || !::prefsStore.isInitialized) return
+        // Settings › Diagnostics, copied into the ledger so bare mode can honour it without reading
+        // DataStore (rule E); off the main thread, as the store may have to be opened.
+        healthyScope.launch {
+            runCatching { ledger?.copyDiagnostics(prefsStore.data.first().diagnostics) }
+        }
+    }
+
+    /** Every MainActivity.onCreate re-arms the crash window and restarts the healthy timer (rules B', C'). */
+    fun armStart() {
+        runCatching { ledger?.arm() }
+        healthyHandler.removeCallbacks(markHealthy)
+        healthyHandler.postDelayed(markHealthy, START_WINDOW_MS)
     }
 
     companion object {
