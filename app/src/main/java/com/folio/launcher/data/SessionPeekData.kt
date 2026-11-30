@@ -45,8 +45,10 @@ data class PeekField(
  * [resources] and [message], which the card shows whole in monospace. [title] is the form's title
  * or the permission's action. [id] is the server's form id (`frm_…`) or permission request id
  * (`per_…`), and [sessionId] the session that owns it: both are what the reply's path needs.
- * An ask with no id, or a form with a field the card can't answer, still shows: it just has no
- * controls ([answerable]).
+ * [intact] is false when the read dropped or reduced something it meant to show (a hidden or
+ * over-cap field, a resource that isn't a plain string, a missing action): the card still shows
+ * what it can, but [PeekDisplay.answerable] and [PeekDisplay.approvable] say whether a press may
+ * act on it at all.
  */
 data class PeekAsk(
     val kind: PeekAskKind,
@@ -56,8 +58,62 @@ data class PeekAsk(
     val message: String = "",
     val id: String = "",
     val sessionId: String = "",
-    /** This card can answer it: an id, and a form whose every shown field is supported. */
+    /** The parse kept every element the card means to show; false when something was lost or capped. */
+    val intact: Boolean = true,
+) {
+    /**
+     * The one model of what the card draws (brief folio-8b note 1c): every string after parsing,
+     * trimming and capping, and whether the card may answer or approve it. The card draws from it
+     * and [PeekFingerprint] hashes it, so what is shown and what is hashed are the same by
+     * construction.
+     */
+    fun display(): PeekDisplay {
+        val views = fields.map { PeekFieldView(it, PeekText.capAsk(it.description)) }
+        val resourcesChunk = PeekText.capAsk(resources.joinToString("\n"))
+        val messageChunk = PeekText.capAsk(message)
+        // Nothing lost by parsing and nothing capped on screen: only then is a press faithful.
+        val whole = intact && views.none { it.description.more } &&
+            !resourcesChunk.more && !messageChunk.more
+        val answerable = id.isNotEmpty() && when (kind) {
+            // Deny is available whenever the request has an id, however much of it was lost.
+            PeekAskKind.Permission -> true
+            PeekAskKind.Question -> whole && views.isNotEmpty() &&
+                views.all { it.field.supported } &&
+                views.map { it.field.key }.toSet().size == views.size
+        }
+        return PeekDisplay(
+            kind = kind,
+            title = title,
+            id = id,
+            sessionId = sessionId,
+            fields = views,
+            resources = resourcesChunk,
+            message = messageChunk,
+            answerable = answerable,
+            approvable = kind == PeekAskKind.Permission && id.isNotEmpty() && whole,
+        )
+    }
+}
+
+/** One field as the card draws it: the field itself, and its description already capped. */
+data class PeekFieldView(val field: PeekField, val description: PeekTextChunk)
+
+/**
+ * One ask exactly as the card draws it, and the only thing [PeekFingerprint] hashes (note 1c).
+ * [answerable] is a question the card may send (an id, every field supported, nothing lost or
+ * capped) or a permission it may deny (the request id is there). [approvable] is a permission
+ * whose action, resources and message are all shown whole: the hold may approve it once.
+ */
+data class PeekDisplay(
+    val kind: PeekAskKind,
+    val title: String,
+    val id: String,
+    val sessionId: String,
+    val fields: List<PeekFieldView> = emptyList(),
+    val resources: PeekTextChunk = PeekTextChunk("", more = false),
+    val message: PeekTextChunk = PeekTextChunk("", more = false),
     val answerable: Boolean = false,
+    val approvable: Boolean = false,
 )
 
 /** What the user put in one field of a form, as the card keeps it while it is open. */
@@ -144,33 +200,39 @@ object PeekAnswer {
 }
 
 /**
- * A stable hash of exactly what the card shows for one ask (brief folio-8-fix note 1). A press
- * captures it at touch-down; the client recomputes it from the fresh read before its POST and
- * sends only when the id and the fingerprint both still match. For a permission it covers the
- * action, every resource and the message, in full; for a form each shown field's key, type, title,
- * description and option values and labels. Values and labels are hashed as received.
+ * A stable hash of exactly what the card shows for one ask (briefs folio-8-fix note 1 and folio-8b
+ * note 1): the [PeekAsk.display] model, after parsing, trimming and capping, and nothing else. A
+ * press captures it at touch-down; the client recomputes it from the fresh read before its POST and
+ * sends only when the id and the fingerprint both still match. The form's title is part of it, so
+ * two forms that differ only by title hash differently.
  */
 object PeekFingerprint {
-    fun of(ask: PeekAsk): String {
+    fun of(ask: PeekAsk): String = of(ask.display())
+
+    fun of(display: PeekDisplay): String {
         val canonical = StringBuilder()
         fun part(value: String) {
             canonical.append(value.length).append(':').append(value).append(';')
         }
-        part(ask.kind.name)
-        when (ask.kind) {
+        part(display.kind.name)
+        part(display.title)
+        when (display.kind) {
             PeekAskKind.Permission -> {
-                part(ask.title)
-                part(ask.resources.size.toString())
-                for (resource in ask.resources) part(resource)
-                part(ask.message)
+                // The card draws the resources as one block and the message as another.
+                part(display.resources.text)
+                part(if (display.resources.more) "1" else "0")
+                part(display.message.text)
+                part(if (display.message.more) "1" else "0")
             }
             PeekAskKind.Question -> {
-                part(ask.fields.size.toString())
-                for (field in ask.fields) {
+                part(display.fields.size.toString())
+                for (view in display.fields) {
+                    val field = view.field
                     part(field.key)
                     part(field.type.name)
                     part(field.title)
-                    part(field.description)
+                    part(view.description.text)
+                    part(if (view.description.more) "1" else "0")
                     part(field.options.size.toString())
                     for (option in field.options) {
                         part(option.value)
@@ -213,6 +275,17 @@ data class PeekData(
 data class PeekNotice(val askId: String, val text: String)
 
 /**
+ * The server a peek card's data was read from (brief folio-8b note 3). The answer ticket is built
+ * from this, never from a fresh preferences read, so a press can't be sent to a server the card
+ * wasn't showing. The password is held only for that press and never printed.
+ */
+class PeekServer(val url: String, private val secret: String) {
+    val password: String get() = secret
+
+    override fun toString(): String = "PeekServer(url=$url)"
+}
+
+/**
  * The peek card's state: the board row it is showing, and what was last read of that session.
  * [loading] is true until the first read lands; a later read leaves the last text in place while
  * it runs. [failed] says the last read didn't land, so the card says so instead of guessing.
@@ -247,6 +320,8 @@ data class SessionPeek(
     val token: Long = 0L,
     /** An answer's outcome is unknown: no control acts until the card's next good read (note 9). */
     val awaitingRefresh: Boolean = false,
+    /** The address and password the last data in this card was read from (note 3); null before it. */
+    val server: PeekServer? = null,
 )
 
 /** One message reduced to what a peek reads: its type and its parts. */
@@ -330,14 +405,6 @@ object PeekText {
         if (Character.isHighSurrogate(text[end - 1])) end -= 1
         return PeekTextChunk(text.substring(0, end).trimEnd(), more = true)
     }
-
-    /**
-     * True when a permission's action, resources and message are shown whole (brief folio-8-fix
-     * note 5): the card caps the joined resources and the message separately, so approving is only
-     * offered when neither hits [MAX_ASK_CHARS]. A longer one can be denied, never approved blind.
-     */
-    fun fitsPermission(resources: List<String>, message: String): Boolean =
-        resources.joinToString("\n").length <= MAX_ASK_CHARS && message.length <= MAX_ASK_CHARS
 
     /** A bounded prefix, never splitting a surrogate pair; no ellipsis, since shaping follows. */
     private fun prefix(text: String, max: Int): String {

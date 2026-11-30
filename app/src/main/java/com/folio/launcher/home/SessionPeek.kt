@@ -80,10 +80,11 @@ import com.folio.launcher.data.PeekAnswer
 import com.folio.launcher.data.PeekAnswerResult
 import com.folio.launcher.data.PeekAsk
 import com.folio.launcher.data.PeekAskKind
-import com.folio.launcher.data.PeekField
 import com.folio.launcher.data.PeekFieldType
+import com.folio.launcher.data.PeekFieldView
 import com.folio.launcher.data.PeekFingerprint
 import com.folio.launcher.data.PeekText
+import com.folio.launcher.data.PeekTextChunk
 import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
@@ -144,17 +145,19 @@ fun SessionPeekCard(
     val shadow = printShadow()
     val dismissNow = rememberUpdatedState(onDismiss)
     val openedAt = remember(peek.openId) { SystemClock.uptimeMillis() }
-    // A list shift puts a different ask under a finger already coming down: the grace starts over.
-    // The state object is the card's (one per open) so a gesture detector holding it reads the
-    // current value at touch-down, not the one it was composed with.
-    val askIds = peek.asks.joinToString("\u0000") { it.id }
+    // A list shift, or any change to what an ask shows, puts a different press under a finger
+    // already coming down: the grace starts over. The key covers each ask's fingerprint, not just
+    // its id (folio-8b note 4). The state object is the card's (one per open), so a gesture detector
+    // holding it reads the current value at touch-down, not the one it was composed with.
+    val askKeys = peek.asks.joinToString("\u0000") { ask -> ask.id + '\u0001' + PeekFingerprint.of(ask) }
     val graceAt = remember(peek.openId) { mutableLongStateOf(SystemClock.uptimeMillis()) }
-    LaunchedEffect(askIds) { graceAt.longValue = SystemClock.uptimeMillis() }
+    LaunchedEffect(askKeys) { graceAt.longValue = SystemClock.uptimeMillis() }
     val scroll = rememberScrollState()
     var pull by remember(peek.openId) { mutableFloatStateOf(0f) }
     val dismissPx = with(LocalDensity.current) { CardDismissHeight.toPx() }
-    // A press whose down was inside the grace can't act: the double tap that opened the card.
-    val armed = { live && SystemClock.uptimeMillis() - graceAt.longValue >= ScrimTapGraceMs }
+    // A press whose own event time is inside the grace can't act: the double tap that opened the
+    // card. The time is the event's (`down.uptimeMillis`), never the handling time (note 4).
+    val armed = { atMs: Long -> live && atMs - graceAt.longValue >= ScrimTapGraceMs }
     val connection = remember(scroll, dismissPx, peek.openId) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -338,7 +341,7 @@ private fun AskBlock(
     live: Boolean,
     busy: Boolean,
     sending: Boolean,
-    armed: () -> Boolean,
+    armed: (Long) -> Boolean,
     onSend: (String, String, Map<Int, FieldInput>) -> Unit,
     onDeny: (String, String) -> Unit,
     onApprove: (String, String) -> Unit,
@@ -362,28 +365,29 @@ private fun QuestionAsk(
     shadow: Shadow,
     enabled: Boolean,
     sending: Boolean,
-    armed: () -> Boolean,
+    armed: (Long) -> Boolean,
     onSend: (String, String, Map<Int, FieldInput>) -> Unit,
 ) {
-    val shown = ask.value
+    val shown = ask.value.display()
     if (!shown.answerable) {
-        // A form Folio doesn't fully understand: its text, but no way to answer it wrong.
-        for (field in shown.fields) ReadOnlyField(field, shadow)
+        // A form Folio doesn't fully understand, or one it had to cap: its text, but no way to
+        // answer it wrong.
+        for (view in shown.fields) ReadOnlyField(view, shadow)
         Spacer(Modifier.height(8.dp))
         Text("Answer this one in OpenCode.", style = NoteStyle, color = PrintMute)
         return
     }
     val inputs = remember(shown.id) { mutableStateMapOf<Int, FieldInput>() }
-    shown.fields.forEachIndexed { index, field ->
+    shown.fields.forEachIndexed { index, view ->
         QuestionField(
-            field = field,
+            field = view,
             input = inputs[index] ?: FieldInput(),
             enabled = enabled,
             shadow = shadow,
             onChange = { inputs[index] = it },
         )
     }
-    val ready = PeekAnswer.build(shown.fields, inputs) is PeekAnswerResult.Ready
+    val ready = PeekAnswer.build(shown.fields.map { it.field }, inputs) is PeekAnswerResult.Ready
     Spacer(Modifier.height(10.dp))
     if (sending) {
         Text("Sending…", style = NoteStyle, color = PrintMute)
@@ -400,17 +404,17 @@ private fun PermissionAsk(
     shadow: Shadow,
     enabled: Boolean,
     sending: Boolean,
-    armed: () -> Boolean,
+    armed: (Long) -> Boolean,
     onDeny: (String, String) -> Unit,
     onApprove: (String, String) -> Unit,
 ) {
-    val shown = ask.value
+    val shown = ask.value.display()
     // The command or path is shown whole: monospace, wrapped, never ellipsised.
-    if (shown.resources.isNotEmpty()) {
+    if (shown.resources.text.isNotEmpty()) {
         Spacer(Modifier.height(6.dp))
-        CappedBlock(shown.resources.joinToString("\n"), MonoStyle, PrintInk.copy(alpha = 0.9f))
+        CappedBlock(shown.resources, MonoStyle, PrintInk.copy(alpha = 0.9f))
     }
-    if (shown.message.isNotEmpty()) {
+    if (shown.message.text.isNotEmpty()) {
         Spacer(Modifier.height(6.dp))
         CappedBlock(shown.message, MonoStyle, PrintInk.copy(alpha = 0.82f))
     }
@@ -423,18 +427,17 @@ private fun PermissionAsk(
         Text("Sending…", style = NoteStyle, color = PrintMute)
         return
     }
-    // Approving is only offered when the whole request is on screen (note 5): a capped one could
-    // hide a line of the command, so it can be denied here and approved nowhere else.
-    val whole = PeekText.fitsPermission(shown.resources, shown.message)
+    // Approving is only offered when the whole request is on screen (note 5): a capped or reduced
+    // one could hide a line of the command, so it can be denied here and approved nowhere else.
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         PressChip("Deny", enabled, ask, armed) { id, fingerprint -> onDeny(id, fingerprint) }
-        if (whole) {
+        if (shown.approvable) {
             HoldChip("Hold to approve once", enabled, ask, armed) { id, fingerprint -> onApprove(id, fingerprint) }
         }
     }
-    if (!whole) {
+    if (!shown.approvable) {
         Spacer(Modifier.height(8.dp))
-        Text("Too long to approve here. Open it in OpenCode.", style = NoteStyle, color = PrintMute)
+        Text("Open it in OpenCode to approve.", style = NoteStyle, color = PrintMute)
     }
 }
 
@@ -442,19 +445,20 @@ private fun PermissionAsk(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuestionField(
-    field: PeekField,
+    field: PeekFieldView,
     input: FieldInput,
     enabled: Boolean,
     shadow: Shadow,
     onChange: (FieldInput) -> Unit,
 ) {
+    val model = field.field
     Spacer(Modifier.height(8.dp))
-    Text(field.title, style = FieldStyle.copy(shadow = shadow), color = PrintInk)
-    if (field.description.isNotEmpty()) {
+    Text(model.title, style = FieldStyle.copy(shadow = shadow), color = PrintInk)
+    if (field.description.text.isNotEmpty()) {
         Spacer(Modifier.height(2.dp))
         CappedBlock(field.description, BodyStyle, PrintInk.copy(alpha = 0.72f))
     }
-    when (field.type) {
+    when (model.type) {
         PeekFieldType.Boolean -> {
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -467,13 +471,13 @@ private fun QuestionField(
             }
         }
         PeekFieldType.Multiselect -> {
-            if (field.options.isNotEmpty()) {
+            if (model.options.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (option in field.options) {
+                    for (option in model.options) {
                         val on = option.value in input.picked
                         Chip(option.label, enabled = enabled, fill = if (on) ChipOn else null) {
                             val picked = if (on) input.picked - option.value else input.picked + option.value
@@ -481,14 +485,14 @@ private fun QuestionField(
                         }
                     }
                     // A typed custom value is one more chosen answer, shown as its own chip.
-                    if (field.custom && input.text.isNotBlank()) {
+                    if (model.custom && input.text.isNotBlank()) {
                         Chip(input.text.trim(), enabled = enabled, fill = ChipOn) {
                             onChange(input.copy(text = ""))
                         }
                     }
                 }
             }
-            if (field.custom) {
+            if (model.custom) {
                 Spacer(Modifier.height(6.dp))
                 AnswerField(
                     value = input.text,
@@ -499,13 +503,13 @@ private fun QuestionField(
             }
         }
         PeekFieldType.Text -> {
-            if (field.options.isNotEmpty()) {
+            if (model.options.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (option in field.options) {
+                    for (option in model.options) {
                         val on = option.value in input.picked
                         Chip(option.label, enabled = enabled, fill = if (on) ChipOn else null) {
                             // One choice: picking clears any typed text, and picking again clears it.
@@ -514,12 +518,12 @@ private fun QuestionField(
                     }
                 }
             }
-            if (field.options.isEmpty() || field.custom) {
+            if (model.options.isEmpty() || model.custom) {
                 Spacer(Modifier.height(6.dp))
                 AnswerField(
                     value = input.text,
                     enabled = enabled,
-                    placeholder = if (field.options.isEmpty()) "Your answer" else "Another answer",
+                    placeholder = if (model.options.isEmpty()) "Your answer" else "Another answer",
                     // Typing clears the chosen option, so the two can never disagree.
                     onChange = { onChange(FieldInput(text = it)) },
                 )
@@ -530,16 +534,20 @@ private fun QuestionField(
 
 /** What an unsupported form's field reads as: its title, description and option labels, no control. */
 @Composable
-private fun ReadOnlyField(field: PeekField, shadow: Shadow) {
+private fun ReadOnlyField(field: PeekFieldView, shadow: Shadow) {
     Spacer(Modifier.height(8.dp))
-    Text(field.title, style = FieldStyle.copy(shadow = shadow), color = PrintInk)
-    if (field.description.isNotEmpty()) {
+    Text(field.field.title, style = FieldStyle.copy(shadow = shadow), color = PrintInk)
+    if (field.description.text.isNotEmpty()) {
         Spacer(Modifier.height(2.dp))
         CappedBlock(field.description, BodyStyle, PrintInk.copy(alpha = 0.72f))
     }
-    if (field.options.isNotEmpty()) {
+    if (field.field.options.isNotEmpty()) {
         Spacer(Modifier.height(3.dp))
-        CappedBlock(field.options.joinToString("\n") { "· ${it.label}" }, BodyStyle, PrintInk.copy(alpha = 0.86f))
+        CappedBlock(
+            field.field.options.joinToString("\n") { "· ${it.label}" },
+            BodyStyle,
+            PrintInk.copy(alpha = 0.86f),
+        )
     }
 }
 
@@ -610,7 +618,7 @@ private fun PressChip(
     label: String,
     enabled: Boolean,
     ask: State<PeekAsk>,
-    armed: () -> Boolean,
+    armed: (Long) -> Boolean,
     onPress: (String, String) -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
@@ -624,9 +632,13 @@ private fun PressChip(
             .semantics {
                 if (enabled) {
                     role = Role.Button
+                    // Accessibility is the same press: the same grace, read at the click's time,
+                    // and the same in-flight guard in the ViewModel (folio-8b note 4).
                     onClick(label = label) {
-                        val shown = ask.value
-                        onPress(shown.id, PeekFingerprint.of(shown))
+                        if (armed(SystemClock.uptimeMillis())) {
+                            val shown = ask.value.display()
+                            onPress(shown.id, PeekFingerprint.of(shown))
+                        }
                         true
                     }
                 }
@@ -635,8 +647,8 @@ private fun PressChip(
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (!armed()) return@awaitEachGesture
-                    val pressed = ask.value.let { it.id to PeekFingerprint.of(it) }
+                    if (!armed(down.uptimeMillis)) return@awaitEachGesture
+                    val pressed = ask.value.display().let { it.id to PeekFingerprint.of(it) }
                     val bounds = { position: Offset ->
                         position.x in 0f..size.width.toFloat() && position.y in 0f..size.height.toFloat()
                     }
@@ -666,18 +678,19 @@ private fun PressChip(
 }
 
 /**
- * Hold to approve once (brief folio-8-fix note 2): decided only from pointer events and their
- * uptime — a down (outside the grace), then an up inside the chip at least [HoldMs] later. A tap
- * does nothing; leaving the chip, moving past touch slop, a consumed change or a cancel ends this
- * gesture for good. The fill is cosmetic, drawn from the frame clock, and never decides anything.
- * It has no click semantics at all: TalkBack's double-tap and a keyboard can't approve.
+ * Hold to approve once (briefs folio-8-fix note 2 and folio-8b notes 2/4): decided only from
+ * pointer events and their uptime — a down inside the chip and outside the grace, then an up
+ * inside it at least [HoldMs] later. A tap does nothing; leaving the chip, any historical sample
+ * past touch slop or outside it, a consumed change or a cancel ends this gesture for good. The fill
+ * is cosmetic, drawn from the frame clock, and never decides anything. It has no click semantics at
+ * all: TalkBack's double-tap and a keyboard can't approve.
  */
 @Composable
 private fun HoldChip(
     label: String,
     enabled: Boolean,
     ask: State<PeekAsk>,
-    armed: () -> Boolean,
+    armed: (Long) -> Boolean,
     onHold: (String, String) -> Unit,
 ) {
     var startedAt by remember { mutableStateOf<Long?>(null) }
@@ -711,15 +724,17 @@ private fun HoldChip(
             .pointerInput(enabled, ask.value.id) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    if (!armed()) return@awaitEachGesture
-                    val pressed = ask.value.let { it.id to PeekFingerprint.of(it) }
-                    val start = down.uptimeMillis
-                    startedAt = start
+                    // Only a down that nothing else took, and that landed inside the chip itself.
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    if (!armed(down.uptimeMillis)) return@awaitEachGesture
                     val bounds = { position: Offset ->
                         position.x in 0f..size.width.toFloat() && position.y in 0f..size.height.toFloat()
                     }
-                    var inside = bounds(down.position)
+                    if (!bounds(down.position)) return@awaitEachGesture
+                    val pressed = ask.value.display().let { it.id to PeekFingerprint.of(it) }
+                    val start = down.uptimeMillis
+                    startedAt = start
+                    var inside = true
                     var cancelled = false
                     var upAt = 0L
                     while (true) {
@@ -729,9 +744,28 @@ private fun HoldChip(
                             cancelled = true
                             break
                         }
-                        inside = bounds(change.position)
-                        if (!inside || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                        // Every sample, historical included, must stay inside and within slop.
+                        var left = false
+                        for (sample in change.historical) {
+                            val position = sample.position
+                            if (!bounds(position) ||
+                                (position - down.position).getDistance() > viewConfiguration.touchSlop
+                            ) {
+                                left = true
+                                break
+                            }
+                        }
+                        if (!left) {
+                            val position = change.position
+                            if (!bounds(position) ||
+                                (position - down.position).getDistance() > viewConfiguration.touchSlop
+                            ) {
+                                left = true
+                            }
+                        }
+                        if (left) {
                             cancelled = true
+                            inside = false
                             break
                         }
                         if (!change.pressed) {
@@ -752,13 +786,18 @@ private val ChipOn = Color.White.copy(alpha = 0.24f)
 
 /** One ask's block, capped by the pure shaping: a whole diff can't fill the card. */
 @Composable
-private fun CappedBlock(text: String, style: TextStyle, color: Color) {
-    val chunk = PeekText.capAsk(text)
+private fun CappedBlock(chunk: PeekTextChunk, style: TextStyle, color: Color) {
     Text(chunk.text, style = style, color = color)
     if (chunk.more) {
         Spacer(Modifier.height(4.dp))
         Text(PeekText.MORE_IN_OPENCODE, style = NoteStyle, color = PrintMute)
     }
+}
+
+/** A block that isn't part of an ask's answer (a read-only option list): capped here, never hashed. */
+@Composable
+private fun CappedBlock(text: String, style: TextStyle, color: Color) {
+    CappedBlock(PeekText.capAsk(text), style, color)
 }
 
 private val MetaStyle = TextStyle(

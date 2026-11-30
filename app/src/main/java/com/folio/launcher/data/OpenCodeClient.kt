@@ -69,6 +69,9 @@ sealed interface AnswerOutcome {
 
     /** No address or password saved: nothing to send to. */
     data object NotSet : AnswerOutcome
+
+    /** The saved address or password changed after the card was read: nothing was sent. */
+    data object ServerChanged : AnswerOutcome
 }
 
 /**
@@ -294,7 +297,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         return@withContext AnswerOutcome.Unreachable
                     }
                     val fresh = still.firstOrNull { it.id == formId } ?: return@withContext AnswerOutcome.Gone()
-                    if (PeekFingerprint.of(fresh) != fingerprint) return@withContext AnswerOutcome.Changed
+                    val display = fresh.display()
+                    // The fresh read must still be answerable by the card's own rules, and show the
+                    // same thing: otherwise it changed and nothing is sent (folio-8b notes 1b/1c).
+                    if (!display.answerable || PeekFingerprint.of(display) != fingerprint) {
+                        return@withContext AnswerOutcome.Changed
+                    }
                 }
                 Reply.Failed -> return@withContext AnswerOutcome.Unreachable
             }
@@ -343,7 +351,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         return@withContext AnswerOutcome.Unreachable
                     }
                     val fresh = still.firstOrNull { it.id == requestId } ?: return@withContext AnswerOutcome.Gone()
-                    if (PeekFingerprint.of(fresh) != fingerprint) return@withContext AnswerOutcome.Changed
+                    val display = fresh.display()
+                    // An approve also needs the whole request still shown; a deny only its id.
+                    val stillActionable = if (approve) display.approvable else display.answerable
+                    if (!stillActionable || PeekFingerprint.of(display) != fingerprint) {
+                        return@withContext AnswerOutcome.Changed
+                    }
                 }
                 Reply.Failed -> return@withContext AnswerOutcome.Unreachable
             }
@@ -792,80 +805,133 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
 
     /**
-     * One question form (briefs folio-8 and folio-8-fix note 11): what the card shows, and whether
-     * it can be answered. A row is drawn whatever its id, so a form 2.5.6 showed is still shown;
-     * hidden fields stay undisplayed, as before. [PeekAsk.answerable] is true only when there is an
-     * id and every shown field is a shape the card answers faithfully — anything else is read-only
-     * text, never a partial answer.
+     * One question form (briefs folio-8, folio-8-fix notes 9/11 and folio-8b notes 6/9): what the
+     * card shows, and whether it can be answered. A row is drawn whatever its id, so a form 2.5.6
+     * showed is still shown. Hidden fields are removed BEFORE the field cap, so a run of them can't
+     * push a visible field off the card. A form with a hidden or over-cap field, a non-object field,
+     * or any shape the card can't answer faithfully marks the ask not intact: its text shows, its
+     * controls don't.
      */
     private fun parseForms(body: String, sessionId: String): List<PeekAsk> =
         rowsOf(body).mapNotNull { row ->
             val form = row as? JsonObject ?: return@mapNotNull null
             val id = form.string("id").orEmpty()
-            val rows = (form["fields"] as? JsonArray).orEmpty()
-            var dropped = rows.size > MAX_PEEK_FIELDS
-            val fields = rows.take(MAX_PEEK_FIELDS).mapNotNull { element ->
+            val rowsElement = form["fields"]
+            var intact = rowsElement == null || rowsElement is JsonNull || rowsElement is JsonArray
+            val rows = (rowsElement as? JsonArray).orEmpty()
+            val visible = ArrayList<JsonObject>(rows.size)
+            for (element in rows) {
                 val field = element as? JsonObject
-                if (field == null || field.bool("hidden")) {
-                    // Hidden fields are never shown (2.5.6's rule), and the form isn't answered.
-                    dropped = true
-                    null
-                } else {
-                    field.toPeekField()
+                when {
+                    field == null -> intact = false
+                    // Hidden fields are never shown (2.5.6's rule) and don't count against the cap.
+                    field.bool("hidden") -> intact = false
+                    else -> visible += field
                 }
             }
-            val duplicateKeys = fields.map { it.key }.toSet().size != fields.size
+            if (visible.size > MAX_PEEK_FIELDS) intact = false
+            val fields = visible.take(MAX_PEEK_FIELDS).map { it.toPeekField() }
             PeekAsk(
                 kind = PeekAskKind.Question,
                 title = form.string("title")?.trim().orEmpty().ifEmpty { "Question" },
                 fields = fields,
                 id = id,
                 sessionId = form.string("sessionID").orEmpty().ifEmpty { sessionId },
-                answerable = id.isNotEmpty() && fields.isNotEmpty() && !dropped &&
-                    !duplicateKeys && fields.all { it.supported },
+                intact = intact,
             )
         }
 
+    /**
+     * One pending permission (brief folio-8b note 5): the action, every resource and the message as
+     * the card shows them, and whether the request arrived whole. A resource that isn't a plain
+     * string, a missing action and a non-string message are all shown as far as they can be but
+     * mark the ask not intact, so it can be denied (its id is there) and never approved blind.
+     */
     private fun parsePermissions(body: String, sessionId: String): List<PeekAsk> =
         rowsOf(body).mapNotNull { row ->
             val permission = row as? JsonObject ?: return@mapNotNull null
             val id = permission.string("id").orEmpty()
+            var intact = true
+            // Show the action as far as it can be read, but only a plain string may be approved.
+            val actionStrict = permission.strictString("action")?.trim().orEmpty()
+            val action = actionStrict.ifEmpty { permission.string("action")?.trim().orEmpty() }
+            if (actionStrict.isEmpty()) intact = false
+            val resources = ArrayList<String>()
+            when (val resourcesElement = permission["resources"]) {
+                null, is JsonNull -> Unit
+                is JsonArray -> for (element in resourcesElement) {
+                    if (element is JsonPrimitive && element.isString) {
+                        val text = element.content
+                        if (text.isNotBlank()) resources += text else intact = false
+                    } else {
+                        // Anything but a plain string is a loss; show what can still be read.
+                        intact = false
+                        element.peekText()?.let { resources += it }
+                    }
+                }
+                else -> {
+                    intact = false
+                    (resourcesElement as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+                        ?.takeIf { it.isNotBlank() }?.let { resources += it }
+                }
+            }
+            val message = when (val messageElement = permission["message"]) {
+                null, is JsonNull -> ""
+                is JsonPrimitive -> {
+                    if (!messageElement.isString) intact = false
+                    messageElement.content.trim()
+                }
+                else -> {
+                    intact = false
+                    messageElement.peekText().orEmpty()
+                }
+            }
             PeekAsk(
                 kind = PeekAskKind.Permission,
-                title = permission.string("action")?.trim().orEmpty().ifEmpty { "Permission" },
-                resources = (permission["resources"] as? JsonArray).orEmpty()
-                    .mapNotNull { it.peekText() }
-                    .filter { it.isNotBlank() },
-                message = permission.string("message")?.trim().orEmpty(),
+                title = action.ifEmpty { "Permission" },
+                resources = resources,
+                message = message,
                 id = id,
                 sessionId = permission.string("sessionID").orEmpty().ifEmpty { sessionId },
-                answerable = id.isNotEmpty(),
+                intact = intact,
             )
         }
 
     /**
      * One question field, shown as 2.5.6 showed it and marked [PeekField.supported] only when it is
-     * one of the three shapes the card answers (folio-8-fix note 7): a string (options, `custom` or
-     * free text), a multiselect with valid options, or a boolean. `when`, `format`/`pattern`, any
-     * min/max constraint, a numeric or external field, a malformed option or a missing key makes it
-     * unsupported.
+     * one of the three shapes the card answers (folio-8-fix note 7, folio-8b note 6): a string
+     * (options, `custom` or free text), a multiselect with valid options, or a boolean. `when` or
+     * `options` present but not an array, a `type` that isn't a string, a `key` that isn't a
+     * non-empty string, a malformed option, `format`/`pattern`, any min/max constraint, or a
+     * numeric or external field makes it unsupported. Absent means the key is missing or JSON null.
      */
     private fun JsonObject.toPeekField(): PeekField {
-        val key = string("key").orEmpty()
+        val key = strictString("key").orEmpty()
         val title = string("title")?.trim().orEmpty().ifEmpty { key }
         val description = string("description")?.trim().orEmpty()
         val required = bool("required")
         val custom = bool("custom")
-        val conditional = (this["when"] as? JsonArray)?.isNotEmpty() == true
+        val whenElement = this["when"]
+        val whenPresent = whenElement != null && whenElement !is JsonNull
+        val whenMalformed = whenPresent && whenElement !is JsonArray
+        val conditional = whenPresent && (whenElement as? JsonArray)?.isNotEmpty() == true
         val constrained = CONSTRAINTS.any { has(it) }
         val (options, optionsValid) = optionRows(this["options"])
-        val type = when (string("type")) {
-            "string" -> PeekFieldType.Text
-            "multiselect" -> PeekFieldType.Multiselect
-            "boolean" -> PeekFieldType.Boolean
+        val type = when (val typeElement = this["type"]) {
+            null, is JsonNull -> null
+            is JsonPrimitive -> if (typeElement.isString) {
+                when (typeElement.content) {
+                    "string" -> PeekFieldType.Text
+                    "multiselect" -> PeekFieldType.Multiselect
+                    "boolean" -> PeekFieldType.Boolean
+                    else -> null
+                }
+            } else {
+                null
+            }
             else -> null
         }
-        val supported = key.isNotEmpty() && !conditional && !constrained && optionsValid &&
+        val supported = key.isNotEmpty() && !whenMalformed && !conditional && !constrained && optionsValid &&
             when (type) {
                 // A numeric or external field, or any type not understood: shown, not answered.
                 null -> false
@@ -886,20 +952,28 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /**
-     * The options as shown: an object's `value` byte for byte and its `label`; a plain string is
-     * shown as its text (2.5.6 did) but can't be sent, so it makes the field unsupported.
+     * The options as shown (folio-8b notes 6 and 9): an object's `value` byte for byte and its
+     * `label`; a value with no label is shown by its value (2.5.6 did) and makes the field
+     * unsupported. `options` present but not an array, a non-string value or label, or a bare
+     * primitive option is unsupported too. An absent or null `options` is no options.
      */
-    private fun optionRows(rows: JsonElement?): Pair<List<PeekOption>, Boolean> {
-        val array = rows as? JsonArray ?: return emptyList<PeekOption>() to true
+    private fun optionRows(element: JsonElement?): Pair<List<PeekOption>, Boolean> {
+        if (element == null || element is JsonNull) return emptyList<PeekOption>() to true
+        val array = element as? JsonArray ?: return emptyList<PeekOption>() to false
         var valid = true
         val options = ArrayList<PeekOption>(array.size)
         for (row in array) {
             when (row) {
                 is JsonObject -> {
-                    val value = row.string("value")
-                    val label = row.string("label")
-                    if (value.isNullOrEmpty() || label == null || label.isBlank()) valid = false
-                    if (!label.isNullOrEmpty()) options += PeekOption(value.orEmpty(), label)
+                    val valueStrict = row.strictString("value")
+                    val labelStrict = row.strictString("label")
+                    // Lenient reads are for display only: an odd shape still shows what it can.
+                    val value = valueStrict ?: row.string("value")
+                    val label = labelStrict ?: row.string("label")
+                    if (valueStrict.isNullOrEmpty() || labelStrict.isNullOrBlank()) valid = false
+                    // A value with no label is shown by its value, and the form is read-only.
+                    val shown = label?.takeIf { it.isNotBlank() } ?: value
+                    if (!shown.isNullOrBlank()) options += PeekOption(value.orEmpty(), shown)
                 }
                 is JsonNull -> valid = false
                 is JsonPrimitive -> {
@@ -925,6 +999,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** A string field of a JSON object, and nothing for a null or a non-string primitive. */
     private fun JsonObject.string(key: String): String? =
         ((this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull })?.content
+
+    /** A field that is only a real JSON string: null for a number, boolean, object or JSON null. */
+    private fun JsonObject.strictString(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull && it.isString }?.content
 
     /** A boolean field; anything else, including a string, is false. */
     private fun JsonObject.bool(key: String): Boolean =
