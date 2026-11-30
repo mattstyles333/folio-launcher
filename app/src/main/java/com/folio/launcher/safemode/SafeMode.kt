@@ -5,6 +5,12 @@ import android.app.ApplicationExitInfo
 /** How many counted mis-starts in a row open the bare home (rule D). */
 internal const val FAILURES_FOR_BARE = 2
 
+/** A JVM crash this long after the latest arm is not a start crash (rule B'). */
+internal const val CRASH_WINDOW_MS = 15_000L
+
+/** An exit record this long after the latest arm (wall clock) is not a start crash (rule B'). */
+internal const val EXIT_WINDOW_MS = 20_000L
+
 /**
  * The ledger as the previous process left it (rule A). Every value has a fail-safe default: a
  * ledger that can't be read must never count a failure or hold Folio in bare mode.
@@ -16,14 +22,16 @@ internal data class LedgerSnapshot(
     val count: Int = 0,
     /** Bare mode in force: sticky until "Try normal mode" or an update (rule D). */
     val bare: Boolean = false,
-    /** The previous process got past its settle time, so its death can't be a start crash. */
-    val healthy: Boolean = true,
-    /** The previous process's uncaught-exception handler ran before it was healthy (rule B). */
+    /** Wall-clock time of the latest arm: the process start, or the last MainActivity.onCreate (rule B'). */
+    val armWallMs: Long = 0L,
+    /** The newest previous exit already judged, so one exit is never counted twice. */
+    val lastExitMs: Long = 0L,
+    /** The previous process's uncaught-exception handler ran within its crash window (rule B'). */
     val crashMarked: Boolean = false,
     /** The previous process was ended on purpose (Try normal mode), so its exit isn't a crash. */
     val selfExit: Boolean = false,
-    /** The newest previous exit already judged, so one exit is never counted twice. */
-    val lastExitMs: Long = 0L,
+    /** Settings › Diagnostics as copied by the last healthy start; bare mode can't read DataStore. */
+    val diagnostics: Boolean = true,
 )
 
 /** The previous process's exit as Android recorded it (`ActivityManager.getHistoricalProcessExitReasons`). */
@@ -46,7 +54,7 @@ internal data class StartDecision(
 }
 
 /**
- * Exits that mean the process was taken down, not ended (rule B): a JVM crash, a native crash, an
+ * Exits that mean the process was taken down, not ended (rule B'): a JVM crash, a native crash, an
  * ANR, a failure while initialising, or a dependency dying. Force-stop / a user or system kill
  * (`REASON_USER_REQUESTED`, `REASON_USER_STOPPED`, `REASON_SIGNALED`), low memory, an update and a
  * normal background death are deliberately absent.
@@ -60,38 +68,44 @@ internal val COUNTED_EXIT_REASONS: Set<Int> = setOf(
 )
 
 /**
- * The whole decision, pure: the ledger the previous process left, this build's versionCode, and
- * the newest previous exit Android knows about (rule B, C, D).
+ * The whole decision, pure: the ledger the previous process left, this build's versionCode, and the
+ * newest previous exits Android knows about (rules B', C', D).
  *
  * - A changed versionCode starts over: an update is a fresh chance, not a failure (rule D).
- * - One counted failure = the previous process never declared healthy **and** it crashed (our
- *   mark, or an exit reason that means it was taken down), **and** it wasn't ended on purpose,
- *   **and** bare mode isn't already sticky.
- * - Two in a row opens bare mode; bare mode stays until "Try normal mode" or an update.
+ * - A counted failure is a crash-kind death within [EXIT_WINDOW_MS] of the ledger's latest arm —
+ *   the process start or a MainActivity.onCreate — or the JVM crash mark, which the handler only
+ *   writes within [CRASH_WINDOW_MS] of that arm. A death later in the process's life never counts.
+ * - A death on purpose ("Try normal mode") never counts, and neither does anything while bare mode
+ *   is already sticky.
+ * - Every exit newer than [LedgerSnapshot.lastExitMs] is judged here, counted or not, so none is
+ *   judged twice.
  */
 internal fun decideStart(
     ledger: LedgerSnapshot,
     currentVersionCode: Int,
-    exit: ExitObserved?,
+    exits: List<ExitObserved>,
 ): StartDecision {
+    val newestJudged = maxOf(ledger.lastExitMs, exits.maxOfOrNull { it.timestampMs } ?: 0L)
     if (ledger.versionCode != currentVersionCode) {
-        // Judge the old version's exit here, so an update after a crash loop can't count it later.
-        return StartDecision(
-            bare = false,
-            enteredBare = false,
-            count = 0,
-            lastExitMs = maxOf(ledger.lastExitMs, exit?.timestampMs ?: 0L),
-        )
+        // Judge the old version's exits here, so an update after a crash loop can't count them later.
+        return StartDecision(bare = false, enteredBare = false, count = 0, lastExitMs = newestJudged)
     }
-    val crashed = ledger.crashMarked ||
-        (exit != null && exit.timestampMs > ledger.lastExitMs && exit.reason in COUNTED_EXIT_REASONS)
-    val counted = !ledger.bare && !ledger.selfExit && !ledger.healthy && crashed
-    val count = if (counted) ledger.count + 1 else ledger.count
+    val eligible = !ledger.bare && !ledger.selfExit
+    val windowEnd = ledger.armWallMs + EXIT_WINDOW_MS
+    val wrecksRecorded = exits.count { exit ->
+        exit.timestampMs > ledger.lastExitMs &&
+            exit.reason in COUNTED_EXIT_REASONS &&
+            exit.timestampMs >= ledger.armWallMs &&
+            exit.timestampMs <= windowEnd
+    }
+    // The mark and the exit record are two views of one death: the larger, never the sum.
+    val wrecks = if (!eligible) 0 else maxOf(wrecksRecorded, if (ledger.crashMarked) 1 else 0)
+    val count = ledger.count + wrecks
     val bare = ledger.bare || count >= FAILURES_FOR_BARE
     return StartDecision(
         bare = bare,
         enteredBare = bare && !ledger.bare,
         count = count,
-        lastExitMs = maxOf(ledger.lastExitMs, exit?.timestampMs ?: 0L),
+        lastExitMs = newestJudged,
     )
 }

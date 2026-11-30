@@ -11,7 +11,11 @@ import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.safemode.StartDecision
 import com.folio.launcher.safemode.StartLedger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 class FolioApp : Application() {
@@ -20,13 +24,15 @@ class FolioApp : Application() {
         if (::prefsStore.isInitialized) {
             diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { runBlocking { prefsStore.data.first().diagnostics } }
         } else {
-            // Bare mode never reads DataStore (rule E), so the setting can't be read there: the
-            // build default stands (the setting is on by default). That is what lets the one
-            // "safe_mode.enter" event out while a crash loop is what's being reported.
-            diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { true }
+            // Bare mode may not read DataStore (rule E): the ledger keeps the copy a healthy start
+            // made of Settings › Diagnostics, and that copy is on until one has been made.
+            diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { ledger?.diagnostics() ?: true }
         }
 
     private var ledger: StartLedger? = null
+
+    /** For the diagnostics copy a healthy start makes, off the main thread. */
+    private val healthyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** True when this process shows the bare home: two starts in a row died before the home was up. */
     var safeMode: Boolean = false
@@ -78,9 +84,20 @@ class FolioApp : Application() {
         signals.start()
     }
 
-    /** MainActivity has been started and showing for the settle time, in normal mode (rule C). */
+    /** MainActivity.onCreate has been alive for the settle time, in normal mode (rule C'). */
     fun declareHealthy() {
         runCatching { ledger?.markHealthy() }
+        if (safeMode || !::prefsStore.isInitialized) return
+        // Settings › Diagnostics, copied into the ledger so bare mode can honour it without reading
+        // DataStore (rule E); off the main thread, as the store may have to be opened.
+        healthyScope.launch {
+            runCatching { ledger?.copyDiagnostics(prefsStore.data.first().diagnostics) }
+        }
+    }
+
+    /** Every MainActivity.onCreate re-arms the crash window (rule B'). */
+    fun armStart() {
+        runCatching { ledger?.arm() }
     }
 
     companion object {

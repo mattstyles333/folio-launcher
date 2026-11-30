@@ -42,14 +42,21 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_REF"
           base=$(git show FETCH_HEAD:app/build.gradle.kts)
-          code=$(sed -n 's/^ *versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts)
-          name=$(sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
-          base_code=$(printf '%s\n' "$base" | sed -n 's/^ *versionCode = \([0-9][0-9]*\).*/\1/p')
-          base_name=$(printf '%s\n' "$base" | sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p')
+          # First match only: a stray second line would make the numbers multi-line and the test below error.
+          code=$(sed -n 's/^ *versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+          name=$(sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          base_code=$(printf '%s\n' "$base" | sed -n 's/^ *versionCode = \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          base_name=$(printf '%s\n' "$base" | sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p' | head -n 1)
           echo "origin/$BASE_REF: versionName $base_name, versionCode $base_code"
           echo "this PR: versionName $name, versionCode $code"
-          if [ -z "$code" ] || [ -z "$name" ] || [ -z "$base_code" ] || [ -z "$base_name" ]; then
-            echo "::error::Could not read versionCode/versionName from app/build.gradle.kts"
+          for value in "$code" "$base_code"; do
+            if ! printf '%s' "$value" | grep -Eq '^[0-9]+$'; then
+              echo "::error::versionCode is not a plain number (got '$value')"
+              exit 1
+            fi
+          done
+          if [ -z "$name" ] || [ -z "$base_name" ]; then
+            echo "::error::Could not read versionName from app/build.gradle.kts"
             exit 1
           fi
           if [ "$name" != "$base_name" ] && [ "$code" -le "$base_code" ]; then

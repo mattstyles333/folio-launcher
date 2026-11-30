@@ -65,6 +65,7 @@ fun SafeModeHome() {
     val ledger = remember(context) { StartLedger(context) }
     var query by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf(emptyList<BareApp>()) }
+    var notice by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         // Its own query, off the main thread; an empty list is still a usable safe mode.
@@ -151,11 +152,21 @@ fun SafeModeHome() {
             }
         }
 
+        notice?.let { line ->
+            Spacer(Modifier.height(8.dp))
+            Text(text = line, color = PrintMute, fontSize = 14.sp, lineHeight = 19.sp)
+        }
         // Next brief: an "Update" action (the latest GitHub Release) goes first in this column.
         Spacer(Modifier.height(12.dp))
         SafeModeAction("Try normal mode") {
             // One failure is already counted, so a start that dies again comes straight back here.
-            if (ledger.tryNormal()) Process.killProcess(Process.myPid())
+            // A ledger that can't be written must not kill the process: that would just come back.
+            if (ledger.tryNormal()) {
+                Process.killProcess(Process.myPid())
+            } else {
+                notice = "Couldn't switch: the phone's storage did not take the change. " +
+                    "Free some space, or use App info."
+            }
         }
         Spacer(Modifier.height(8.dp))
         SafeModeAction("App info") {

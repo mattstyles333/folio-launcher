@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
     /** Bare mode: two starts in a row died before the home was up (read from FolioApp). */
     private var bare = false
 
-    /** Declares the start healthy after the settle time; cancelled on stop (rule C). */
+    /** Declares the start healthy after the settle time (rule C'); never cancelled. */
     private val healthyHandler = Handler(Looper.getMainLooper())
     private val markHealthy = Runnable { (application as FolioApp).declareHealthy() }
 
@@ -78,8 +78,16 @@ class MainActivity : ComponentActivity() {
         // Folio). Added before setContent, so the sheet, search, Ask and Settings handlers come first.
         onBackPressedDispatcher.addCallback {}
 
+        // Rules B' and C': every activity create re-arms the crash window and starts the health
+        // countdown. The countdown is not cancelled on stop: leaving Home after a moment and
+        // living on in the background is a healthy start.
+        val app = application as FolioApp
+        bare = app.safeMode
+        app.armStart()
+        healthyHandler.removeCallbacks(markHealthy)
+        healthyHandler.postDelayed(markHealthy, HEALTHY_AFTER_MS)
+
         // Rule E: in bare mode the normal tree is never composed and the ViewModel is never touched.
-        bare = (application as FolioApp).safeMode
         if (bare) {
             setContent { FolioTheme { SafeModeHome() } }
             return
@@ -268,14 +276,9 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         if (bare) return
         viewModel.onStarted(true)
-        // Rule C: started and showing for the settle time, with no death, is a healthy start. The
-        // ledger only counts a crash during that window, so this is what resets the count to 0.
-        healthyHandler.removeCallbacks(markHealthy)
-        healthyHandler.postDelayed(markHealthy, HEALTHY_AFTER_MS)
     }
 
     override fun onStop() {
-        healthyHandler.removeCallbacks(markHealthy)
         // Battery: the Hermes socket never outlives a visible Folio.
         if (!bare) viewModel.onStarted(false)
         super.onStop()
@@ -297,8 +300,8 @@ class MainActivity : ComponentActivity() {
         /** Once per process. */
         var startReported = false
 
-        /** Started and showing this long without a death declares the start healthy (rule C). */
-        const val HEALTHY_AFTER_MS = 10_000L
+        /** Alive this long after an activity create without a death declares the start healthy (rule C'). */
+        const val HEALTHY_AFTER_MS = 15_000L
     }
 }
 
