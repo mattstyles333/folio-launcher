@@ -62,7 +62,7 @@ import com.folio.launcher.hermes.HermesAskState
 import com.folio.launcher.hermes.HermesAvailability
 import com.folio.launcher.hermes.HermesLive
 import com.folio.hermes.ApprovalChoice
-import com.folio.hermes.telemetry.Telemetry
+import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
 import com.folio.launcher.onboarding.AccessWalk

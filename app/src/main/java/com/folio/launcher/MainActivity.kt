@@ -34,7 +34,7 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.folio.hermes.telemetry.Telemetry
+import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.home.HomeScreen

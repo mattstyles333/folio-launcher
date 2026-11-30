@@ -1,7 +1,7 @@
 package com.folio.launcher.data
 
 import android.graphics.BitmapFactory
-import com.folio.hermes.telemetry.Telemetry
+import com.folio.launcher.telemetry.Telemetry
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL

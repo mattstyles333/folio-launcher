@@ -16,7 +16,7 @@ import com.folio.hermes.TurnStatus
 import com.folio.hermes.TurnUpdate
 import com.folio.hermes.cascade.ports.GatewaySessionRecovery
 import com.folio.hermes.cascade.registry.SessionProbe
-import com.folio.hermes.telemetry.Telemetry
+import com.folio.launcher.telemetry.Telemetry
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler

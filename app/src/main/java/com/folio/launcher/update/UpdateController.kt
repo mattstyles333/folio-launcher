@@ -7,7 +7,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.os.Build
 import android.os.PowerManager
-import com.folio.hermes.telemetry.Telemetry
+import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.BuildConfig
 import java.io.File
 import java.time.LocalDate
