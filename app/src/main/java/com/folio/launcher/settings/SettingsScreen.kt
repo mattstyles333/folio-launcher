@@ -81,6 +81,10 @@ fun SettingsScreen(
     /** Both set and not refused: a tap asks again with the saved password. */
     onRetryOpenCode: () -> Unit = {},
     onClearOpenCode: () -> Unit = {},
+    /** The Updates row's status text (the update package's UpdateRules.row). */
+    updateText: String = "",
+    onUpdateTap: () -> Unit = {},
+    onUpdateHold: () -> Unit = {},
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { onRefreshHermes() }
@@ -194,6 +198,14 @@ fun SettingsScreen(
                 onChange = onDiagnostics,
             )
             SettingsRow("Reset pins", "Four slots fill from use") { onResetPins() }
+            // Off / Ask, a check, a ready download or a failure: all of it is the update package's
+            // row (tap cycles the mode; hold installs, retries or checks now).
+            SettingsRow(
+                "Updates",
+                updateText,
+                onLongClick = onUpdateHold,
+                onClick = onUpdateTap,
+            )
             SettingsRow(
                 "Ask",
                 when {

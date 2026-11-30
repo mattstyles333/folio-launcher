@@ -13,6 +13,10 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <!-- Folio updates itself from its own GitHub Release (Settings › Updates): the one-time
+         "install unknown apps" allow, and silent installs for an app updating itself. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- Hermes Live hands Folio the Hermes connection through a provider guarded by this
          signature permission. Declared here too so install order does not matter. -->
@@ -124,5 +128,14 @@
                 android:name="android.service.notification.default_filter_types"
                 android:value="" />
         </service>
+
+        <!-- The install session's status: explicit from Folio's own PendingIntent, never exported. -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.folio.launcher.update.INSTALL_STATUS" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

@@ -11,6 +11,7 @@ import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.safemode.StartDecision
 import com.folio.launcher.safemode.StartLedger
+import com.folio.launcher.update.UpdateController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,6 +51,8 @@ class FolioApp : Application() {
         private set
     lateinit var signals: DeviceSignals
         private set
+    lateinit var updates: UpdateController
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -61,6 +64,11 @@ class FolioApp : Application() {
         // Still first, so a crash anywhere below is caught. The endpoint is asked on the telemetry
         // thread: none in debug/local builds; in release, off when Settings › Diagnostics is off.
         runCatching { Telemetry.install(this, "folio", BuildConfig.VERSION_NAME) { diagnosticsEndpoint() } }
+        // The updater runs in both modes (contract 10): a crashing build must be able to take its
+        // own fix, so this is the one thing of normal mode the bare home starts. Rules 9 and 11
+        // run here, before anything can draw the row.
+        updates = UpdateController(this)
+        updates.start()
         if (start.bare) {
             // Rule E: bare mode shares nothing with the code that may be crashing. Only telemetry
             // (one event, counts only) and the ringer's restore of the user's own DND policy start,
