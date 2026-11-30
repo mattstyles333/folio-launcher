@@ -83,4 +83,6 @@ data class HomeUiState(
     val openCodeSessions: List<BoardSession> = emptyList(),
     /** When those rows were read: a row's age is this minus its `sinceMs`, never below zero. */
     val openCodeReadAtMs: Long = 0L,
+    /** The peek card's session and what was last read of it; null = the card is closed. */
+    val peek: SessionPeek? = null,
 )

@@ -7,6 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -19,10 +20,21 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /** What one read of the OpenCode server found: a board, or why there isn't one. */
 data class SessionFetch(val link: OpenCodeLink, val board: SessionBoard?)
+
+/**
+ * What one peek read found: the text and asks it shows, why there aren't any, or that the session
+ * itself is gone (a 404: the card closes rather than retrying).
+ */
+data class PeekFetch(val link: OpenCodeLink, val data: PeekData?, val gone: Boolean = false)
 
 /**
  * Read-only GETs against the user's own OpenCode server, over the https address and password
@@ -55,8 +67,22 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** The asks the last probe found, kept for the sessions a probe-skipping tick still probes. */
     private val pendingAsks = HashMap<String, Boolean>()
 
+    /**
+     * Where the last probe tick stopped in the sorted candidates (brief folio-7d). With more running
+     * sessions than the eight slots, a round-robin over a stable order asks every session within a
+     * few probe ticks instead of only the ones the server happens to list first. Plain state, only
+     * the board tick reads or moves it.
+     */
+    private var probeCursor = 0
+
     /** The active and job ids of the last tick: the roots list and the asks are due when those changed. */
     private var lastIds: Set<String>? = null
+
+    /**
+     * Where a session lives, by id, from every row a read has landed: the peek card's project is a
+     * session's last directory segment, and a peek is not allowed a fourth GET for it. Bounded.
+     */
+    private val directoryCache = ConcurrentHashMap<String, String>()
 
     /** Set by [startSchedule] and an id-set change; cleared only by a roots read that landed (§3). */
     private var rootsDue = true
@@ -128,6 +154,64 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         lastLink = link
     }
 
+    /**
+     * One peek read (brief folio-7): the newest assistant message, the pending questions and the
+     * pending permissions, at most three GETs, run together, with the same timeouts and Basic auth
+     * as the board. Its GETs are quiet: they never write the board tick's state (its `lastFail`, its
+     * cache, its schedule flags), so it can run beside the poll without the poll's lock.
+     *
+     * The three are judged on their own: a message that couldn't be read still shows the asks, and
+     * a form or permission read that failed still shows the text. Only all three failing is
+     * [Unreachable]; a 404 on the session's own message list is [PeekFetch.gone] and closes the
+     * card. A wrong password is [Unauthorized] for the caller to treat as the poll does.
+     */
+    suspend fun peek(sessionId: String, rootId: String): PeekFetch = withContext(Dispatchers.IO) {
+        if (base.isEmpty() || password.isEmpty() || sessionId.isEmpty()) {
+            return@withContext PeekFetch(OpenCodeLink.NotSet, null)
+        }
+        try {
+            peekRead(sessionId, rootId)
+        } catch (e: CancellationException) {
+            // Closed, Folio stopped, or a new card replaced this one: not a failure.
+            throw e
+        } catch (e: AuthFailure) {
+            PeekFetch(OpenCodeLink.Unauthorized, null)
+        } catch (e: Exception) {
+            PeekFetch(OpenCodeLink.Unreachable, null)
+        }
+    }
+
+    /** The three GETs of one peek, each parsed into the values the card draws. */
+    private suspend fun peekRead(sessionId: String, rootId: String): PeekFetch {
+        val (message, form, permission) = coroutineScope {
+            val messageReply = async { getQuiet("/api/session/$sessionId/message?$LAST_ASSISTANT", "message") }
+            val formReply = async { getQuiet("/api/session/$sessionId/form", "form") }
+            val permissionReply = async { getQuiet("/api/session/$sessionId/permission", "permission") }
+            Triple(messageReply.await(), formReply.await(), permissionReply.await())
+        }
+        if (message is Reply.Unauthorized || form is Reply.Unauthorized || permission is Reply.Unauthorized) {
+            throw AuthFailure()
+        }
+        // The session is gone (deleted): its message list is what answers 404, so the card closes
+        // rather than showing "Couldn't read that session." every five seconds forever.
+        if (message is Reply.Gone) return PeekFetch(OpenCodeLink.Ok, null, gone = true)
+        val messages = (message as? Reply.Body)?.let { parseMessages(it.text) }
+        val forms = (form as? Reply.Body)?.let { parseForms(it.text) }
+        val permissions = (permission as? Reply.Body)?.let { parsePermissions(it.text) }
+        if (messages == null && forms == null && permissions == null) throw ReadFailure()
+        val directory = directoryCache[sessionId].orEmpty().ifEmpty { directoryCache[rootId].orEmpty() }
+        return PeekFetch(
+            OpenCodeLink.Ok,
+            PeekData(
+                project = projectOf(directory),
+                said = messages?.let { PeekText.lastSaid(it) }.orEmpty(),
+                saidFailed = messages == null,
+                asks = (forms.orEmpty() + permissions.orEmpty()).take(MAX_PEEK_ASKS),
+                asksFailed = forms == null || permissions == null,
+            ),
+        )
+    }
+
     private suspend fun tick(): SessionFetch {
         val index = reads
         reads++
@@ -177,6 +261,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             for (dto in fetchRoots()) {
                 dto.toRow()?.let { fresh[it.id] = it }
                 parents[dto.id] = dto.parentID
+                rememberDirectory(dto.id, dto.location?.directory)
             }
             // A failed read leaves the last list in place: nothing is swapped in half-read.
             rootRows.clear()
@@ -203,38 +288,69 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         resolveParents(seeds.toList(), rows, parents, gate)
 
+        // Brief folio-7c: a known-pending id that is no longer running is gone — answered and
+        // stopped, deleted, or its job ended — so it is forgotten before the probe list is built.
+        // Every other known-pending id stays pending until a probe OF THAT ID finds no ask.
+        pendingAsks.keys.retainAll(ids)
+
         // Contract §3: probe the working sessions and the roots they roll up to, at most 8 sessions,
         // at most 4 requests in flight, on the first and every 3rd tick — and again after a pass
-        // that didn't land. Active ids first, then job children, then the roots: a child's question
-        // is the one the tap wants to open.
-        val probing = LinkedHashSet<String>()
-        for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) probing += id
-        for (job in jobs) if (SessionRules.rootOf(job.childId, parents) != null) probing += job.childId
+        // that didn't land. Known-pending ids first (sorted, so "the first eight" is stable; they
+        // must be re-probed every probe tick, or an answer is never noticed and a waiting question
+        // falls off the board), then the other candidates round-robin (brief folio-7d): active ids,
+        // job children and their roots, de-duplicated, ids with no resolved root skipped, sorted by
+        // id and picked up from where the last probe tick stopped. With N candidates and P pending,
+        // every candidate is asked at least once every ceil(N / (8 - P)) probe ticks; P >= 8 leaves
+        // the remaining pending ids unasked, and they keep their pending state.
+        val pendingFirst = pendingAsks.keys.sorted()
+        val candidateSet = LinkedHashSet<String>()
+        for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) candidateSet += id
+        for (job in jobs) if (SessionRules.rootOf(job.childId, parents) != null) candidateSet += job.childId
         for (id in seeds) {
             val root = SessionRules.rootOf(id, parents) ?: continue
-            probing += root
+            candidateSet += root
         }
-        val pending = HashMap<String, Boolean>()
+        candidateSet.removeAll(pendingAsks.keys)
+        val candidates = candidateSet.sorted()
+
         if (probesDue || index % PROBES_EVERY == 0) {
-            coroutineScope {
-                probing.take(PROBES_MAX).map { id ->
+            val probed = ArrayList<String>(PROBES_MAX)
+            for (id in pendingFirst.take(PROBES_MAX)) probed += id
+            val slots = PROBES_MAX - probed.size
+            if (slots > 0 && candidates.isNotEmpty()) {
+                val take = minOf(slots, candidates.size)
+                var at = probeCursor % candidates.size
+                repeat(take) {
+                    probed += candidates[at]
+                    at = (at + 1) % candidates.size
+                }
+                // The next probe tick continues from here, wrapping: no session stays past the cap.
+                probeCursor = at
+            }
+            // One value per id, collected by awaitAll: the probes run in parallel, so nothing is
+            // written into a shared map from inside them (a lost concurrent write here used to drop
+            // a waiting session from the board).
+            val answers = coroutineScope {
+                probed.map { id ->
                     async {
                         val form = gate.withPermit { get("/api/session/$id/form", "form") }
                         val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
                         // Contract §3: a 401 anywhere stops the read, so it stops here too.
                         if (form is Reply.Unauthorized || permission is Reply.Unauthorized) throw AuthFailure()
-                        if (form.asksForASession() || permission.asksForASession()) pending[id] = true
+                        id to (form.asksForASession() || permission.asksForASession())
                     }
                 }.awaitAll()
             }
-            pendingAsks.clear()
-            pendingAsks.putAll(pending)
+            // Only the ids asked this tick are judged: one that had no ask is answered and
+            // forgotten, and a known-pending id that didn't fit in the eight was not asked, so it
+            // keeps its pending state (a clear of the whole map here is what used to flicker).
+            for (id in probed) pendingAsks.remove(id)
+            for ((id, asks) in answers) if (asks) pendingAsks[id] = true
             probesDue = false
-        } else {
-            // The asks the last probe found, for the sessions still being probed: skipping a probe
-            // keeps a waiting question on the board rather than dropping it for a tick.
-            for (id in pendingAsks.keys) if (id in probing) pending[id] = true
         }
+        // Every known-pending id, probed this tick or not: skipping a probe keeps a waiting
+        // question on the board rather than dropping it for a tick.
+        val pending = HashMap(pendingAsks)
 
         return SessionFetch(
             OpenCodeLink.Ok,
@@ -281,6 +397,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         if (dto.id.isEmpty()) continue
                         parents[dto.id] = dto.parentID
                         remember(dto.id, dto.parentID)
+                        rememberDirectory(dto.id, dto.location?.directory)
                         dto.toRow()?.let { rows[it.id] = it }
                         val parent = dto.parentID
                         if (parent != null) {
@@ -310,7 +427,26 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         parentCache[id] = parent
     }
 
-    private suspend fun get(path: String, label: String): Reply {
+    /** Where a row said the session lives, kept for the peek's project line. Empty is not kept. */
+    private fun rememberDirectory(id: String, directory: String?) {
+        val path = directory?.trim().orEmpty()
+        if (path.isEmpty()) return
+        if (directoryCache.size >= PARENT_CACHE_MAX) directoryCache.clear()
+        directoryCache[id] = path
+    }
+
+    private suspend fun get(path: String, label: String): Reply = request(path, label, boardTick = true)
+
+    /**
+     * A peek's GET: the same request, timeouts and auth, but nothing of the board tick's state is
+     * written — no `lastFail`, no caches, no schedule flags (brief folio-7-fix note 1). The client
+     * is then safe to read from the card beside the poll: `base` and the auth header never change,
+     * the parent cache and schedule flags belong to the board tick alone, and the directory cache
+     * the card reads is a [ConcurrentHashMap].
+     */
+    private suspend fun getQuiet(path: String, label: String): Reply = request(path, label, boardTick = false)
+
+    private suspend fun request(path: String, label: String, boardTick: Boolean): Reply {
         // A cancelled read stops at the next request, not after the whole tick.
         currentCoroutineContext().ensureActive()
         return try {
@@ -318,13 +454,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 val conn = open(path)
                 try {
                     when (val status = conn.responseCode) {
-                        in 200..299 -> readBody(conn, label)
+                        in 200..299 -> readBody(conn, label, boardTick)
                         401 -> Reply.Unauthorized
                         404 -> Reply.Gone
                         else -> {
                             // Kept for the one event [noteLink] may send, never sent from here: a
                             // 5 s poll would report a dead server every few seconds.
-                            lastFail = mapOf("call" to label, "http_status" to status.toString())
+                            if (boardTick) lastFail = mapOf("call" to label, "http_status" to status.toString())
                             Reply.Failed
                         }
                     }
@@ -335,13 +471,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            lastFail = mapOf("call" to label, "type" to e.javaClass.simpleName)
+            if (boardTick) lastFail = mapOf("call" to label, "type" to e.javaClass.simpleName)
             Reply.Failed
         }
     }
 
     /** A body past [MAX_BODY_BYTES] isn't a session list: nothing is parsed from it. */
-    private fun readBody(conn: HttpURLConnection, label: String): Reply {
+    private fun readBody(conn: HttpURLConnection, label: String, boardTick: Boolean): Reply {
         val out = ByteArrayOutputStream()
         conn.inputStream.use { stream ->
             val buffer = ByteArray(16 * 1024)
@@ -350,7 +486,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 if (read < 0) break
                 out.write(buffer, 0, read)
                 if (out.size() > MAX_BODY_BYTES) {
-                    lastFail = mapOf("call" to label, "type" to "body_too_large")
+                    if (boardTick) lastFail = mapOf("call" to label, "type" to "body_too_large")
                     return Reply.Failed
                 }
             }
@@ -415,6 +551,80 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private fun parseJobs(body: String): List<JobDto> =
         rowsOf(body).mapNotNull { row -> runCatching { json.decodeFromString<JobDto>(row.toString()) }.getOrNull() }
 
+    /**
+     * A peek's three reads, element by element (brief folio-7-fix note 3): a part whose text is an
+     * object, options given as plain strings, resources given as objects — none of them drops the
+     * row. A value that isn't a string is read by `path`/`label`/`value`/`text` when it has one,
+     * else that element is skipped and the rest of the row is kept. Nothing here throws.
+     */
+    private fun parseMessages(body: String): List<PeekMessage> =
+        rowsOf(body).mapNotNull { row ->
+            val message = row as? JsonObject ?: return@mapNotNull null
+            val parts = (message["content"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val part = element as? JsonObject ?: return@mapNotNull null
+                PeekPart(type = part.string("type").orEmpty(), text = part["text"].peekText().orEmpty())
+            }
+            PeekMessage(message.string("type").orEmpty(), parts)
+        }
+
+    private fun parseForms(body: String): List<PeekAsk> =
+        rowsOf(body).mapNotNull { row ->
+            val form = row as? JsonObject ?: return@mapNotNull null
+            PeekAsk(
+                kind = PeekAskKind.Question,
+                title = form.string("title")?.trim().orEmpty().ifEmpty { "Question" },
+                fields = (form["fields"] as? JsonArray).orEmpty()
+                    .mapNotNull { it.fieldAsk() }
+                    .take(MAX_PEEK_FIELDS),
+            )
+        }
+
+    private fun parsePermissions(body: String): List<PeekAsk> =
+        rowsOf(body).mapNotNull { row ->
+            val permission = row as? JsonObject ?: return@mapNotNull null
+            PeekAsk(
+                kind = PeekAskKind.Permission,
+                title = permission.string("action")?.trim().orEmpty().ifEmpty { "Permission" },
+                resources = (permission["resources"] as? JsonArray).orEmpty()
+                    .mapNotNull { it.peekText() }
+                    .filter { it.isNotBlank() },
+                message = permission.string("message")?.trim().orEmpty(),
+            )
+        }
+
+    /** One question field; a field that isn't an object, or that is hidden, is skipped. */
+    private fun JsonElement.fieldAsk(): PeekField? {
+        val field = this as? JsonObject ?: return null
+        if ((field["hidden"] as? JsonPrimitive)?.booleanOrNull == true) return null
+        val title = field.string("title")?.trim().orEmpty().ifEmpty { field.string("key").orEmpty() }
+        val description = field.string("description")?.trim().orEmpty()
+        val options = (field["options"] as? JsonArray).orEmpty()
+            .mapNotNull { option ->
+                if (option is JsonObject) {
+                    option.string("label")?.ifBlank { null } ?: option.string("value") ?: option.peekText()
+                } else {
+                    option.peekText()
+                }
+            }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        return PeekField(title, description, options)
+    }
+
+    /** A string where a string is expected; an object by `path`, `label`, `value` or `text`; else none. */
+    private fun JsonElement?.peekText(): String? = when (this) {
+        is JsonPrimitive -> if (this is JsonNull) null else content.takeIf { it.isNotBlank() }
+        is JsonObject -> {
+            val obj: JsonObject = this
+            listOf("path", "label", "value", "text").firstNotNullOfOrNull { key -> obj.string(key)?.takeIf { it.isNotBlank() } }
+        }
+        else -> null
+    }
+
+    /** A string field of a JSON object, and nothing for a null or a non-string primitive. */
+    private fun JsonObject.string(key: String): String? =
+        ((this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull })?.content
+
     private fun rowsOf(body: String): List<JsonElement> = try {
         json.decodeFromString<RowsResponse>(body).data
     } catch (e: CancellationException) {
@@ -462,6 +672,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val ROOTS = "/api/session?parentID=null&order=desc&limit=12"
         private const val ACTIVE = "/api/session/active"
         private const val JOBS = "/api/experimental/job"
+
+        /** Verified live 2026-11-30: the newest assistant message, reasoning and tool parts included. */
+        private const val LAST_ASSISTANT = "type=assistant&limit=1&order=desc"
+
+        /** A card never draws more asks than this; more than a few is a wall, not a peek. */
+        private const val MAX_PEEK_ASKS = 4
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -555,3 +771,7 @@ internal data class SessionFormResponse(val data: List<SessionAskDto> = emptyLis
 
 @Serializable
 internal data class SessionAskDto(val id: String = "", val sessionID: String? = null)
+
+/** The card draws a few fields, whole; a form with more is cut here rather than at the layout. */
+private const val MAX_PEEK_FIELDS = 12
+

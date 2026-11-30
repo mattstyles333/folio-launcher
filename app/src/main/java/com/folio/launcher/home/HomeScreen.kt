@@ -57,6 +57,7 @@ import androidx.compose.ui.util.lerp
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AskProviders
+import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
@@ -64,6 +65,7 @@ import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.data.SearchHint
 import com.folio.launcher.data.SearchRoute
+import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.Spotify
 import com.folio.launcher.data.StatusShade
 import com.folio.launcher.onboarding.Onboarding
@@ -120,8 +122,12 @@ fun HomeScreen(
     /** A held app's shortcuts for its menu (none unless Folio is Home); read off the main thread. */
     shortcuts: suspend (LaunchableApp) -> List<AppShortcut> = { emptyList() },
     onShortcut: (AppShortcut) -> Unit = {},
-    /** A tap on the OpenCode rail: that session, by the id the board says a tap opens. */
-    onOpenSession: (String) -> Unit = {},
+    /** A tap on the OpenCode rail: the peek card for that row's session (brief folio-7). */
+    onOpenPeek: (BoardSession) -> Unit = {},
+    /** The peek card's button: that session in the OpenCode app. */
+    onOpenInOpenCode: (String) -> Unit = {},
+    /** The peek card's drag down, a tap outside it, Back or Home. */
+    onClosePeek: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -180,6 +186,8 @@ fun HomeScreen(
         pull.locked = false
         pull.showing = false
         pull.px = 0f
+        // Home is home: the peek card goes with everything else.
+        onClosePeek()
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -293,8 +301,10 @@ fun HomeScreen(
             appMenu.open(app, anchor, shortcuts)
         }
 
-        BackHandler(enabled = searchOpen || askOpen || pull.showing || pinSlot >= 0) {
+        BackHandler(enabled = state.peek != null || searchOpen || askOpen || pull.showing || pinSlot >= 0) {
             when {
+                // The peek card is above the rest: Back closes it first.
+                state.peek != null -> onClosePeek()
                 pinSlot >= 0 -> pinSlot = -1
                 askOpen -> {
                     askOpen = false
@@ -456,7 +466,7 @@ fun HomeScreen(
                     sessions = state.openCodeSessions,
                     sessionsReadAtMs = state.openCodeReadAtMs,
                     accent = state.accent,
-                    onOpenSession = onOpenSession,
+                    onOpenSession = onOpenPeek,
                     lookName = if (developing || flashLook) namedLook.label() else null,
                     caption = state.wallpaperCaption,
                     captionBusy = state.wallpaperBusy,
@@ -666,6 +676,25 @@ fun HomeScreen(
             hermes = if (state.askHermes) hermes else null,
             hermesActions = hermesActions,
         )
+
+        // The peek card (brief folio-7): over home like the Ask overlay, dismissed by its scrim or a drag down.
+        val peek = state.peek
+        var lastPeek by remember { mutableStateOf<SessionPeek?>(null) }
+        SideEffect { if (peek != null) lastPeek = peek }
+        AnimatedVisibility(
+            visible = peek != null,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(140)),
+        ) {
+            val shown = peek ?: lastPeek
+            if (shown != null) {
+                SessionPeekCard(
+                    peek = shown,
+                    onDismiss = onClosePeek,
+                    onOpenApp = onOpenInOpenCode,
+                )
+            }
+        }
 
         if (pinSlot >= 0) {
             AppPicker(
