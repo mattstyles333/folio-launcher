@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
@@ -41,6 +42,7 @@ import com.folio.launcher.safemode.SafeModeHome
 import com.folio.launcher.search.HermesAskActions
 import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
+import com.folio.launcher.update.UpdateTap
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 
@@ -90,6 +92,7 @@ class MainActivity : ComponentActivity() {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val searchHint by viewModel.searchHint.collectAsStateWithLifecycle()
                 val hermes by viewModel.hermes.collectAsStateWithLifecycle()
+                val updateRow by app.updates.row.collectAsStateWithLifecycle()
                 val hermesActions = remember {
                     HermesAskActions(
                         ask = viewModel::askHermes,
@@ -237,6 +240,18 @@ class MainActivity : ComponentActivity() {
                             onSetOpenCodePassword = viewModel::setOpenCodePassword,
                             onRetryOpenCode = { viewModel.retryOpenCode() },
                             onClearOpenCode = { viewModel.clearOpenCode() },
+                            updateText = updateRow.text,
+                            onUpdateTap = {
+                                when (app.updates.onTap()) {
+                                    UpdateTap.OpenInstallPermission -> openUnknownSources()
+                                    // Rule 8: only a finger here ever opens the system's sheet.
+                                    UpdateTap.Confirm -> app.updates.takeConfirm()?.let { confirm ->
+                                        runCatching { startActivity(confirm) }
+                                    }
+                                    else -> Unit
+                                }
+                            },
+                            onUpdateHold = { app.updates.onHold() },
                         )
                     }
                 }
@@ -256,6 +271,16 @@ class MainActivity : ComponentActivity() {
             .recoverCatching {
                 startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
+    }
+
+    /** The one-time "install unknown apps" allow for Folio (contract 12), on the system's page. */
+    private fun openUnknownSources() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:$packageName".toUri())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -278,6 +303,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Both modes: today's check happens on the normal home, in Settings and in the bare home
+        // (contract 3, 10). The controller is safe when the process was just rebuilt for a result.
+        runCatching { (application as FolioApp).updates.onResume() }
         if (bare) return
         if (!startReported) {
             startReported = true
