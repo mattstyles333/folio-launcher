@@ -16,9 +16,11 @@ import com.folio.launcher.data.AppIndex
 import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AskProvider
 import com.folio.launcher.data.AskProviders
+import com.folio.launcher.data.AnswerOutcome
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.DefaultApps
+import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.FolioBuzz
 import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeUiState
@@ -28,8 +30,13 @@ import com.folio.launcher.data.OpenCodeApp
 import com.folio.launcher.data.OpenCodeClient
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenRouter
-import com.folio.launcher.data.Prefs
+import com.folio.launcher.data.PeekAnswer
+import com.folio.launcher.data.PeekAnswerResult
+import com.folio.launcher.data.PeekAsk
+import com.folio.launcher.data.PeekAskKind
 import com.folio.launcher.data.PeekFetch
+import com.folio.launcher.data.PeekNotice
+import com.folio.launcher.data.Prefs
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.PrintState
 import com.folio.launcher.data.QuoteBank
@@ -54,6 +61,7 @@ import com.folio.launcher.hermes.HermesAskState
 import com.folio.launcher.hermes.HermesAvailability
 import com.folio.launcher.hermes.HermesLive
 import com.folio.hermes.ApprovalChoice
+import com.folio.hermes.telemetry.Telemetry
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
 import com.folio.launcher.onboarding.AccessWalk
@@ -180,6 +188,9 @@ class HomeViewModel(
 
     /** The peek card's own read: cancelled when the card closes and when Folio stops. */
     private var peekJob: Job? = null
+
+    /** One answer at a time (brief folio-8): a second reply waits for the first, never overlaps it. */
+    private val answerLock = Mutex()
 
     /**
      * The openIds that have already buzzed in this process, and when each was last on a board as
@@ -866,6 +877,143 @@ class HomeViewModel(
     }
 
     /**
+     * Send on the peek card's question (brief folio-8): the pure builder decides, and only a valid
+     * form goes out — as one POST, only if the same form id is still pending. Nothing here throws
+     * into Home, and nothing is ever retried by itself.
+     */
+    fun sendFormAnswer(askId: String, inputs: Map<Int, FieldInput>) {
+        val peek = extra.value.peek ?: return
+        if (peek.sendingId.isNotEmpty()) return
+        val ask = peek.asks.firstOrNull { it.id == askId && it.kind == PeekAskKind.Question && it.answerable } ?: return
+        val answer = (PeekAnswer.build(ask.fields, inputs) as? PeekAnswerResult.Ready)?.answer ?: return
+        startAnswer(ask) { client -> client.replyForm(ask.sessionId, ask.id, answer) }
+    }
+
+    /** Deny or approve a permission once (never "always"): one POST, only if it is still pending. */
+    fun answerPermission(askId: String, approve: Boolean) {
+        val peek = extra.value.peek ?: return
+        if (peek.sendingId.isNotEmpty()) return
+        val ask = peek.asks.firstOrNull { it.id == askId && it.kind == PeekAskKind.Permission && it.answerable } ?: return
+        startAnswer(ask) { client -> client.replyPermission(ask.sessionId, ask.id, approve) }
+    }
+
+    /**
+     * One answer, one POST. The job outlives the card (a dismiss does not cancel a request already
+     * on the wire); [applyAnswer] drops the result quietly when it no longer has a card to write to.
+     * A second send while one is in flight is refused, so at most one reply is ever on its way.
+     */
+    private fun startAnswer(ask: PeekAsk, call: suspend (OpenCodeClient) -> AnswerOutcome) {
+        val kind = if (ask.kind == PeekAskKind.Permission) "permission" else "form"
+        var started = false
+        extra.update { state ->
+            val peek = state.peek ?: return@update state
+            if (peek.sendingId.isNotEmpty()) return@update state
+            started = true
+            state.copy(peek = peek.copy(sendingId = ask.id, notice = null))
+        }
+        if (!started) return
+        viewModelScope.launch {
+            val prefs = prefsStore.data.first()
+            val outcome = if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
+                AnswerOutcome.NotSet
+            } else {
+                try {
+                    answerLock.withLock { call(clientFor(prefs.openCodeUrl, prefs.openCodePassword)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AnswerOutcome.Unknown
+                }
+            }
+            applyAnswer(ask, kind, outcome)
+        }
+    }
+
+    /** What the answer attempt said, what the board does next, and the one telemetry event it sends. */
+    private suspend fun applyAnswer(ask: PeekAsk, kind: String, outcome: AnswerOutcome) {
+        if (outcome != AnswerOutcome.NotSet) {
+            val result = when (outcome) {
+                is AnswerOutcome.Sent -> "sent"
+                is AnswerOutcome.Gone -> "gone"
+                is AnswerOutcome.Refused -> "refused"
+                AnswerOutcome.Unauthorized -> "refused"
+                AnswerOutcome.Unknown, AnswerOutcome.Unreachable -> "unknown"
+                AnswerOutcome.NotSet -> "unknown"
+            }
+            val status = when (outcome) {
+                is AnswerOutcome.Sent -> outcome.status
+                is AnswerOutcome.Gone -> outcome.status
+                is AnswerOutcome.Refused -> outcome.status
+                AnswerOutcome.Unauthorized -> 401
+                else -> null
+            }
+            // Names and codes only, as every other event: which kind of ask, how it ended, a status.
+            Telemetry.event(
+                "opencode.answer",
+                buildMap {
+                    put("kind", kind)
+                    put("result", result)
+                    if (status != null) put("http_status", status.toString())
+                },
+            )
+        }
+        val text = when (outcome) {
+            is AnswerOutcome.Sent -> "Sent."
+            is AnswerOutcome.Gone -> "Already answered."
+            is AnswerOutcome.Refused -> "OpenCode refused that (${outcome.status})."
+            AnswerOutcome.Unknown -> "Couldn't tell if that was sent. Check in OpenCode."
+            AnswerOutcome.Unreachable -> "OpenCode isn't answering."
+            AnswerOutcome.Unauthorized, AnswerOutcome.NotSet -> ""
+        }
+        // Anything that changed the asks (or may have) makes the board re-probe on its next tick.
+        if (outcome is AnswerOutcome.Sent || outcome is AnswerOutcome.Gone || outcome == AnswerOutcome.Unknown) {
+            openCodeClient?.reprobeNextTick()
+        }
+        if (outcome == AnswerOutcome.Unauthorized) {
+            noteUnauthorized()
+            return
+        }
+        if (outcome == AnswerOutcome.NotSet) {
+            closePeek()
+            return
+        }
+        // The card may have closed, or moved on, while the answer was in flight: then nothing is
+        // written, and the board's next read shows the truth.
+        extra.update { state ->
+            val peek = state.peek ?: return@update state
+            if (peek.asks.none { it.id == ask.id }) {
+                state.copy(peek = peek.copy(sendingId = ""))
+            } else {
+                state.copy(
+                    peek = peek.copy(
+                        sendingId = "",
+                        notice = if (text.isEmpty()) peek.notice else PeekNotice(ask.id, text),
+                    ),
+                )
+            }
+        }
+        // Sent, already answered, or unknown: re-read the card at once (never send again). A refusal
+        // leaves it as it is, with the line saying what happened.
+        if (outcome is AnswerOutcome.Sent || outcome is AnswerOutcome.Gone || outcome == AnswerOutcome.Unknown) {
+            refreshPeek()
+        }
+    }
+
+    /** A refused password anywhere (a read or an answer): stop, as the poll does, until a new paste. */
+    private fun noteUnauthorized() {
+        openCodeOkAt = null
+        extra.update {
+            it.copy(
+                openCodeLink = OpenCodeLink.Unauthorized,
+                openCode = null,
+                openCodeReadAtMs = 0L,
+                peek = null,
+            )
+        }
+        stopOpenCodePoll()
+    }
+
+    /**
      * The card's read: at once, then every 5 s while it is open, cancelled on close and on stop.
      * It takes the same lock as the board, so the client is never touched by two reads at once.
      */
@@ -931,16 +1079,8 @@ class HomeViewModel(
             }
             // As the poll handles it: a refused password stops the reads until it is pasted again.
             OpenCodeLink.Unauthorized -> {
-                openCodeOkAt = null
-                extra.update {
-                    it.copy(
-                        openCodeLink = OpenCodeLink.Unauthorized,
-                        openCode = null,
-                        openCodeReadAtMs = 0L,
-                        peek = null,
-                    )
-                }
-                stopOpenCodePoll()
+                noteUnauthorized()
+                return
             }
             OpenCodeLink.NotSet -> closePeek()
             else -> extra.update {

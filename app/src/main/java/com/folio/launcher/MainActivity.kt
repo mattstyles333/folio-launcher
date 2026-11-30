@@ -216,6 +216,9 @@ class MainActivity : ComponentActivity() {
                             onShortcut = { viewModel.startShortcut(it) },
                             onOpenPeek = { viewModel.openPeek(it) },
                             onOpenInOpenCode = { viewModel.openSession(this@MainActivity, it) },
+                            onSendPeekAnswer = viewModel::sendFormAnswer,
+                            onDenyPeekPermission = { viewModel.answerPermission(it, approve = false) },
+                            onApprovePeekPermission = { viewModel.answerPermission(it, approve = true) },
                             onClosePeek = { viewModel.closePeek() },
                         )
                     }

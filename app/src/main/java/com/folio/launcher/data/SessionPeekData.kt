@@ -1,25 +1,54 @@
 package com.folio.launcher.data
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
 /**
- * The peek card's pure half (brief folio-7): the types the card draws and the shaping of what the
- * server sent — no Android, no network, no clock. [SessionState], [SessionPeek], [PeekAsk] and the
- * text functions are all plain values, so the shape of a card can be read without a device.
+ * The peek card's pure half (briefs folio-7 and folio-8): the types the card draws, the shaping of
+ * what the server sent, and the building and checking of an answer — no Android, no network, no
+ * clock. [SessionState], [SessionPeek], [PeekAsk], [PeekAnswer] and the text functions are all plain
+ * values, so the shape of a card and the exact reply it would send can be read without a device.
  */
 
-/** What a session is asking: a question form, or a permission. The card shows both read-only. */
+/** What a session is asking: a question form, or a permission. */
 enum class PeekAskKind { Question, Permission }
 
-/** One question field: its title, its description, and its options' labels (empty when it has none). */
+/** What one question field asks for, as the reply has to type it. */
+enum class PeekFieldType { Text, Number, Integer, Boolean, Multiselect }
+
+/** One option of a question field: what is sent ([value]) and what the card shows ([label]). */
+data class PeekOption(val value: String, val label: String)
+
+/**
+ * One question field. [supported] is false for any shape the card can't answer faithfully — an
+ * external field, a condition ([PeekField] carries none, since conditions are unsupported), an
+ * unknown type, a constraint it can't check — and then the whole form is read-only.
+ */
 data class PeekField(
+    val key: String,
     val title: String,
-    val description: String,
-    val options: List<String> = emptyList(),
+    val description: String = "",
+    val type: PeekFieldType = PeekFieldType.Text,
+    val required: Boolean = false,
+    val options: List<PeekOption> = emptyList(),
+    /** Free text is allowed beside the options. */
+    val custom: Boolean = false,
+    val minLength: Int? = null,
+    val maxLength: Int? = null,
+    val minItems: Int? = null,
+    val maxItems: Int? = null,
+    val minimum: Double? = null,
+    val maximum: Double? = null,
+    val supported: Boolean = true,
 )
 
 /**
  * One ask waiting on a session. A question carries its [fields]; a permission carries its
  * [resources] and [message], which the card shows whole in monospace. [title] is the form's title
- * or the permission's action.
+ * or the permission's action. [id] is the server's form id (`frm_…`) or permission request id
+ * (`per_…`), and [sessionId] the session that owns it: both are what the reply's path needs.
  */
 data class PeekAsk(
     val kind: PeekAskKind,
@@ -27,7 +56,131 @@ data class PeekAsk(
     val fields: List<PeekField> = emptyList(),
     val resources: List<String> = emptyList(),
     val message: String = "",
+    val id: String = "",
+    val sessionId: String = "",
+    /** This card can answer it: a permission with an id, or a form whose every field is supported. */
+    val answerable: Boolean = false,
 )
+
+/** What the user put in one field of a form, as the card keeps it while it is open. */
+data class FieldInput(
+    /** Free text, or a number as typed. */
+    val text: String = "",
+    /** The `value`s of the options chosen. */
+    val picked: List<String> = emptyList(),
+    /** Yes (true), No (false), or not chosen yet (null). */
+    val flag: Boolean? = null,
+)
+
+/** A form's answer, or why Send stays off. */
+sealed interface PeekAnswerResult {
+    /** The body to POST as `answer`: field key to a string, number, boolean or array of option values. */
+    data class Ready(val answer: JsonObject) : PeekAnswerResult
+    /** A required field has no value: [fieldIndex] says which. */
+    data class Missing(val fieldIndex: Int) : PeekAnswerResult
+    /** A value isn't one this field can take: [fieldIndex] says which. */
+    data class Invalid(val fieldIndex: Int) : PeekAnswerResult
+    /** The form has a field shape this card doesn't answer: no controls at all. */
+    data object Unsupported : PeekAnswerResult
+}
+
+/**
+ * The answer to one question form, built and validated from values alone (brief folio-8,
+ * behaviour 3). Option chips send the option's `value`; free text is trimmed and empty is not a
+ * value; numbers and integers are parsed strictly (an integer rejects a fraction); a multiselect
+ * is an array of option values. A required field with no value is [PeekAnswerResult.Missing].
+ */
+object PeekAnswer {
+    fun build(fields: List<PeekField>, inputs: Map<Int, FieldInput>): PeekAnswerResult {
+        if (fields.isEmpty() || fields.any { !it.supported }) return PeekAnswerResult.Unsupported
+        val answer = LinkedHashMap<String, JsonElement>()
+        fields.forEachIndexed { index, field ->
+            val input = inputs[index] ?: FieldInput()
+            when (field.type) {
+                PeekFieldType.Boolean -> {
+                    val flag = input.flag
+                    if (flag == null) {
+                        if (field.required) return PeekAnswerResult.Missing(index)
+                    } else {
+                        answer[field.key] = JsonPrimitive(flag)
+                    }
+                }
+                PeekFieldType.Number -> {
+                    val text = input.text.trim()
+                    if (text.isEmpty()) {
+                        if (field.required) return PeekAnswerResult.Missing(index)
+                    } else {
+                        val value = decimal(text) ?: return PeekAnswerResult.Invalid(index)
+                        if (field.minimum != null && value < field.minimum) return PeekAnswerResult.Invalid(index)
+                        if (field.maximum != null && value > field.maximum) return PeekAnswerResult.Invalid(index)
+                        answer[field.key] = JsonPrimitive(value)
+                    }
+                }
+                PeekFieldType.Integer -> {
+                    val text = input.text.trim()
+                    if (text.isEmpty()) {
+                        if (field.required) return PeekAnswerResult.Missing(index)
+                    } else {
+                        val value = whole(text) ?: return PeekAnswerResult.Invalid(index)
+                        if (field.minimum != null && value.toDouble() < field.minimum) return PeekAnswerResult.Invalid(index)
+                        if (field.maximum != null && value.toDouble() > field.maximum) return PeekAnswerResult.Invalid(index)
+                        answer[field.key] = JsonPrimitive(value)
+                    }
+                }
+                PeekFieldType.Multiselect -> {
+                    if (input.picked.any { picked -> field.options.none { it.value == picked } }) {
+                        return PeekAnswerResult.Invalid(index)
+                    }
+                    val values = ArrayList<String>(input.picked)
+                    val typed = input.text.trim()
+                    if (field.custom && typed.isNotEmpty()) values += typed
+                    if (values.isEmpty()) {
+                        if (field.required) return PeekAnswerResult.Missing(index)
+                    } else {
+                        if (field.minItems != null && values.size < field.minItems) return PeekAnswerResult.Invalid(index)
+                        if (field.maxItems != null && values.size > field.maxItems) return PeekAnswerResult.Invalid(index)
+                        answer[field.key] = JsonArray(values.map { JsonPrimitive(it) })
+                    }
+                }
+                PeekFieldType.Text -> {
+                    val typed = input.text.trim()
+                    val picked = input.picked.firstOrNull()
+                    val value = when {
+                        picked != null -> {
+                            if (field.options.none { it.value == picked }) return PeekAnswerResult.Invalid(index)
+                            picked
+                        }
+                        typed.isNotEmpty() -> {
+                            // A chips-only field takes one of its options, never typed text.
+                            if (field.options.isNotEmpty() && !field.custom) return PeekAnswerResult.Invalid(index)
+                            typed
+                        }
+                        else -> null
+                    }
+                    if (value == null) {
+                        if (field.required) return PeekAnswerResult.Missing(index)
+                    } else {
+                        if (field.minLength != null && value.length < field.minLength) return PeekAnswerResult.Invalid(index)
+                        if (field.maxLength != null && value.length > field.maxLength) return PeekAnswerResult.Invalid(index)
+                        answer[field.key] = JsonPrimitive(value)
+                    }
+                }
+            }
+        }
+        return PeekAnswerResult.Ready(JsonObject(answer))
+    }
+
+    // Strict, and no leading zeros, Infinity or NaN: a number is what a person could type as one.
+    private val DECIMAL = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+    private val WHOLE = Regex("-?(0|[1-9][0-9]*)")
+
+    private fun decimal(text: String): Double? {
+        if (!DECIMAL.matches(text)) return null
+        return text.toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
+
+    private fun whole(text: String): Long? = if (WHOLE.matches(text)) text.toLongOrNull() else null
+}
 
 /**
  * What one read of a session found for its peek. The three GETs are judged on their own: a message
@@ -46,6 +199,9 @@ data class PeekData(
     /** The form or permission GET didn't land: a needs-you row's asks can't be shown. */
     val asksFailed: Boolean = false,
 )
+
+/** What the last answer attempt said, for the card to show once (kept across the card's refreshes). */
+data class PeekNotice(val askId: String, val text: String)
 
 /**
  * The peek card's state: the board row it is showing, and what was last read of that session.
@@ -71,6 +227,10 @@ data class SessionPeek(
     val asksFailed: Boolean = false,
     /** Wall-clock ms of the card's last good read (or when it opened): its age counts from here. */
     val readAtMs: Long = 0L,
+    /** The id of the ask whose answer is on the wire; empty when nothing is sending. */
+    val sendingId: String = "",
+    /** What the last send said ("Sent." …), shown once under the header and kept across a refresh. */
+    val notice: PeekNotice? = null,
 )
 
 /** One message reduced to what a peek reads: its type and its parts. */
