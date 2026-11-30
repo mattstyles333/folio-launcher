@@ -129,13 +129,10 @@
                 android:value="" />
         </service>
 
-        <!-- The install session's status: explicit from Folio's own PendingIntent, never exported. -->
+        <!-- The install session's status: explicit from Folio's own PendingIntent, never exported.
+             Found by class, so no intent filter. -->
         <receiver
             android:name=".update.UpdateInstallReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.folio.launcher.update.INSTALL_STATUS" />
-            </intent-filter>
-        </receiver>
+            android:exported="false" />
     </application>
 </manifest>

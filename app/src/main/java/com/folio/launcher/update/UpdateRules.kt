@@ -116,6 +116,8 @@ object UpdateRules {
         archive.packageName != installed.packageName -> VerifyProblem.Package
         archive.versionCode <= installed.versionCode -> VerifyProblem.VersionCode
         archive.versionName != tagVersion -> VerifyProblem.VersionName
+        // An unreadable signingInfo reads as no signers: two empty sets must never compare equal.
+        installed.signerHashes.isEmpty() || archive.signerHashes.isEmpty() -> VerifyProblem.Signer
         archive.signerHashes != installed.signerHashes -> VerifyProblem.Signer
         else -> null
     }

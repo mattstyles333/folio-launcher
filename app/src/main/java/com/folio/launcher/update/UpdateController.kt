@@ -1,7 +1,7 @@
 package com.folio.launcher.update
 
 import android.content.Context
-import android.content.IntentSender
+import android.content.Intent
 import android.content.pm.PackageInstaller
 import com.folio.hermes.telemetry.Telemetry
 import com.folio.launcher.BuildConfig
@@ -17,12 +17,17 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Wires the updater's edges to its values (contract 3-13). Owned by [FolioApp] in normal and bare
  * mode alike, it exposes the row as one [StateFlow] and runs at most one check, download or install
  * at a time on its own scope. Nothing here may take Home down: every entry point is wrapped, the
  * network and the system are only reached from that scope, and a mode of Off makes no request.
+ *
+ * One [gate] covers startup (rule 9's judgement and rule 11's cleanup), a check, an install and a
+ * status broadcast, so a hold can never land between housekeeping's session list and its abandon.
  */
 class UpdateController(context: Context) {
     private val app = context.applicationContext ?: context
@@ -32,21 +37,24 @@ class UpdateController(context: Context) {
     private val installer = ApkInstaller(app)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Session and update-folder work, one at a time: startup, check, install, status. */
+    private val gate = Mutex()
+
     /** Checking or downloading, while it lasts; the store holds everything else. */
     @Volatile
     private var transient: UpdatePhase? = null
 
-    /** The system's pending confirmation sheet, kept only in memory: after a death the row falls back. */
+    /** The system's pending confirmation intent, kept only in memory: an Intent can't be stored. */
     @Volatile
-    private var pendingConfirm: IntentSender? = null
+    private var pendingConfirm: Intent? = null
 
     /** The one check, download or install under way (contract: one at a time). */
     @Volatile
     private var job: Job? = null
 
-    /** Rule 11's file and session cleanup, started once; a check waits for it. */
+    /** Rule 9's judgement and rule 11's cleanup; every other job waits for it before the gate. */
     @Volatile
-    private var tidy: Job? = null
+    private var startup: Job? = null
 
     private val _row = MutableStateFlow(UpdateRules.row(currentState(), System.currentTimeMillis()))
 
@@ -55,11 +63,17 @@ class UpdateController(context: Context) {
 
     /**
      * Rule 9 at the first moment of the process: a stored attempt is judged by the installed
-     * versionCode. Rule 11's stale sessions and files follow on the IO scope.
+     * versionCode, then rule 11 clears what is stale. Nothing else may touch a session or the
+     * update folder until this is done (the [gate]).
      */
     fun start() {
-        runCatching { reconcile() }
-        tidy = scope.launch { runCatching { housekeeping() } }
+        startup = scope.launch {
+            gate.withLock {
+                runCatching { reconcile() }
+                runCatching { housekeeping() }
+            }
+            publish()
+        }
         publish()
     }
 
@@ -95,53 +109,69 @@ class UpdateController(context: Context) {
         }
     }
 
-    /** The confirm sheet to launch, if the system left one; the row falls back once it is taken. */
-    fun takeConfirm(): IntentSender? {
-        val sender = pendingConfirm ?: return null
+    /** The confirmation to start from the activity, if the system left one (rule 8). */
+    fun takeConfirm(): Intent? {
+        val confirm = pendingConfirm ?: return null
         pendingConfirm = null
         publish()
-        return sender
+        return confirm
     }
 
-    /** Back from the system's confirm sheet: its result broadcast is on its way. */
-    fun onConfirmReturned() {
-        publish()
-    }
-
-    /** Called by [UpdateInstallReceiver] on whatever thread the broadcast lands (rule 8, 9). */
-    fun onInstallResult(status: Int, message: String?, confirm: IntentSender?) {
-        runCatching {
-            when (status) {
-                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                    pendingConfirm = confirm
-                    transient = null
-                    // The system wants one tap on its own sheet; the row offers it, never unprompted.
-                    Telemetry.event("update.install", mapOf("result" to "pending"))
-                }
-                PackageInstaller.STATUS_SUCCESS -> {
-                    // The process is about to be replaced: the next start judges it (rule 9).
-                    Telemetry.event("update.install", mapOf("result" to "success"))
-                }
-                else -> {
-                    val failure = installFailureOf(status)
-                    pendingConfirm = null
-                    write {
-                        it.copy(
-                            attemptedCode = 0,
-                            attemptedFromCode = 0,
-                            sessionId = -1,
-                            failedKind = "install",
-                            failedText = UpdateRules.failureReason(failure, message),
-                        )
-                    }
-                    Telemetry.warn("update.install", null, mapOf("result" to failure.name.lowercase()))
-                }
+    /**
+     * Called by [UpdateInstallReceiver] on whatever thread the broadcast lands. A status is only
+     * for the session this process asked for (rule 8, 9); anything else is a stale session's and is
+     * ignored. Runs after startup, under the gate, so it and [reconcile] end in the same state
+     * whichever arrives first.
+     */
+    fun onInstallResult(status: Int, sessionId: Int, message: String?, confirm: Intent?) {
+        scope.launch {
+            runCatching {
+                startup?.join()
+                gate.withLock { handleStatus(status, sessionId, message, confirm) }
             }
             publish()
         }
     }
 
-    /** Rule 9: ">=" attempted means it installed; otherwise it didn't, and the row says so. */
+    private fun handleStatus(status: Int, sessionId: Int, message: String?, confirm: Intent?) {
+        val snapshot = store.read()
+        // A missing id, or one that isn't the attempt in flight: a stale session's status.
+        if (sessionId == -1 || snapshot.sessionId == -1 || snapshot.sessionId != sessionId) return
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                if (confirm != null) {
+                    pendingConfirm = confirm
+                    transient = null
+                    // The system wants one tap on its own sheet; the row offers it, never unprompted.
+                    Telemetry.event("update.install", mapOf("result" to "pending"))
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                // The process is about to be replaced: the next start judges it (rule 9).
+                Telemetry.event("update.install", mapOf("result" to "success"))
+            }
+            else -> {
+                val failure = installFailureOf(status)
+                pendingConfirm = null
+                write {
+                    it.copy(
+                        attemptedCode = 0,
+                        attemptedFromCode = 0,
+                        sessionId = -1,
+                        failedKind = "install",
+                        failedText = UpdateRules.failureReason(failure, message),
+                    )
+                }
+                Telemetry.warn("update.install", null, mapOf("result" to failure.name.lowercase()))
+            }
+        }
+    }
+
+    /**
+     * Rule 9: ">=" attempted means it installed. A session the system still holds can't be resumed
+     * (its confirmation is an Intent the dead process cannot keep), so it is given up here and the
+     * verified file waits for a fresh hold; anything else is a failure, and the row says so.
+     */
     private fun reconcile() {
         val snapshot = store.read()
         if (snapshot.attemptedCode == 0) return
@@ -166,38 +196,54 @@ class UpdateController(context: Context) {
                     failedDay = UpdateSnapshot.NO_DAY,
                 )
             }
-        } else {
-            // A session the system still holds may yet answer (its pending broadcast arrives after
-            // this start); only a session that is gone is judged a failure here.
-            val alive = snapshot.sessionId != -1 && sessions().any { it.sessionId == snapshot.sessionId }
-            if (!alive) {
-                write {
-                    it.copy(
-                        attemptedCode = 0,
-                        attemptedFromCode = 0,
-                        sessionId = -1,
-                        failedKind = "install",
-                        failedText = "the phone didn't install it",
-                    )
-                }
+            return
+        }
+        if (snapshot.sessionId != -1 && sessionAlive(snapshot.sessionId)) {
+            runCatching { app.packageManager.packageInstaller.abandonSession(snapshot.sessionId) }
+            write {
+                it.copy(
+                    attemptedCode = 0,
+                    attemptedFromCode = 0,
+                    sessionId = -1,
+                    failedKind = "",
+                    failedText = "",
+                )
             }
+            return
+        }
+        write {
+            it.copy(
+                attemptedCode = 0,
+                attemptedFromCode = 0,
+                sessionId = -1,
+                failedKind = "install",
+                failedText = "the phone didn't install it",
+            )
         }
     }
 
     /** Rule 11: abandon this app's stale sessions, delete files that aren't the current candidate. */
     private fun housekeeping() {
-        val snapshot = store.read()
+        // Startup is the one moment no session of ours is wanted: reconcile has just cleared or
+        // judged the stored one, and the gate keeps a hold from opening a new one meanwhile.
         for (session in sessions()) {
-            if (session.sessionId != snapshot.sessionId) {
-                runCatching { app.packageManager.packageInstaller.abandonSession(session.sessionId) }
-            }
+            runCatching { app.packageManager.packageInstaller.abandonSession(session.sessionId) }
         }
+        val snapshot = store.read()
         val keep = if (snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty()) {
             UpdateRules.assetName(snapshot.candidateVersion)
         } else {
             null
         }
         deleteStray(keep)
+    }
+
+    private fun sessionAlive(sessionId: Int): Boolean = try {
+        app.packageManager.packageInstaller.getSessionInfo(sessionId) != null
+    } catch (e: SecurityException) {
+        false
+    } catch (e: Exception) {
+        false
     }
 
     private fun sessions(): List<PackageInstaller.SessionInfo> = try {
@@ -218,19 +264,8 @@ class UpdateController(context: Context) {
         if (!force && snapshot.candidateReady) return
         job = scope.launch {
             try {
-                tidy?.join()
-                currentCoroutineContext().ensureActive()
-                transient = UpdatePhase.Checking
-                write { it.copy(failedKind = "", failedText = "") }
-                val today = today()
-                when (val latest = client.latest()) {
-                    is Latest.Failed -> {
-                        // 403/429 and every other failure: tomorrow at the soonest (rule 3).
-                        Telemetry.warn("update.check_failed", null, checkAttrs(latest))
-                        write { it.copy(checkedDay = today, failedKind = "check", failedText = "") }
-                    }
-                    is Latest.Found -> handleRelease(latest, today)
-                }
+                startup?.join()
+                gate.withLock { checkLocked() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -242,6 +277,23 @@ class UpdateController(context: Context) {
                 }
                 publish()
             }
+        }
+    }
+
+    private suspend fun checkLocked() {
+        // Off may have been chosen while this waited for the gate: then it makes no request.
+        if (store.read().mode == UpdateMode.Off) return
+        currentCoroutineContext().ensureActive()
+        transient = UpdatePhase.Checking
+        write { it.copy(failedKind = "", failedText = "") }
+        val today = today()
+        when (val latest = client.latest()) {
+            is Latest.Failed -> {
+                // 403/429 and every other failure: tomorrow at the soonest (rule 3).
+                Telemetry.warn("update.check_failed", null, checkAttrs(latest))
+                write { it.copy(checkedDay = today, failedKind = "check", failedText = "") }
+            }
+            is Latest.Found -> handleRelease(latest, today)
         }
     }
 
@@ -284,70 +336,57 @@ class UpdateController(context: Context) {
                 part.delete()
                 transient = null
                 Telemetry.warn("update.check_failed", null, mapOf("type" to "download_${download.type}"))
-                write {
-                    it.copy(
-                        failedKind = "download",
-                        failedText = "",
-                        failedTag = version,
-                        failedDay = today,
-                        candidateVersion = "",
-                        candidateReady = false,
-                        candidateDigest = "",
-                    )
-                }
+                failedDownload(version, today)
             }
             Download.Ok -> {
-                val problem = verify(part, version, asset.digest)
-                if (problem != null) {
-                    part.delete()
-                    transient = null
-                    Telemetry.warn("update.verify_failed", null, mapOf("reason" to UpdateRules.verifyCode(problem)))
-                    write {
-                        it.copy(
-                            failedKind = "download",
-                            failedText = "",
-                            failedTag = version,
-                            failedDay = today,
-                            candidateVersion = "",
-                            candidateReady = false,
-                            candidateDigest = "",
-                        )
-                    }
-                } else {
-                    val kept = File(updatesDir(), UpdateRules.assetName(version))
-                    val renamed = part.renameTo(kept)
-                    transient = null
-                    if (!renamed) {
+                when (val verdict = verify(part, version, asset.digest)) {
+                    is Verdict.Bad -> {
                         part.delete()
-                        Telemetry.warn("update.verify_failed", null, mapOf("reason" to "storage"))
-                        write {
-                            it.copy(
-                                failedKind = "download",
-                                failedText = "",
-                                failedTag = version,
-                                failedDay = today,
-                                candidateVersion = "",
-                                candidateReady = false,
-                                candidateDigest = "",
-                            )
-                        }
-                    } else {
-                        deleteStray(keep = kept.name)
-                        write {
-                            it.copy(
-                                failedKind = "",
-                                failedText = "",
-                                failedTag = "",
-                                failedDay = UpdateSnapshot.NO_DAY,
-                                candidateVersion = version,
-                                candidateReady = true,
-                                candidateDigest = asset.digest,
-                            )
+                        transient = null
+                        Telemetry.warn("update.verify_failed", null, mapOf("reason" to UpdateRules.verifyCode(verdict.problem)))
+                        failedDownload(version, today)
+                    }
+                    is Verdict.Ok -> {
+                        val kept = File(updatesDir(), UpdateRules.assetName(version))
+                        val renamed = part.renameTo(kept)
+                        transient = null
+                        if (!renamed) {
+                            part.delete()
+                            Telemetry.warn("update.verify_failed", null, mapOf("reason" to "storage"))
+                            failedDownload(version, today)
+                        } else {
+                            deleteStray(keep = kept.name)
+                            write {
+                                it.copy(
+                                    failedKind = "",
+                                    failedText = "",
+                                    failedTag = "",
+                                    failedDay = UpdateSnapshot.NO_DAY,
+                                    candidateVersion = version,
+                                    candidateReady = true,
+                                    candidateDigest = asset.digest,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun failedDownload(version: String, today: Int) {
+        write {
+            it.copy(
+                failedKind = "download",
+                failedText = "",
+                failedTag = version,
+                failedDay = today,
+                candidateVersion = "",
+                candidateReady = false,
+                candidateDigest = "",
+            )
+        }
+        deleteStray(null)
     }
 
     private fun finishCheck(today: Int, latest: String?) {
@@ -386,51 +425,8 @@ class UpdateController(context: Context) {
         }
         job = scope.launch {
             try {
-                transient = null
-                val problem = verify(apk, version, snapshot.candidateDigest)
-                if (problem != null) {
-                    apk.delete()
-                    Telemetry.warn("update.verify_failed", null, mapOf("reason" to UpdateRules.verifyCode(problem)))
-                    write {
-                        it.copy(
-                            candidateVersion = "",
-                            candidateReady = false,
-                            candidateDigest = "",
-                            failedKind = "download",
-                            failedText = "",
-                            failedTag = version,
-                            failedDay = today(),
-                        )
-                    }
-                    return@launch
-                }
-                val code = verifier.archiveFacts(apk)?.versionCode ?: BuildConfig.VERSION_CODE
-                val committed = installer.commit(apk) { sessionId ->
-                    // Rule 6/9: the attempted versionCode is on disk before the session commits.
-                    write {
-                        it.copy(
-                            attemptedCode = code,
-                            attemptedFromCode = BuildConfig.VERSION_CODE,
-                            sessionId = sessionId,
-                            failedKind = "",
-                            failedText = "",
-                        )
-                    }
-                }
-                if (committed) {
-                    Telemetry.event("update.install", mapOf("result" to "committed"))
-                } else {
-                    Telemetry.warn("update.install", null, mapOf("result" to "refused"))
-                    write {
-                        it.copy(
-                            attemptedCode = 0,
-                            attemptedFromCode = 0,
-                            sessionId = -1,
-                            failedKind = "install",
-                            failedText = "the phone wouldn't start the install",
-                        )
-                    }
-                }
+                startup?.join()
+                gate.withLock { installLocked(apk, version, snapshot.candidateDigest) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -450,6 +446,60 @@ class UpdateController(context: Context) {
         }
     }
 
+    private fun installLocked(apk: File, version: String, digest: String) {
+        transient = null
+        when (val verdict = verify(apk, version, digest)) {
+            is Verdict.Bad -> {
+                // No facts, no install (rule 5): the file is dropped and the tag waits for tomorrow.
+                apk.delete()
+                Telemetry.warn("update.verify_failed", null, mapOf("reason" to UpdateRules.verifyCode(verdict.problem)))
+                failedDownload(version, today())
+                return
+            }
+            is Verdict.Ok -> {
+                val archive = verdict.archive
+                var storageRefused = false
+                val committed = installer.commit(apk) { sessionId ->
+                    // Rule 6/9: the attempted versionCode is on disk before the session commits.
+                    val marked = write {
+                        it.copy(
+                            attemptedCode = archive.versionCode,
+                            attemptedFromCode = BuildConfig.VERSION_CODE,
+                            sessionId = sessionId,
+                            failedKind = "",
+                            failedText = "",
+                        )
+                    }
+                    if (!marked) storageRefused = true
+                    marked
+                }
+                if (committed) {
+                    Telemetry.event("update.install", mapOf("result" to "committed"))
+                } else {
+                    val reason = if (storageRefused) {
+                        "the phone's storage did not take the change"
+                    } else {
+                        "the phone wouldn't start the install"
+                    }
+                    Telemetry.warn(
+                        "update.install",
+                        null,
+                        mapOf("result" to if (storageRefused) "storage" else "refused"),
+                    )
+                    write {
+                        it.copy(
+                            attemptedCode = 0,
+                            attemptedFromCode = 0,
+                            sessionId = -1,
+                            failedKind = "install",
+                            failedText = reason,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun cycleMode() {
         val next = UpdateRules.nextMode(store.read().mode)
         write { it.copy(mode = next) }
@@ -465,15 +515,23 @@ class UpdateController(context: Context) {
         }
     }
 
-    /** Rule 5's comparison for a file on disk: digest, then the archive's facts. */
-    private fun verify(file: File, version: String, digest: String): VerifyProblem? {
+    private sealed interface Verdict {
+        /** The facts the one archive read gave: an install uses these, never a second read. */
+        class Ok(val archive: ArchiveFacts) : Verdict
+        class Bad(val problem: VerifyProblem) : Verdict
+    }
+
+    /** Rule 5's comparison for a file on disk: digest, then the archive's facts, in one read. */
+    private fun verify(file: File, version: String, digest: String): Verdict {
         val expected = digest.removePrefix("sha256:").trim()
-        if (expected.isEmpty()) return VerifyProblem.Digest
-        val actual = verifier.sha256(file) ?: return VerifyProblem.Digest
-        if (!actual.equals(expected, ignoreCase = true)) return VerifyProblem.Digest
-        val installed = verifier.installedFacts() ?: return VerifyProblem.Package
-        val archive = verifier.archiveFacts(file) ?: return VerifyProblem.Package
-        return UpdateRules.verify(installed, archive, version, digestMatches = true)
+        if (expected.isEmpty()) return Verdict.Bad(VerifyProblem.Digest)
+        val actual = verifier.sha256(file) ?: return Verdict.Bad(VerifyProblem.Digest)
+        if (!actual.equals(expected, ignoreCase = true)) return Verdict.Bad(VerifyProblem.Digest)
+        val installed = verifier.installedFacts() ?: return Verdict.Bad(VerifyProblem.Package)
+        val archive = verifier.archiveFacts(file) ?: return Verdict.Bad(VerifyProblem.Package)
+        val problem = UpdateRules.verify(installed, archive, version, digestMatches = true)
+            ?: return Verdict.Ok(archive)
+        return Verdict.Bad(problem)
     }
 
     private fun canInstall(): Boolean = try {
@@ -527,13 +585,15 @@ class UpdateController(context: Context) {
         }
     }
 
-    private fun write(transform: (UpdateSnapshot) -> UpdateSnapshot) {
-        try {
+    /** The store's answer says whether the snapshot is on disk; callers that must know check it. */
+    private fun write(transform: (UpdateSnapshot) -> UpdateSnapshot): Boolean {
+        val written = try {
             store.write(transform(store.read()))
         } catch (e: Exception) {
-            // The old snapshot stays; the next publish shows what is on disk.
+            false
         }
         publish()
+        return written
     }
 
     private fun checkAttrs(failed: Latest.Failed): Map<String, Any?> =

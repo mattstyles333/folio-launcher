@@ -75,9 +75,9 @@ class FolioApp : Application() {
         // Still first, so a crash anywhere below is caught. The endpoint is asked on the telemetry
         // thread: none in debug/local builds; in release, off when Settings › Diagnostics is off.
         runCatching { Telemetry.install(this, "folio", BuildConfig.VERSION_NAME) { diagnosticsEndpoint() } }
-        // The updater runs in both modes (contract 10): a crashing build must be able to take its
-        // own fix, so this is the one thing of normal mode the bare home starts. Rules 9 and 11
-        // run here, before anything can draw the row.
+        // The updater runs in both modes (contract 10), so a crashing build can still check and
+        // download its fixed release. Installing it from the bare home is the next brief; rules 9
+        // and 11 run here, before anything can draw the row.
         updates = UpdateController(this)
         updates.start()
         if (start.bare) {

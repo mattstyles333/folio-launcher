@@ -11,35 +11,43 @@ import java.io.File
  * into it, then commit with an explicit, mutable status broadcast. USER_ACTION_NOT_REQUIRED asks
  * Android to install silently; the system may still answer with a confirmation intent, which the
  * receiver hands to the row. Never throws: false means the session never committed.
+ *
+ * [beforeCommit] writes the attempt marker and returns whether it is on disk; a false answer (or
+ * anything thrown between createSession and commit) abandons the session, so no staged session or
+ * orphaned install is left behind.
  */
 internal class ApkInstaller(private val context: Context) {
 
-    /** [beforeCommit] runs after the APK is in the session and before commit: attempt written first. */
-    fun commit(apk: File, beforeCommit: (sessionId: Int) -> Unit): Boolean = try {
-        val installer = context.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            // Folio updates itself: the system must know whose session this is.
-            setAppPackageName(context.packageName)
-            setSize(apk.length())
-            setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-        }
-        val sessionId = installer.createSession(params)
-        try {
-            installer.openSession(sessionId).use { session ->
-                session.openWrite(APK_IN_SESSION, 0, apk.length()).use { out ->
-                    apk.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
-                    session.fsync(out)
-                }
-                beforeCommit(sessionId)
-                session.commit(statusIntent().intentSender)
+    fun commit(apk: File, beforeCommit: (sessionId: Int) -> Boolean): Boolean {
+        var sessionId = -1
+        return try {
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                // Folio updates itself: the system must know whose session this is.
+                setAppPackageName(context.packageName)
+                setSize(apk.length())
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             }
-            true
-        } catch (e: Exception) {
-            runCatching { installer.abandonSession(sessionId) }
-            throw e
+            sessionId = installer.createSession(params)
+            try {
+                var marked = false
+                installer.openSession(sessionId).use { session ->
+                    session.openWrite(APK_IN_SESSION, 0, apk.length()).use { out ->
+                        apk.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                        session.fsync(out)
+                    }
+                    marked = beforeCommit(sessionId)
+                    if (marked) session.commit(statusIntent().intentSender)
+                }
+                if (!marked) runCatching { installer.abandonSession(sessionId) }
+                marked
+            } catch (t: Throwable) {
+                runCatching { installer.abandonSession(sessionId) }
+                false
+            }
+        } catch (t: Throwable) {
+            false
         }
-    } catch (e: Exception) {
-        false
     }
 
     /**

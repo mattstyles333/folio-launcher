@@ -83,7 +83,13 @@ internal class ApkVerifier(context: Context) {
             packageManager.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES)
         }
 
-    /** sha256 of each signing certificate, as hex: the same key must have signed both APKs. */
+    /**
+     * sha256 of each signing certificate, as hex: the same key must have signed both APKs. Both
+     * reads ask for GET_SIGNING_CERTIFICATES ([archiveInfo], [packageInfo]) and compare
+     * `apkContentsSigners` — the certificates that signed the APK itself. On a rotated lineage that
+     * is still the newest key on both sides, so equality holds; the older history is not accepted.
+     * No readable signingInfo gives an empty set, which [UpdateRules.verify] refuses.
+     */
     private fun signers(info: PackageInfo): Set<String> {
         val signing = info.signingInfo ?: return emptySet()
         return signing.apkContentsSigners.orEmpty().mapNotNull { signature ->

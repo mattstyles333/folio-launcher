@@ -54,7 +54,7 @@ Quotes sit above the clock — one short line a day, from an on-device bank. A n
 
 ## Safe mode
 
-If Folio dies twice in a row while starting, the next start opens a bare safe-mode home instead of the normal one. It has a search over your installed apps, **App info**, **System settings**, and **Try normal mode** — which counts one failure, so a start that dies again comes straight back here. Safe mode ends when a start stays up, or when you install an update. Nothing else of Folio starts while it is on (the ringer's restore of your Do Not Disturb policy still does, so a crash loop can't leave the phone silenced, and the updater still runs so a bad release can take its own fix — that update ends safe mode). A bad release can't lock you out of your phone.
+If Folio dies twice in a row while starting, the next start opens a bare safe-mode home instead of the normal one. It has a search over your installed apps, **App info**, **System settings**, and **Try normal mode** — which counts one failure, so a start that dies again comes straight back here. Safe mode ends when a start stays up, or when you install an update. Nothing else of Folio starts while it is on (the ringer's restore of your Do Not Disturb policy still does, so a crash loop can't leave the phone silenced; the updater still checks and downloads, so a fixed release can be ready — installing it from the bare home isn't here yet). A bad release can't lock you out of your phone.
 
 When Folio crashes, Android also clears it as the phone's Home app, so the next Home press may ask which Home app to use: pick Folio again to continue, and after two failed starts it opens in safe mode.
 

@@ -14,7 +14,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.fadeIn
@@ -135,11 +134,6 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.StartActivityForResult(),
                 ) { viewModel.onAccessReturned() }
 
-                // The system's pending install confirmation, only ever opened by the row's tap.
-                val confirmUpdate = rememberLauncherForActivityResult(
-                    ActivityResultContracts.StartIntentSenderForResult(),
-                ) { app.updates.onConfirmReturned() }
-
                 LaunchedEffect(Unit) {
                     viewModel.accessRequests.collect { screen ->
                         accessLauncher.launch(Intent(screen.settingsAction()))
@@ -250,10 +244,9 @@ class MainActivity : ComponentActivity() {
                             onUpdateTap = {
                                 when (app.updates.onTap()) {
                                     UpdateTap.OpenInstallPermission -> openUnknownSources()
-                                    UpdateTap.Confirm -> app.updates.takeConfirm()?.let { sender ->
-                                        runCatching {
-                                            confirmUpdate.launch(IntentSenderRequest.Builder(sender).build())
-                                        }
+                                    // Rule 8: only a finger here ever opens the system's sheet.
+                                    UpdateTap.Confirm -> app.updates.takeConfirm()?.let { confirm ->
+                                        runCatching { startActivity(confirm) }
                                     }
                                     else -> Unit
                                 }
