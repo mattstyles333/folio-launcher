@@ -228,11 +228,18 @@ object PeekFingerprint {
                 part(display.fields.size.toString())
                 for (view in display.fields) {
                     val field = view.field
+                    // Every input the card's rendering of an answerable form reads (folio-8c note 1):
+                    // key/title/description as drawn, the type that picks the control, `custom` that
+                    // adds the free-text box, `required` that gates Send, `supported`/type that made
+                    // the form answerable at all, and the option values and labels as chips.
                     part(field.key)
                     part(field.type.name)
                     part(field.title)
                     part(view.description.text)
                     part(if (view.description.more) "1" else "0")
+                    part(if (field.custom) "1" else "0")
+                    part(if (field.required) "1" else "0")
+                    part(if (field.supported) "1" else "0")
                     part(field.options.size.toString())
                     for (option in field.options) {
                         part(option.value)

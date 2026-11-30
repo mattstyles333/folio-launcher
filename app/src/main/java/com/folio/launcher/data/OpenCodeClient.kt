@@ -842,10 +842,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
 
     /**
-     * One pending permission (brief folio-8b note 5): the action, every resource and the message as
-     * the card shows them, and whether the request arrived whole. A resource that isn't a plain
-     * string, a missing action and a non-string message are all shown as far as they can be but
-     * mark the ask not intact, so it can be denied (its id is there) and never approved blind.
+     * One pending permission (briefs folio-8b note 5 and folio-8c note 2): the action, every
+     * resource and the message exactly as the card shows them, and whether the request arrived
+     * whole. `resources` is required to be an array; missing, JSON null or any other shape is a
+     * loss, while an empty array is a request that really has none. A resource that isn't a plain
+     * string, a missing action and a non-string message are shown as far as they can be but mark
+     * the ask not intact, so it can be denied (its id is there) and never approved blind. The
+     * action and message are kept untrimmed, so what is displayed is what is hashed.
      */
     private fun parsePermissions(body: String, sessionId: String): List<PeekAsk> =
         rowsOf(body).mapNotNull { row ->
@@ -853,12 +856,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             val id = permission.string("id").orEmpty()
             var intact = true
             // Show the action as far as it can be read, but only a plain string may be approved.
-            val actionStrict = permission.strictString("action")?.trim().orEmpty()
-            val action = actionStrict.ifEmpty { permission.string("action")?.trim().orEmpty() }
-            if (actionStrict.isEmpty()) intact = false
+            val actionStrict = permission.strictString("action")
+            val action = actionStrict ?: permission.string("action").orEmpty()
+            if (actionStrict.isNullOrEmpty()) intact = false
             val resources = ArrayList<String>()
             when (val resourcesElement = permission["resources"]) {
-                null, is JsonNull -> Unit
+                // The spec requires resources; only an array (empty or not) is whole.
+                null, is JsonNull -> intact = false
                 is JsonArray -> for (element in resourcesElement) {
                     if (element is JsonPrimitive && element.isString) {
                         val text = element.content
@@ -879,7 +883,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 null, is JsonNull -> ""
                 is JsonPrimitive -> {
                     if (!messageElement.isString) intact = false
-                    messageElement.content.trim()
+                    messageElement.content
                 }
                 else -> {
                     intact = false
