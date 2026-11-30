@@ -3,7 +3,6 @@ package com.folio.launcher.data
 import android.os.SystemClock
 import com.folio.hermes.telemetry.Telemetry
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -47,8 +46,14 @@ sealed interface AnswerOutcome {
     /** The server took it (a 2xx). */
     data class Sent(val status: Int) : AnswerOutcome
 
-    /** It wasn't pending any more: the re-read found no such id, or the reply was 404/409. */
+    /** It wasn't pending any more before the POST (the re-read found no such id). */
     data class Gone(val status: Int? = null) : AnswerOutcome
+
+    /** The re-read found the ask, but what the card showed has changed: nothing was sent. */
+    data object Changed : AnswerOutcome
+
+    /** A 404: the server no longer has the session, form or request. Nothing to send to. */
+    data class NotFound(val status: Int? = null) : AnswerOutcome
 
     /** A status that is neither success nor "gone" (400 for a refused answer, 5xx, …). */
     data class Refused(val status: Int) : AnswerOutcome
@@ -123,6 +128,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     @Volatile
     private var probesDue = true
 
+    /**
+     * A re-probe asked for by an answer, consumed at the start of the probe pass: a set during the
+     * pass survives to the next tick, and one arriving before it is honoured by it.
+     */
+    private val reprobe = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /** True once a roots list has landed since [startSchedule]: no board from a list that hasn't. */
     private var rootsReady = false
 
@@ -149,10 +160,11 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
     /**
      * An answer has landed: the next board tick re-probes the asks, so a row leaves needs-you
-     * within one tick (brief folio-8, behaviour 2). State only — no request of its own.
+     * within one tick (brief folio-8, behaviour 2). Its own flag, consumed only when a probe pass
+     * starts, so a tick already running can't overwrite the request (folio-8-fix note 8).
      */
     fun reprobeNextTick() {
-        probesDue = true
+        reprobe.set(true)
     }
 
     /**
@@ -254,128 +266,160 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /**
-     * One answer to one pending question (brief folio-8, behaviour 2): the same session's forms are
-     * re-read first, and the POST goes only if that form id is still pending. At most one request
-     * leaves the phone, and it is never retried here — a timeout is [AnswerOutcome.Unknown], which
-     * the card reports without sending again. The body is `Form.Reply`: `{"answer": {key: value}}`.
+     * One answer to one pending question (brief folio-8, behaviour 2; folio-8-fix notes 1 and 9).
+     * The same session's forms are re-read first: the POST goes only if that form id is still
+     * pending **and** its fingerprint — what the card showed at touch-down — still matches the
+     * fresh read. At most one request leaves the phone, and it is never retried here. The body is
+     * `Form.Reply`: `{"answer": {key: value}}`.
      */
-    suspend fun replyForm(sessionId: String, formId: String, answer: JsonObject): AnswerOutcome =
-        withContext(Dispatchers.IO) {
-            if (base.isEmpty() || password.isEmpty() || sessionId.isEmpty() || formId.isEmpty()) {
-                return@withContext AnswerOutcome.NotSet
-            }
-            try {
-                when (val check = getQuiet("/api/session/$sessionId/form", "form")) {
-                    is Reply.Unauthorized -> return@withContext AnswerOutcome.Unauthorized
-                    is Reply.Gone -> return@withContext AnswerOutcome.Gone()
-                    is Reply.Body -> {
-                        val still = try {
-                            parseForms(check.text, sessionId)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            return@withContext AnswerOutcome.Unreachable
-                        }
-                        if (still.none { it.id == formId }) return@withContext AnswerOutcome.Gone()
-                    }
-                    Reply.Failed -> return@withContext AnswerOutcome.Unreachable
-                }
-                val body = buildJsonObject { put("answer", answer) }.toString()
-                when (val post = post("/api/session/$sessionId/form/$formId/reply", body)) {
-                    is Post.Status -> when {
-                        post.code in 200..299 -> AnswerOutcome.Sent(post.code)
-                        post.code == 401 -> AnswerOutcome.Unauthorized
-                        post.code == 404 || post.code == 409 -> AnswerOutcome.Gone(post.code)
-                        else -> AnswerOutcome.Refused(post.code)
-                    }
-                    Post.NoResponse -> AnswerOutcome.Unknown
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AnswerOutcome.Unknown
-            }
+    suspend fun replyForm(
+        sessionId: String,
+        formId: String,
+        fingerprint: String,
+        answer: JsonObject,
+    ): AnswerOutcome = withContext(Dispatchers.IO) {
+        if (base.isEmpty() || password.isEmpty() || sessionId.isEmpty() || formId.isEmpty()) {
+            return@withContext AnswerOutcome.NotSet
         }
+        try {
+            when (val check = getQuiet("/api/session/$sessionId/form", "form")) {
+                is Reply.Unauthorized -> return@withContext AnswerOutcome.Unauthorized
+                is Reply.Gone -> return@withContext AnswerOutcome.NotFound()
+                is Reply.Body -> {
+                    val still = try {
+                        parseForms(check.text, sessionId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return@withContext AnswerOutcome.Unreachable
+                    }
+                    val fresh = still.firstOrNull { it.id == formId } ?: return@withContext AnswerOutcome.Gone()
+                    if (PeekFingerprint.of(fresh) != fingerprint) return@withContext AnswerOutcome.Changed
+                }
+                Reply.Failed -> return@withContext AnswerOutcome.Unreachable
+            }
+            val body = buildJsonObject { put("answer", answer) }.toString()
+            when (val post = post("/api/session/$sessionId/form/$formId/reply", body)) {
+                is Post.Status -> when {
+                    post.code in 200..299 -> AnswerOutcome.Sent(post.code)
+                    post.code == 401 -> AnswerOutcome.Unauthorized
+                    post.code == 409 -> AnswerOutcome.Gone(post.code)
+                    post.code == 404 -> AnswerOutcome.NotFound(post.code)
+                    else -> AnswerOutcome.Refused(post.code)
+                }
+                Post.NoResponse -> AnswerOutcome.Unknown
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AnswerOutcome.Unknown
+        }
+    }
 
     /**
      * One answer to one pending permission: `{"decision": "once" | "reject"}` — never "always",
-     * which the card has no control for. The re-read and the single POST work as in [replyForm].
+     * which the card has no control for. The re-read, the fingerprint and the single POST work as
+     * in [replyForm].
      */
-    suspend fun replyPermission(sessionId: String, requestId: String, approve: Boolean): AnswerOutcome =
-        withContext(Dispatchers.IO) {
-            if (base.isEmpty() || password.isEmpty() || sessionId.isEmpty() || requestId.isEmpty()) {
-                return@withContext AnswerOutcome.NotSet
-            }
-            try {
-                when (val check = getQuiet("/api/session/$sessionId/permission", "permission")) {
-                    is Reply.Unauthorized -> return@withContext AnswerOutcome.Unauthorized
-                    is Reply.Gone -> return@withContext AnswerOutcome.Gone()
-                    is Reply.Body -> {
-                        val still = try {
-                            parsePermissions(check.text, sessionId)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            return@withContext AnswerOutcome.Unreachable
-                        }
-                        if (still.none { it.id == requestId }) return@withContext AnswerOutcome.Gone()
-                    }
-                    Reply.Failed -> return@withContext AnswerOutcome.Unreachable
-                }
-                val body = buildJsonObject {
-                    put("decision", if (approve) "once" else "reject")
-                    put("message", JsonNull)
-                }.toString()
-                when (val post = post("/api/session/$sessionId/permission/$requestId/reply", body)) {
-                    is Post.Status -> when {
-                        post.code in 200..299 -> AnswerOutcome.Sent(post.code)
-                        post.code == 401 -> AnswerOutcome.Unauthorized
-                        post.code == 404 -> AnswerOutcome.Gone(post.code)
-                        else -> AnswerOutcome.Refused(post.code)
-                    }
-                    Post.NoResponse -> AnswerOutcome.Unknown
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AnswerOutcome.Unknown
-            }
+    suspend fun replyPermission(
+        sessionId: String,
+        requestId: String,
+        fingerprint: String,
+        approve: Boolean,
+    ): AnswerOutcome = withContext(Dispatchers.IO) {
+        if (base.isEmpty() || password.isEmpty() || sessionId.isEmpty() || requestId.isEmpty()) {
+            return@withContext AnswerOutcome.NotSet
         }
+        try {
+            when (val check = getQuiet("/api/session/$sessionId/permission", "permission")) {
+                is Reply.Unauthorized -> return@withContext AnswerOutcome.Unauthorized
+                is Reply.Gone -> return@withContext AnswerOutcome.NotFound()
+                is Reply.Body -> {
+                    val still = try {
+                        parsePermissions(check.text, sessionId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return@withContext AnswerOutcome.Unreachable
+                    }
+                    val fresh = still.firstOrNull { it.id == requestId } ?: return@withContext AnswerOutcome.Gone()
+                    if (PeekFingerprint.of(fresh) != fingerprint) return@withContext AnswerOutcome.Changed
+                }
+                Reply.Failed -> return@withContext AnswerOutcome.Unreachable
+            }
+            val body = buildJsonObject {
+                put("decision", if (approve) "once" else "reject")
+                put("message", JsonNull)
+            }.toString()
+            when (val post = post("/api/session/$sessionId/permission/$requestId/reply", body)) {
+                is Post.Status -> when {
+                    post.code in 200..299 -> AnswerOutcome.Sent(post.code)
+                    post.code == 401 -> AnswerOutcome.Unauthorized
+                    post.code == 404 -> AnswerOutcome.NotFound(post.code)
+                    else -> AnswerOutcome.Refused(post.code)
+                }
+                Post.NoResponse -> AnswerOutcome.Unknown
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AnswerOutcome.Unknown
+        }
+    }
 
     /**
      * One POST, once: https to the saved address, no redirects, the GETs' timeouts, the password
      * only in the header. A fixed-length body is written once, so the platform can't replay it.
-     * Whatever the server sends back is drained (capped) and never parsed.
+     * The status is read and kept whatever happens to the body afterwards (folio-8-fix note 9):
+     * the body is drained only to leave the connection clean, and nothing is parsed from it.
      */
-    private fun post(path: String, body: String): Post = try {
+    private fun post(path: String, body: String): Post {
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val conn = (URL(base + path).openConnection() as HttpURLConnection).apply {
-            connectTimeout = CONNECT_MS
-            readTimeout = READ_MS
-            requestMethod = "POST"
-            instanceFollowRedirects = false
-            doOutput = true
-            setFixedLengthStreamingMode(bytes.size)
-            setRequestProperty("Authorization", auth)
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("Content-Type", "application/json")
+        val conn = try {
+            (URL(base + path).openConnection() as HttpURLConnection).apply {
+                connectTimeout = CONNECT_MS
+                readTimeout = READ_MS
+                requestMethod = "POST"
+                instanceFollowRedirects = false
+                doOutput = true
+                setFixedLengthStreamingMode(bytes.size)
+                setRequestProperty("Authorization", auth)
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "application/json")
+            }
+        } catch (e: Exception) {
+            return Post.NoResponse
         }
+        var status: Int? = null
         try {
             conn.outputStream.use { it.write(bytes) }
             val code = conn.responseCode
-            drain(if (code in 200..299) conn.inputStream else conn.errorStream)
-            Post.Status(code)
+            status = code
+            // Drained on the live connection, after the status is kept; a failure here changes
+            // nothing (drain never throws, and nothing is parsed from a reply body).
+            drain(conn, code)
+        } catch (e: Exception) {
+            // No status (or the write failed): the request may or may not have reached the server.
         } finally {
-            conn.disconnect()
+            try {
+                conn.disconnect()
+            } catch (e: Exception) {
+                // Nothing to do: the status, if read, is already kept.
+            }
         }
-    } catch (e: Exception) {
-        Post.NoResponse
+        val code = status ?: return Post.NoResponse
+        return Post.Status(code)
     }
 
-    /** Reads [stream] up to the body cap and throws it away: a reply carries nothing Folio uses. */
-    private fun drain(stream: InputStream?) {
+    /** Reads what the server sent (capped) and throws it away; never changes an outcome. */
+    private fun drain(conn: HttpURLConnection, code: Int) {
+        val stream = try {
+            if (code in 200..299) conn.inputStream else conn.errorStream
+        } catch (e: Exception) {
+            null
+        } ?: return
         try {
-            stream?.use { input ->
+            stream.use { input ->
                 val buffer = ByteArray(8 * 1024)
                 var total = 0
                 while (total < MAX_BODY_BYTES) {
@@ -490,7 +534,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         candidateSet.removeAll(pendingAsks.keys)
         val candidates = candidateSet.sorted()
 
-        if (probesDue || index % PROBES_EVERY == 0) {
+        if (probesDue || reprobe.get() || index % PROBES_EVERY == 0) {
+            // Consumed here, at the start of the pass: any request made during the probe stays
+            // set for the next tick, so an answer's re-probe can't be lost by this one.
+            reprobe.set(false)
             val probed = ArrayList<String>(PROBES_MAX)
             for (id in pendingFirst.take(PROBES_MAX)) probed += id
             val slots = PROBES_MAX - probed.size
@@ -745,24 +792,37 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
 
     /**
-     * One question form, with the ids and field shapes the card needs to answer it (brief folio-8).
-     * A form field of any shape the card can't answer faithfully makes the whole form read-only
-     * ([PeekAsk.answerable] false), so a partial answer is never built.
+     * One question form (briefs folio-8 and folio-8-fix note 11): what the card shows, and whether
+     * it can be answered. A row is drawn whatever its id, so a form 2.5.6 showed is still shown;
+     * hidden fields stay undisplayed, as before. [PeekAsk.answerable] is true only when there is an
+     * id and every shown field is a shape the card answers faithfully — anything else is read-only
+     * text, never a partial answer.
      */
     private fun parseForms(body: String, sessionId: String): List<PeekAsk> =
         rowsOf(body).mapNotNull { row ->
             val form = row as? JsonObject ?: return@mapNotNull null
             val id = form.string("id").orEmpty()
-            if (id.isEmpty()) return@mapNotNull null
             val rows = (form["fields"] as? JsonArray).orEmpty()
-            val fields = rows.take(MAX_PEEK_FIELDS).map { it.toPeekField() }
+            var dropped = rows.size > MAX_PEEK_FIELDS
+            val fields = rows.take(MAX_PEEK_FIELDS).mapNotNull { element ->
+                val field = element as? JsonObject
+                if (field == null || field.bool("hidden")) {
+                    // Hidden fields are never shown (2.5.6's rule), and the form isn't answered.
+                    dropped = true
+                    null
+                } else {
+                    field.toPeekField()
+                }
+            }
+            val duplicateKeys = fields.map { it.key }.toSet().size != fields.size
             PeekAsk(
                 kind = PeekAskKind.Question,
                 title = form.string("title")?.trim().orEmpty().ifEmpty { "Question" },
                 fields = fields,
                 id = id,
                 sessionId = form.string("sessionID").orEmpty().ifEmpty { sessionId },
-                answerable = fields.isNotEmpty() && fields.size == rows.size && fields.all { it.supported },
+                answerable = id.isNotEmpty() && fields.isNotEmpty() && !dropped &&
+                    !duplicateKeys && fields.all { it.supported },
             )
         }
 
@@ -784,48 +844,34 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
 
     /**
-     * One question field. Hidden fields, `when` conditions, `external` and unknown types, and any
-     * constraint Folio can't check are all marked unsupported: the card shows the form's text but
-     * no controls, and says to answer it in OpenCode.
+     * One question field, shown as 2.5.6 showed it and marked [PeekField.supported] only when it is
+     * one of the three shapes the card answers (folio-8-fix note 7): a string (options, `custom` or
+     * free text), a multiselect with valid options, or a boolean. `when`, `format`/`pattern`, any
+     * min/max constraint, a numeric or external field, a malformed option or a missing key makes it
+     * unsupported.
      */
-    private fun JsonElement.toPeekField(): PeekField {
-        val field = this as? JsonObject ?: return PeekField(key = "", title = "", supported = false)
-        val key = field.string("key").orEmpty()
-        val title = field.string("title")?.trim().orEmpty().ifEmpty { key }
-        val description = field.string("description")?.trim().orEmpty()
-        val required = field.bool("required")
-        val hidden = field.bool("hidden")
-        val conditional = (field["when"] as? JsonArray)?.isNotEmpty() == true
-        val custom = field.bool("custom")
-        val optionRows = (field["options"] as? JsonArray).orEmpty()
-        val options = optionRows.map { it.toPeekOption() }
-        val choices = options.filterNotNull()
-        val type = when (field.string("type")) {
+    private fun JsonObject.toPeekField(): PeekField {
+        val key = string("key").orEmpty()
+        val title = string("title")?.trim().orEmpty().ifEmpty { key }
+        val description = string("description")?.trim().orEmpty()
+        val required = bool("required")
+        val custom = bool("custom")
+        val conditional = (this["when"] as? JsonArray)?.isNotEmpty() == true
+        val constrained = CONSTRAINTS.any { has(it) }
+        val (options, optionsValid) = optionRows(this["options"])
+        val type = when (string("type")) {
             "string" -> PeekFieldType.Text
-            "number" -> PeekFieldType.Number
-            "integer" -> PeekFieldType.Integer
-            "boolean" -> PeekFieldType.Boolean
             "multiselect" -> PeekFieldType.Multiselect
+            "boolean" -> PeekFieldType.Boolean
             else -> null
         }
-        val minLength = field.intOrNull("minLength")
-        val maxLength = field.intOrNull("maxLength")
-        val minItems = field.intOrNull("minItems")
-        val maxItems = field.intOrNull("maxItems")
-        val minimum = field.numberOrNull("minimum")
-        val maximum = field.numberOrNull("maximum")
-        fun readable(key: String, value: Any?) = !field.has(key) || value != null
-        val supported = key.isNotEmpty() && !hidden && !conditional && options.all { it != null } &&
-            readable("minLength", minLength) && readable("maxLength", maxLength) &&
-            readable("minItems", minItems) && readable("maxItems", maxItems) &&
-            readable("minimum", minimum) && readable("maximum", maximum) &&
+        val supported = key.isNotEmpty() && !conditional && !constrained && optionsValid &&
             when (type) {
+                // A numeric or external field, or any type not understood: shown, not answered.
                 null -> false
-                // A format or a pattern is a rule Folio would have to guess at: not answered here.
-                PeekFieldType.Text -> !field.has("format") && !field.has("pattern")
-                PeekFieldType.Number, PeekFieldType.Integer -> choices.isEmpty()
-                PeekFieldType.Boolean -> choices.isEmpty()
-                PeekFieldType.Multiselect -> choices.isNotEmpty()
+                PeekFieldType.Text -> true
+                PeekFieldType.Multiselect -> options.isNotEmpty()
+                PeekFieldType.Boolean -> options.isEmpty()
             }
         return PeekField(
             key = key,
@@ -833,25 +879,37 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             description = description,
             type = type ?: PeekFieldType.Text,
             required = required,
-            options = choices,
+            options = options,
             custom = custom,
-            minLength = minLength,
-            maxLength = maxLength,
-            minItems = minItems,
-            maxItems = maxItems,
-            minimum = minimum,
-            maximum = maximum,
             supported = supported,
         )
     }
 
-    /** An option needs a non-empty `value`; its `label` falls back to it. */
-    private fun JsonElement.toPeekOption(): PeekOption? {
-        val option = this as? JsonObject ?: return null
-        val value = option.string("value")?.trim().orEmpty()
-        if (value.isEmpty()) return null
-        val label = option.string("label")?.trim().orEmpty().ifEmpty { value }
-        return PeekOption(value, label)
+    /**
+     * The options as shown: an object's `value` byte for byte and its `label`; a plain string is
+     * shown as its text (2.5.6 did) but can't be sent, so it makes the field unsupported.
+     */
+    private fun optionRows(rows: JsonElement?): Pair<List<PeekOption>, Boolean> {
+        val array = rows as? JsonArray ?: return emptyList<PeekOption>() to true
+        var valid = true
+        val options = ArrayList<PeekOption>(array.size)
+        for (row in array) {
+            when (row) {
+                is JsonObject -> {
+                    val value = row.string("value")
+                    val label = row.string("label")
+                    if (value.isNullOrEmpty() || label == null || label.isBlank()) valid = false
+                    if (!label.isNullOrEmpty()) options += PeekOption(value.orEmpty(), label)
+                }
+                is JsonNull -> valid = false
+                is JsonPrimitive -> {
+                    valid = false
+                    if (row.content.isNotBlank()) options += PeekOption("", row.content)
+                }
+                else -> valid = false
+            }
+        }
+        return options to valid
     }
 
     /** A string where a string is expected; an object by `path`, `label`, `value` or `text`; else none. */
@@ -874,18 +932,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
     /** True when the key is there and isn't JSON null. */
     private fun JsonObject.has(key: String): Boolean = this[key].let { it != null && it !is JsonNull }
-
-    /** A whole number, as the schema's integer bounds are; null when it isn't one. */
-    private fun JsonObject.intOrNull(key: String): Int? = numberOrNull(key)?.let { value ->
-        if (value >= 0 && value <= Int.MAX_VALUE && value == kotlin.math.floor(value)) value.toInt() else null
-    }
-
-    /** A finite number, as the schema's number bounds are; null when it isn't one. */
-    private fun JsonObject.numberOrNull(key: String): Double? {
-        val primitive = this[key] as? JsonPrimitive ?: return null
-        if (primitive is JsonNull) return null
-        return primitive.content.toDoubleOrNull()?.takeIf { it.isFinite() }
-    }
 
     private fun rowsOf(body: String): List<JsonElement> = try {
         json.decodeFromString<RowsResponse>(body).data
@@ -932,6 +978,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val PARENT_CACHE_MAX = 400
         private const val MAX_IN_FLIGHT = 4
         private const val MAX_BODY_BYTES = 1_048_576
+
+        /** A field carrying any of these is a rule Folio won't check: read-only, not answered. */
+        private val CONSTRAINTS = listOf("format", "pattern", "minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum")
 
         /** Contract §3's fetch budget: the roots list every 6th tick, the asks every 3rd. */
         private const val ROOTS_EVERY = 6

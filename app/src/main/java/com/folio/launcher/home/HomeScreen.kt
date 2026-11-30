@@ -127,11 +127,11 @@ fun HomeScreen(
     onOpenPeek: (BoardSession) -> Unit = {},
     /** The peek card's button: that session in the OpenCode app. */
     onOpenInOpenCode: (String) -> Unit = {},
-    /** Send on the peek card's question: the ask's id and what was typed or chosen per field. */
-    onSendPeekAnswer: (String, Map<Int, FieldInput>) -> Unit = { _, _ -> },
-    /** Deny, or approve once, the peek card's permission ask. */
-    onDenyPeekPermission: (String) -> Unit = {},
-    onApprovePeekPermission: (String) -> Unit = {},
+    /** Send on the peek card's question: its id, the fingerprint shown at touch-down, and the fields. */
+    onSendPeekAnswer: (String, String, Map<Int, FieldInput>) -> Unit = { _, _, _ -> },
+    /** Deny, or approve once, the peek card's permission: its id and the fingerprint shown. */
+    onDenyPeekPermission: (String, String) -> Unit = { _, _ -> },
+    onApprovePeekPermission: (String, String) -> Unit = { _, _ -> },
     /** The peek card's drag down, a tap outside it, Back or Home. */
     onClosePeek: () -> Unit = {},
 ) {

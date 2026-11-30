@@ -217,8 +217,8 @@ class MainActivity : ComponentActivity() {
                             onOpenPeek = { viewModel.openPeek(it) },
                             onOpenInOpenCode = { viewModel.openSession(this@MainActivity, it) },
                             onSendPeekAnswer = viewModel::sendFormAnswer,
-                            onDenyPeekPermission = { viewModel.answerPermission(it, approve = false) },
-                            onApprovePeekPermission = { viewModel.answerPermission(it, approve = true) },
+                            onDenyPeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = false) },
+                            onApprovePeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = true) },
                             onClosePeek = { viewModel.closePeek() },
                         )
                     }
