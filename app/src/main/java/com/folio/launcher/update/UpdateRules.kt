@@ -10,7 +10,7 @@ package com.folio.launcher.update
 enum class UpdateMode { Off, Ask }
 
 /** What the row is doing right now; [UpdatePhase.Failed] is told apart by the failure's kind. */
-enum class UpdatePhase { Idle, Checking, Downloading, Ready, PendingUserAction, Failed }
+enum class UpdatePhase { Idle, Checking, Downloading, Ready, PendingUserAction, Installing, Waiting, Failed }
 
 /** Why the last attempt stopped: a check, the download's verification, or the install itself. */
 enum class FailureKind { Check, Download, Install }
@@ -166,6 +166,19 @@ object UpdateRules {
         }
         if (state.phase == UpdatePhase.PendingUserAction) {
             return UpdateRow("Tap to finish the update.", UpdateTap.Confirm, null)
+        }
+        // The system has accepted the session and is replacing the APK; Folio dies at the end of it.
+        if (state.phase == UpdatePhase.Installing) {
+            return UpdateRow("Installing ${state.candidateVersion}…", UpdateTap.CycleMode, null)
+        }
+        // A committed session a later start found again: its confirmation Intent is gone, so a hold
+        // gives that session up and starts a fresh one from the verified file.
+        if (state.phase == UpdatePhase.Waiting) {
+            return UpdateRow(
+                "The update is waiting. Hold to start it again.",
+                UpdateTap.CycleMode,
+                UpdateHold.InstallNow,
+            )
         }
         if (state.phase == UpdatePhase.Downloading) {
             return UpdateRow("Getting ${state.latestVersion}...", UpdateTap.CycleMode, null)

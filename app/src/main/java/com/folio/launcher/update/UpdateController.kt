@@ -16,6 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,6 +44,14 @@ class UpdateController(context: Context) {
     /** Checking or downloading, while it lasts; the store holds everything else. */
     @Volatile
     private var transient: UpdatePhase? = null
+
+    /** A committed session this process handed to the system and is waiting to be replaced for. */
+    @Volatile
+    private var installing = false
+
+    /** A committed session a start found again: the system holds it, the confirmation Intent is gone. */
+    @Volatile
+    private var waiting = false
 
     /** The system's pending confirmation intent, kept only in memory: an Intent can't be stored. */
     @Volatile
@@ -142,6 +151,8 @@ class UpdateController(context: Context) {
                 if (confirm != null) {
                     pendingConfirm = confirm
                     transient = null
+                    installing = false
+                    waiting = false
                     // The system wants one tap on its own sheet; the row offers it, never unprompted.
                     Telemetry.event("update.install", mapOf("result" to "pending"))
                 }
@@ -153,6 +164,8 @@ class UpdateController(context: Context) {
             else -> {
                 val failure = installFailureOf(status)
                 pendingConfirm = null
+                installing = false
+                waiting = false
                 write {
                     it.copy(
                         attemptedCode = 0,
@@ -168,69 +181,114 @@ class UpdateController(context: Context) {
     }
 
     /**
-     * Rule 9: ">=" attempted means it installed. A session the system still holds can't be resumed
-     * (its confirmation is an Intent the dead process cannot keep), so it is given up here and the
-     * verified file waits for a fresh hold; anything else is a failure, and the row says so.
+     * Rule 9: ">=" attempted means it installed. A committed session belongs to the system — it is
+     * installing or waiting on its confirmation — so it and its attempt marker are left alone; a
+     * session that never committed is given up and the verified file waits for a fresh hold.
+     * Anything else is a failure, and the row says so. A candidate for the version already installed
+     * is cleared at the end of every path (note 2).
      */
     private fun reconcile() {
         val snapshot = store.read()
-        if (snapshot.attemptedCode == 0) return
-        val installed = BuildConfig.VERSION_CODE
-        if (UpdateRules.didInstall(installed, snapshot.attemptedCode)) {
-            Telemetry.event(
-                "update.installed",
-                mapOf("from" to snapshot.attemptedFromCode, "to" to installed),
-            )
-            write {
-                it.copy(
-                    attemptedCode = 0,
-                    attemptedFromCode = 0,
-                    sessionId = -1,
-                    latestVersion = BuildConfig.VERSION_NAME,
-                    candidateVersion = "",
-                    candidateReady = false,
-                    candidateDigest = "",
-                    failedKind = "",
-                    failedText = "",
-                    failedTag = "",
-                    failedDay = UpdateSnapshot.NO_DAY,
-                )
+        val installedCode = BuildConfig.VERSION_CODE
+        if (snapshot.attemptedCode != 0) {
+            if (UpdateRules.didInstall(installedCode, snapshot.attemptedCode)) {
+                // The marker is cleared first: the event is sent only when that write is on disk,
+                // so a storage that refuses it can't replay update.installed every start.
+                val cleared = write {
+                    it.copy(
+                        attemptedCode = 0,
+                        attemptedFromCode = 0,
+                        sessionId = -1,
+                        latestVersion = BuildConfig.VERSION_NAME,
+                        candidateVersion = "",
+                        candidateReady = false,
+                        candidateDigest = "",
+                        failedKind = "",
+                        failedText = "",
+                        failedTag = "",
+                        failedDay = UpdateSnapshot.NO_DAY,
+                    )
+                }
+                if (cleared) {
+                    Telemetry.event(
+                        "update.installed",
+                        mapOf("from" to snapshot.attemptedFromCode, "to" to installedCode),
+                    )
+                }
+            } else {
+                val session = if (snapshot.sessionId != -1) sessionInfo(snapshot.sessionId) else null
+                when {
+                    // Committed: the system accepted the install. Cancelling it would either lose
+                    // the update or, if the refuse sticks, complete it with no marker at all.
+                    session != null && session.isCommitted -> {
+                        waiting = true
+                        installing = false
+                    }
+                    // Created but never committed (a crash while streaming): abandoned, marker
+                    // cleared, the verified file stays ready for a fresh hold.
+                    session != null -> {
+                        runCatching { app.packageManager.packageInstaller.abandonSession(snapshot.sessionId) }
+                        write {
+                            it.copy(
+                                attemptedCode = 0,
+                                attemptedFromCode = 0,
+                                sessionId = -1,
+                                failedKind = "",
+                                failedText = "",
+                            )
+                        }
+                    }
+                    else -> {
+                        write {
+                            it.copy(
+                                attemptedCode = 0,
+                                attemptedFromCode = 0,
+                                // The session id stays so a status broadcast for this attempt (and
+                                // its system message) is still recognised if it starts a process.
+                                failedKind = "install",
+                                failedText = "the phone didn't install it",
+                            )
+                        }
+                    }
+                }
             }
-            return
         }
-        if (snapshot.sessionId != -1 && sessionAlive(snapshot.sessionId)) {
-            runCatching { app.packageManager.packageInstaller.abandonSession(snapshot.sessionId) }
-            write {
-                it.copy(
-                    attemptedCode = 0,
-                    attemptedFromCode = 0,
-                    sessionId = -1,
-                    failedKind = "",
-                    failedText = "",
-                )
-            }
-            return
-        }
-        write {
-            it.copy(
-                attemptedCode = 0,
-                attemptedFromCode = 0,
-                // The session id stays so a status broadcast for this attempt (and its system
-                // message) is still recognised if it starts a fresh process to deliver it.
-                failedKind = "install",
-                failedText = "the phone didn't install it",
-            )
-        }
+        clearInstalledCandidate()
     }
 
-    /** Rule 11: abandon this app's stale sessions, delete files that aren't the current candidate. */
+    /**
+     * Note 2: a stored candidate for the version already installed is not an update. It is cleared
+     * (and its file with it) without a word, so the row can never offer "ready" or "didn't check
+     * out" for a version this build already is. The event for it went out with the attempt marker.
+     */
+    private fun clearInstalledCandidate() {
+        val snapshot = store.read()
+        val candidate = snapshot.candidateVersion
+        if (candidate.isEmpty() || UpdateRules.isNewer(candidate, BuildConfig.VERSION_NAME)) return
+        val cleared = write {
+            it.copy(
+                candidateVersion = "",
+                candidateReady = false,
+                candidateDigest = "",
+                failedKind = "",
+                failedText = "",
+                failedTag = "",
+                failedDay = UpdateSnapshot.NO_DAY,
+            )
+        }
+        if (cleared) deleteStray(null)
+    }
+
+    /** Rule 11: abandon this app's uncommitted stale sessions, delete files not the candidate. */
     private fun housekeeping() {
-        // Startup is the one moment no session of ours is wanted: reconcile has just cleared or
-        // judged the stored one, and the gate keeps a hold from opening a new one meanwhile.
+        val snapshot = store.read()
+        // A committed session is the system's: abandoning it cancels or confuses a real install.
+        // The stored one is left to reconcile's judgement, whatever state it is in.
         for (session in sessions()) {
+            if (session.sessionId == snapshot.sessionId) continue
+            if (session.isCommitted) continue
             runCatching { app.packageManager.packageInstaller.abandonSession(session.sessionId) }
         }
-        val snapshot = store.read()
         val keep = if (snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty()) {
             UpdateRules.assetName(snapshot.candidateVersion)
         } else {
@@ -239,12 +297,10 @@ class UpdateController(context: Context) {
         deleteStray(keep)
     }
 
-    private fun sessionAlive(sessionId: Int): Boolean = try {
-        app.packageManager.packageInstaller.getSessionInfo(sessionId) != null
-    } catch (e: SecurityException) {
-        false
+    private fun sessionInfo(sessionId: Int): PackageInstaller.SessionInfo? = try {
+        app.packageManager.packageInstaller.getSessionInfo(sessionId)
     } catch (e: Exception) {
-        false
+        null
     }
 
     private fun sessions(): List<PackageInstaller.SessionInfo> = try {
@@ -447,8 +503,18 @@ class UpdateController(context: Context) {
         }
     }
 
-    private fun installLocked(apk: File, version: String, digest: String) {
+    private suspend fun installLocked(apk: File, version: String, digest: String) {
         transient = null
+        // A hold over a session an earlier process left behind (the Waiting row): that one is given
+        // up here so the system never holds two of ours at once.
+        val stored = store.read()
+        if (stored.sessionId != -1) {
+            runCatching { app.packageManager.packageInstaller.abandonSession(stored.sessionId) }
+        }
+        waiting = false
+        installing = false
+        currentCoroutineContext().ensureActive()
+        if (store.read().mode == UpdateMode.Off) return
         when (val verdict = verify(apk, version, digest)) {
             is Verdict.Bad -> {
                 // No facts, no install (rule 5): the file is dropped and the tag waits for tomorrow.
@@ -460,23 +526,33 @@ class UpdateController(context: Context) {
             is Verdict.Ok -> {
                 val archive = verdict.archive
                 var storageRefused = false
+                var stopped = false
+                val context = currentCoroutineContext()
+                context.ensureActive()
                 val committed = installer.commit(apk) { sessionId ->
-                    // Rule 6/9: the attempted versionCode is on disk before the session commits.
-                    val marked = write {
-                        it.copy(
-                            attemptedCode = archive.versionCode,
-                            attemptedFromCode = BuildConfig.VERSION_CODE,
-                            sessionId = sessionId,
-                            failedKind = "",
-                            failedText = "",
-                        )
+                    // Note 3: Off, or a cancelled job, since the hold began: abandon, commit nothing.
+                    if (!context.isActive || store.read().mode == UpdateMode.Off) {
+                        stopped = true
+                        false
+                    } else {
+                        // Rule 6/9: the attempted versionCode is on disk before the session commits.
+                        val marked = write {
+                            it.copy(
+                                attemptedCode = archive.versionCode,
+                                attemptedFromCode = BuildConfig.VERSION_CODE,
+                                sessionId = sessionId,
+                                failedKind = "",
+                                failedText = "",
+                            )
+                        }
+                        if (!marked) storageRefused = true
+                        marked
                     }
-                    if (!marked) storageRefused = true
-                    marked
                 }
                 if (committed) {
+                    installing = true
                     Telemetry.event("update.install", mapOf("result" to "committed"))
-                } else {
+                } else if (!stopped) {
                     val reason = if (storageRefused) {
                         "the phone's storage did not take the change"
                     } else {
@@ -549,9 +625,12 @@ class UpdateController(context: Context) {
         }
         val phase = when {
             transient != null -> transient!!
+            pendingConfirm != null && snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() ->
+                UpdatePhase.PendingUserAction
+            installing -> UpdatePhase.Installing
+            waiting -> UpdatePhase.Waiting
             snapshot.failedKind.isNotEmpty() -> UpdatePhase.Failed
-            snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() ->
-                if (pendingConfirm != null) UpdatePhase.PendingUserAction else UpdatePhase.Ready
+            snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() -> UpdatePhase.Ready
             else -> UpdatePhase.Idle
         }
         return UpdateState(
