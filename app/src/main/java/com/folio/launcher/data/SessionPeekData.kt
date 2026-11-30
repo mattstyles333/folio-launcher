@@ -71,9 +71,12 @@ data class PeekAsk(
         val views = fields.map { PeekFieldView(it, PeekText.capAsk(it.description)) }
         val resourcesChunk = PeekText.capAsk(resources.joinToString("\n"))
         val messageChunk = PeekText.capAsk(message)
+        // A resource with a line break would read as two in the joined block: never approvable
+        // here (brief folio-8d), though it can still be denied.
+        val lineSafe = resources.none { it.indexOf('\n') >= 0 || it.indexOf('\r') >= 0 }
         // Nothing lost by parsing and nothing capped on screen: only then is a press faithful.
         val whole = intact && views.none { it.description.more } &&
-            !resourcesChunk.more && !messageChunk.more
+            !resourcesChunk.more && !messageChunk.more && lineSafe
         val answerable = id.isNotEmpty() && when (kind) {
             // Deny is available whenever the request has an id, however much of it was lost.
             PeekAskKind.Permission -> true
@@ -88,6 +91,7 @@ data class PeekAsk(
             sessionId = sessionId,
             fields = views,
             resources = resourcesChunk,
+            resourceParts = resources,
             message = messageChunk,
             answerable = answerable,
             approvable = kind == PeekAskKind.Permission && id.isNotEmpty() && whole,
@@ -111,6 +115,8 @@ data class PeekDisplay(
     val sessionId: String,
     val fields: List<PeekFieldView> = emptyList(),
     val resources: PeekTextChunk = PeekTextChunk("", more = false),
+    /** The resources one by one as received: the fingerprint tells two from one with a line break. */
+    val resourceParts: List<String> = emptyList(),
     val message: PeekTextChunk = PeekTextChunk("", more = false),
     val answerable: Boolean = false,
     val approvable: Boolean = false,
@@ -200,11 +206,12 @@ object PeekAnswer {
 }
 
 /**
- * A stable hash of exactly what the card shows for one ask (briefs folio-8-fix note 1 and folio-8b
- * note 1): the [PeekAsk.display] model, after parsing, trimming and capping, and nothing else. A
- * press captures it at touch-down; the client recomputes it from the fresh read before its POST and
- * sends only when the id and the fingerprint both still match. The form's title is part of it, so
- * two forms that differ only by title hash differently.
+ * A stable hash of exactly what the card shows for one ask (briefs folio-8-fix note 1, folio-8b
+ * note 1 and folio-8d): the [PeekAsk.display] model, after parsing, trimming and capping, and
+ * nothing else. A press captures it at touch-down; the client recomputes it from the fresh read
+ * before its POST and sends only when the id and the fingerprint both still match. The form's title
+ * is part of it, so two forms that differ only by title hash differently; a permission hashes its
+ * action, the resource count, each resource separately and the message.
  */
 object PeekFingerprint {
     fun of(ask: PeekAsk): String = of(ask.display())
@@ -218,11 +225,11 @@ object PeekFingerprint {
         part(display.title)
         when (display.kind) {
             PeekAskKind.Permission -> {
-                // The card draws the resources as one block and the message as another.
-                part(display.resources.text)
-                part(if (display.resources.more) "1" else "0")
+                // Each resource as its own part, with the count: ["alpha","beta"] and one
+                // "alpha\nbeta" must not collide (brief folio-8d). Title (action) is above.
+                part(display.resourceParts.size.toString())
+                for (resource in display.resourceParts) part(resource)
                 part(display.message.text)
-                part(if (display.message.more) "1" else "0")
             }
             PeekAskKind.Question -> {
                 part(display.fields.size.toString())
