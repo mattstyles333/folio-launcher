@@ -181,8 +181,6 @@ internal sealed interface Latest {
     data class Failed(val httpStatus: Int, val type: String) : Latest
 }
 
-internal data class ReleaseAsset(val name: String, val size: Long, val url: String, val digest: String)
-
 internal sealed interface Download {
     data object Ok : Download
     data class Failed(val type: String) : Download

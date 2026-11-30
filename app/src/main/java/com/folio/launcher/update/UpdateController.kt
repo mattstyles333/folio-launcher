@@ -365,27 +365,34 @@ class UpdateController(context: Context) {
     }
 
     private suspend fun handleRelease(latest: Latest.Found, today: Int) {
-        val version = UpdateRules.versionOfTag(latest.tag)
-        if (version == null) {
-            // A tag that isn't v<digits>.<digits>.<digits> is ignored (contract 2).
-            finishCheck(today, latest = null)
-            return
+        // Rules 2 and 4 in one pure decision: the tag's version, whether it is newer, its asset.
+        when (val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)) {
+            ReleaseDecision.Ignored -> {
+                // A tag that isn't v<digits>.<digits>.<digits> is ignored (contract 2).
+                finishCheck(today, latest = null)
+                return
+            }
+            is ReleaseDecision.Newest -> {
+                finishCheck(today, latest = decision.version)
+                return
+            }
+            is ReleaseDecision.Unusable -> {
+                // Rule 4 needs the named asset with a digest; without one there is nothing to download.
+                Telemetry.warn("update.check_failed", null, mapOf("type" to "no_asset"))
+                write {
+                    it.copy(checkedDay = today, latestVersion = decision.version, failedKind = "check", failedText = "")
+                }
+                return
+            }
+            is ReleaseDecision.Found -> fetchCandidate(decision, today)
         }
-        if (!UpdateRules.isNewer(version, BuildConfig.VERSION_NAME)) {
-            finishCheck(today, latest = version)
-            return
-        }
-        val asset = latest.assets.firstOrNull { it.name == UpdateRules.assetName(version) }
-        if (asset == null || !asset.digest.startsWith("sha256:", ignoreCase = true) ||
-            !asset.url.startsWith("https://", ignoreCase = true)
-        ) {
-            // Rule 4 needs the named asset with a digest; without one there is nothing to download.
-            Telemetry.warn("update.check_failed", null, mapOf("type" to "no_asset"))
-            write { it.copy(checkedDay = today, latestVersion = version, failedKind = "check", failedText = "") }
-            return
-        }
+    }
+
+    private suspend fun fetchCandidate(found: ReleaseDecision.Found, today: Int) {
+        val version = found.version
+        val asset = found.asset
         write { it.copy(checkedDay = today, latestVersion = version) }
-        if (store.read().failedTag == version && store.read().failedDay == today) {
+        if (UpdateRules.downloadTried(store.read().failedTag, store.read().failedDay, version, today)) {
             // Rule 5: a download that didn't check out isn't tried again that day.
             transient = null
             write { it.copy(failedKind = "download", failedText = "") }
@@ -669,37 +676,24 @@ class UpdateController(context: Context) {
         } catch (e: Exception) {
             UpdateSnapshot()
         }
-        val phase = when {
-            transient != null -> transient!!
-            pendingConfirm != null && snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() ->
-                UpdatePhase.PendingUserAction
-            installing -> UpdatePhase.Installing
-            stopRefused -> UpdatePhase.Stopping
-            waiting -> UpdatePhase.Waiting
-            snapshot.failedKind.isNotEmpty() -> UpdatePhase.Failed
-            snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() -> UpdatePhase.Ready
-            else -> UpdatePhase.Idle
-        }
         return UpdateState(
             mode = snapshot.mode,
             installedVersionName = BuildConfig.VERSION_NAME,
             installedVersionCode = BuildConfig.VERSION_CODE,
             canInstall = canInstall(),
-            phase = phase,
+            phase = UpdateRules.phase(
+                transient = transient,
+                pendingConfirm = pendingConfirm != null,
+                installing = installing,
+                stopRefused = stopRefused,
+                waiting = waiting,
+                failedKind = snapshot.failedKind,
+                candidateReady = snapshot.candidateReady,
+                candidateVersion = snapshot.candidateVersion,
+            ),
             latestVersion = snapshot.latestVersion,
             candidateVersion = snapshot.candidateVersion,
-            failure = if (snapshot.failedKind.isEmpty()) {
-                null
-            } else {
-                UpdateFailure(
-                    kind = when (snapshot.failedKind) {
-                        "check" -> FailureKind.Check
-                        "download" -> FailureKind.Download
-                        else -> FailureKind.Install
-                    },
-                    reason = snapshot.failedText,
-                )
-            },
+            failure = UpdateRules.failure(snapshot.failedKind, snapshot.failedText),
             checkedToday = snapshot.checkedDay == today(),
         )
     }

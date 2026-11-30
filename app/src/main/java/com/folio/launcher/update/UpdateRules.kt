@@ -44,6 +44,24 @@ enum class UpdateHold { InstallNow, CheckNow, None }
 
 data class UpdateRow(val text: String, val tap: UpdateTap, val hold: UpdateHold?)
 
+/** One asset of a release: its name, size, `browser_download_url` and `sha256:<hex>` digest. */
+public data class ReleaseAsset(val name: String, val size: Long, val url: String, val digest: String)
+
+/** Rule 4's decision for one release: what the tag is, and whether its APK is the one to take. */
+public sealed interface ReleaseDecision {
+    /** The tag isn't `v<digits>.<digits>.<digits>`: ignored (rule 2). */
+    data object Ignored : ReleaseDecision
+
+    /** The tag is at or below the installed build: nothing to download. */
+    data class Newest(val version: String) : ReleaseDecision
+
+    /** Newer, but its `folio-<version>.apk` is missing, has no sha256 digest or isn't https. */
+    data class Unusable(val version: String) : ReleaseDecision
+
+    /** Newer, with the one asset and digest to download. */
+    data class Found(val version: String, val asset: ReleaseAsset) : ReleaseDecision
+}
+
 /** The assets and signatures an archive on disk carries, read by the verifier edge. */
 data class ArchiveFacts(
     val packageName: String,
@@ -89,6 +107,27 @@ object UpdateRules {
     /** The one asset a release must carry for version: `folio-2.5.5.apk` (contract facts). */
     fun assetName(version: String): String = "folio-$version.apk"
 
+    /**
+     * Rules 2 and 4, pure: the release's tag against the installed build, and its one asset. The
+     * asset must be named [assetName], carry a `sha256:` digest and be an https URL; anything else
+     * is not a candidate to download.
+     */
+    fun release(tag: String, assets: List<ReleaseAsset>, installedVersion: String): ReleaseDecision {
+        val version = versionOfTag(tag) ?: return ReleaseDecision.Ignored
+        if (!isNewer(version, installedVersion)) return ReleaseDecision.Newest(version)
+        val asset = assets.firstOrNull { it.name == assetName(version) }
+        if (asset == null || !asset.digest.startsWith("sha256:", ignoreCase = true) ||
+            !asset.url.startsWith("https://", ignoreCase = true)
+        ) {
+            return ReleaseDecision.Unusable(version)
+        }
+        return ReleaseDecision.Found(version, asset)
+    }
+
+    /** Rule 5: a tag whose download didn't check out is not tried again that day. */
+    fun downloadTried(failedTag: String, failedDay: Int, version: String, today: Int): Boolean =
+        failedTag == version && failedDay == today
+
     /** Off -> Ask; Ask -> Off. A third mode slots in here (rule 1). */
     fun nextMode(mode: UpdateMode): UpdateMode = when (mode) {
         UpdateMode.Off -> UpdateMode.Ask
@@ -129,6 +168,45 @@ object UpdateRules {
         VerifyProblem.VersionCode -> "version_code"
         VerifyProblem.VersionName -> "version_name"
         VerifyProblem.Signer -> "signer"
+    }
+
+    /**
+     * The phase the row draws, from what the controller remembers about the attempt in flight
+     * (a check or download, a request for one tap, a committed session, a stop it refused, the one
+     * a start found again, a failure, a verified candidate). Values only: no store, no system.
+     */
+    fun phase(
+        transient: UpdatePhase?,
+        pendingConfirm: Boolean,
+        installing: Boolean,
+        stopRefused: Boolean,
+        waiting: Boolean,
+        failedKind: String,
+        candidateReady: Boolean,
+        candidateVersion: String,
+    ): UpdatePhase = when {
+        transient != null -> transient
+        pendingConfirm && candidateReady && candidateVersion.isNotEmpty() -> UpdatePhase.PendingUserAction
+        installing -> UpdatePhase.Installing
+        stopRefused -> UpdatePhase.Stopping
+        waiting -> UpdatePhase.Waiting
+        failedKind.isNotEmpty() -> UpdatePhase.Failed
+        candidateReady && candidateVersion.isNotEmpty() -> UpdatePhase.Ready
+        else -> UpdatePhase.Idle
+    }
+
+    /** The failure the row shows, or null; the store keeps it as a kind name and plain words. */
+    fun failure(failedKind: String, failedText: String): UpdateFailure? = if (failedKind.isEmpty()) {
+        null
+    } else {
+        UpdateFailure(
+            kind = when (failedKind) {
+                "check" -> FailureKind.Check
+                "download" -> FailureKind.Download
+                else -> FailureKind.Install
+            },
+            reason = failedText,
+        )
     }
 
     /** The system's failure status in plain words (rule 9), with its own message when there is one. */
