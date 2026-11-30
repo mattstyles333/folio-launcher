@@ -280,38 +280,50 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         resolveParents(seeds.toList(), rows, parents, gate)
 
+        // Brief folio-7c: a known-pending id that is no longer running is gone — answered and
+        // stopped, deleted, or its job ended — so it is forgotten before the probe list is built.
+        // Every other known-pending id stays pending until a probe OF THAT ID finds no ask.
+        pendingAsks.keys.retainAll(ids)
+
         // Contract §3: probe the working sessions and the roots they roll up to, at most 8 sessions,
         // at most 4 requests in flight, on the first and every 3rd tick — and again after a pass
-        // that didn't land. Active ids first, then job children, then the roots: a child's question
-        // is the one the tap wants to open.
+        // that didn't land. Known-pending ids first (they must be re-probed every probe tick, or an
+        // answer is never noticed and a waiting question falls off the board), then active ids,
+        // then job children, then the roots: a child's question is the one the tap wants to open.
         val probing = LinkedHashSet<String>()
+        for (id in pendingAsks.keys) probing += id
         for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) probing += id
         for (job in jobs) if (SessionRules.rootOf(job.childId, parents) != null) probing += job.childId
         for (id in seeds) {
             val root = SessionRules.rootOf(id, parents) ?: continue
             probing += root
         }
-        val pending = HashMap<String, Boolean>()
         if (probesDue || index % PROBES_EVERY == 0) {
-            coroutineScope {
-                probing.take(PROBES_MAX).map { id ->
+            val probed = probing.take(PROBES_MAX)
+            // One value per id, collected by awaitAll: the probes run in parallel, so nothing is
+            // written into a shared map from inside them (a lost concurrent write here used to drop
+            // a waiting session from the board).
+            val answers = coroutineScope {
+                probed.map { id ->
                     async {
                         val form = gate.withPermit { get("/api/session/$id/form", "form") }
                         val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
                         // Contract §3: a 401 anywhere stops the read, so it stops here too.
                         if (form is Reply.Unauthorized || permission is Reply.Unauthorized) throw AuthFailure()
-                        if (form.asksForASession() || permission.asksForASession()) pending[id] = true
+                        id to (form.asksForASession() || permission.asksForASession())
                     }
                 }.awaitAll()
             }
-            pendingAsks.clear()
-            pendingAsks.putAll(pending)
+            // Only the ids asked this tick are judged: one that had no ask is answered and
+            // forgotten, and a known-pending id that didn't fit in the eight was not asked, so it
+            // keeps its pending state (a clear of the whole map here is what used to flicker).
+            for (id in probed) pendingAsks.remove(id)
+            for ((id, asks) in answers) if (asks) pendingAsks[id] = true
             probesDue = false
-        } else {
-            // The asks the last probe found, for the sessions still being probed: skipping a probe
-            // keeps a waiting question on the board rather than dropping it for a tick.
-            for (id in pendingAsks.keys) if (id in probing) pending[id] = true
         }
+        // Every known-pending id, probed this tick or not: skipping a probe keeps a waiting
+        // question on the board rather than dropping it for a tick.
+        val pending = HashMap(pendingAsks)
 
         return SessionFetch(
             OpenCodeLink.Ok,

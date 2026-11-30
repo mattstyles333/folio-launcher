@@ -182,10 +182,11 @@ class HomeViewModel(
     private var peekJob: Job? = null
 
     /**
-     * The openIds that have already buzzed in this process; one that stops needing you is forgotten,
-     * so the same session asking again later buzzes again.
+     * The openIds that have already buzzed in this process, and when each was last on a board as
+     * NeedsYou (elapsedRealtime). One that stops needing you is forgotten only after [BUZZ_GRACE_MS]
+     * without a NeedsYou board (brief folio-7c): a flicker to Working and back must not buzz again.
      */
-    private val buzzed = HashSet<String>()
+    private val buzzed = HashMap<String, Long>()
 
     /** Hermes Live signed in or out: check again now, not on the next resume. */
     private val hermesObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -974,17 +975,24 @@ class HomeViewModel(
     }
 
     /**
-     * Brief folio-7, behaviour 1: a board row that needs you, whose openId hasn't buzzed in this
-     * process, buzzes once. One buzz per board update at most, never for Working/Failed/Done, never
-     * while Folio is stopped. An openId that stops needing you is forgotten, so the same session
-     * asking again later buzzes again.
+     * Brief folio-7, behaviour 1, with folio-7c's grace: a board row that needs you, whose openId
+     * hasn't buzzed in this process, buzzes once. One buzz per board update at most, never for
+     * Working/Failed/Done, never while Folio is stopped. An openId that stops needing you is
+     * forgotten only after [BUZZ_GRACE_MS] of board updates without a NeedsYou row for it, so a
+     * short flicker to Working and back does not buzz again, while a session answered at the desk
+     * that asks again a minute later does.
      */
     private fun noteBuzz(board: SessionBoard) {
         if (!started) return
-        val needing = board.sessions.filter { it.state == SessionState.NeedsYou }
-        buzzed.retainAll(needing.mapTo(HashSet()) { it.openId })
-        val fresh = needing.firstOrNull { it.openId !in buzzed } ?: return
-        buzzed += fresh.openId
+        val now = SystemClock.elapsedRealtime()
+        val needing = board.sessions.filter { it.state == SessionState.NeedsYou }.map { it.openId }
+        val fresh = needing.firstOrNull { it !in buzzed }
+        // Still waiting: its memory is kept fresh, so the grace counts from its last NeedsYou board.
+        for (id in needing) if (id in buzzed) buzzed[id] = now
+        // Absent from every NeedsYou row for the whole grace: forgotten, so it can buzz again.
+        buzzed.entries.removeAll { (id, seenAt) -> id !in needing && now - seenAt > BUZZ_GRACE_MS }
+        if (fresh == null) return
+        buzzed[fresh] = now
         FolioBuzz.play(app)
     }
 
@@ -1337,6 +1345,9 @@ class HomeViewModel(
         /** Contract §3: a tick every 5 s, and the last board kept 60 s after the link stops answering. */
         private const val OPENCODE_TICK_MS = 5_000L
         private const val OPENCODE_HOLD_MS = 60_000L
+
+        /** Brief folio-7c: a buzzed openId is forgotten only after this long off the NeedsYou rows. */
+        private const val BUZZ_GRACE_MS = 60_000L
 
         private fun today(): Int = LocalDate.now(ZoneId.systemDefault()).toEpochDay().toInt()
 
