@@ -215,7 +215,8 @@ class UpdateController(context: Context) {
             it.copy(
                 attemptedCode = 0,
                 attemptedFromCode = 0,
-                sessionId = -1,
+                // The session id stays so a status broadcast for this attempt (and its system
+                // message) is still recognised if it starts a fresh process to deliver it.
                 failedKind = "install",
                 failedText = "the phone didn't install it",
             )
