@@ -33,7 +33,11 @@ data class PeekField(
     val title: String,
     val description: String = "",
     val type: PeekFieldType = PeekFieldType.Text,
-    val required: Boolean = false,
+    /**
+     * The server's raw tri-state (folio-8f): true, explicit false, or null when it didn't say.
+     * A field needs a value unless this is explicitly `false`; null and absent both need one.
+     */
+    val required: Boolean? = null,
     val options: List<PeekOption> = emptyList(),
     /** Free text is allowed beside the options. */
     val custom: Boolean = false,
@@ -136,19 +140,23 @@ data class FieldInput(
 sealed interface PeekAnswerResult {
     /** The body to POST as `answer`: field key to a string, boolean or array of option values. */
     data class Ready(val answer: JsonObject) : PeekAnswerResult
-    /** A required field has no value: [fieldIndex] says which. */
+    /** A field that needs a value has none: [fieldIndex] says which. */
     data class Missing(val fieldIndex: Int) : PeekAnswerResult
     /** A value isn't one this field can take: [fieldIndex] says which. */
     data class Invalid(val fieldIndex: Int) : PeekAnswerResult
+    /** Every field is optional and none has a value: an empty answer is never sent. */
+    data object Empty : PeekAnswerResult
     /** The form has a field shape this card doesn't answer: no controls at all. */
     data object Unsupported : PeekAnswerResult
 }
 
 /**
- * The answer to one question form, built and validated from values alone (brief folio-8,
- * behaviour 3, cut to the shapes folio-8-fix §7 allows). Option chips send the option's `value`
- * byte for byte; typed free text is trimmed and empty is not a value; a multiselect is an array of
- * option values. A required field with no value is [PeekAnswerResult.Missing].
+ * The answer to one question form, built and validated from values alone (briefs folio-8,
+ * behaviour 3, folio-8f). Option chips send the option's `value` byte for byte; typed free text is
+ * trimmed and empty is not a value; a multiselect is an array of option values. A field needs a
+ * value unless the server said explicitly `required: false`; true, absent and JSON null all need
+ * one ([PeekAnswerResult.Missing]). A form where every field is explicitly optional still needs at
+ * least one value: with none it is [PeekAnswerResult.Empty], never an empty POST.
  */
 object PeekAnswer {
     fun build(fields: List<PeekField>, inputs: Map<Int, FieldInput>): PeekAnswerResult {
@@ -156,11 +164,13 @@ object PeekAnswer {
         val answer = LinkedHashMap<String, JsonElement>()
         fields.forEachIndexed { index, field ->
             val input = inputs[index] ?: FieldInput()
+            // Only an explicit required:false lets a field go unanswered (true, null/absent need one).
+            val needsValue = field.required != false
             when (field.type) {
                 PeekFieldType.Boolean -> {
                     val flag = input.flag
                     if (flag == null) {
-                        if (field.required) return PeekAnswerResult.Missing(index)
+                        if (needsValue) return PeekAnswerResult.Missing(index)
                     } else {
                         answer[field.key] = JsonPrimitive(flag)
                     }
@@ -173,7 +183,7 @@ object PeekAnswer {
                     val typed = input.text.trim()
                     if (field.custom && typed.isNotEmpty()) values += typed
                     if (values.isEmpty()) {
-                        if (field.required) return PeekAnswerResult.Missing(index)
+                        if (needsValue) return PeekAnswerResult.Missing(index)
                     } else {
                         answer[field.key] = JsonArray(values.map { JsonPrimitive(it) })
                     }
@@ -194,13 +204,14 @@ object PeekAnswer {
                         else -> null
                     }
                     if (value == null) {
-                        if (field.required) return PeekAnswerResult.Missing(index)
+                        if (needsValue) return PeekAnswerResult.Missing(index)
                     } else {
                         answer[field.key] = JsonPrimitive(value)
                     }
                 }
             }
         }
+        if (answer.isEmpty()) return PeekAnswerResult.Empty
         return PeekAnswerResult.Ready(JsonObject(answer))
     }
 }
@@ -237,15 +248,16 @@ object PeekFingerprint {
                     val field = view.field
                     // Every input the card's rendering of an answerable form reads (folio-8c note 1):
                     // key/title/description as drawn, the type that picks the control, `custom` that
-                    // adds the free-text box, `required` that gates Send, `supported`/type that made
-                    // the form answerable at all, and the option values and labels as chips.
+                    // adds the free-text box, `required` (its raw tri-state) that gates Send,
+                    // `supported`/type that made the form answerable at all, and the option values
+                    // and labels as chips.
                     part(field.key)
                     part(field.type.name)
                     part(field.title)
                     part(view.description.text)
                     part(if (view.description.more) "1" else "0")
                     part(if (field.custom) "1" else "0")
-                    part(if (field.required) "1" else "0")
+                    part(field.required?.let { if (it) "1" else "0" } ?: "n")
                     part(if (field.supported) "1" else "0")
                     part(field.options.size.toString())
                     for (option in field.options) {
