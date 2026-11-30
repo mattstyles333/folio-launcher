@@ -14,21 +14,22 @@ import com.folio.launcher.data.RingerController
  * `MY_PACKAGE_REPLACED`, only while this app is the default Home app and the screen is off, starts
  * Folio's own [MainActivity] — the platform always allows a home app to start an activity, though
  * whether it is honoured while asleep is the device's to say, so a refused start changes nothing
- * and is never retried. The extra marks the instance so it can remove itself once it is left
- * (a non-home task must not linger); the first real Home press then starts the proper one.
+ * and is never retried. The extra and [repairPending] mark that one instance, and [MainActivity]
+ * retires it when the system creates a proper home instance (a non-home task must not linger).
  */
 class AfterUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         runCatching {
             if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return@runCatching
             val app = context.applicationContext
-            // Screen on: the system restarts Home itself, and an update must never pull Folio in
-            // front of the app the user is using.
-            val interactive = app.getSystemService(PowerManager::class.java)?.isInteractive ?: true
-            if (interactive) return@runCatching
             // Not Home any more: starting Folio would be an app jumping in front of the launcher
             // the user chose.
             if (!RingerController.isDefaultHome(app)) return@runCatching
+            // Last, immediately before the start: with the screen on the system restarts Home
+            // itself, and an update must never pull Folio in front of the app the user is using.
+            val interactive = app.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+            if (interactive) return@runCatching
+            markRepairPending()
             app.startActivity(
                 Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_HOME)
@@ -40,7 +41,21 @@ class AfterUpdateReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        /** Marks the instance this repair started; [MainActivity] removes it once it is no longer in front. */
+        /** Marks the instance this repair started; [MainActivity] retires it once a proper one exists. */
         const val EXTRA_AFTER_UPDATE = "com.folio.launcher.update.AFTER_UPDATE"
+
+        /**
+         * One shot, set right before the start and consumed by the next create: a later re-create
+         * from the activity's recorded intent still carries [EXTRA_AFTER_UPDATE] but is ordinary.
+         * Main thread only, like every MainActivity create.
+         */
+        private var repairPending = false
+
+        internal fun markRepairPending() {
+            repairPending = true
+        }
+
+        /** True for exactly one create after [markRepairPending]. */
+        internal fun consumeRepairPending(): Boolean = repairPending.also { repairPending = false }
     }
 }

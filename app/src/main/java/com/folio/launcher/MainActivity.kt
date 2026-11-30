@@ -4,7 +4,6 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -45,6 +44,7 @@ import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
 import com.folio.launcher.update.AfterUpdateReceiver
 import com.folio.launcher.update.UpdateTap
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 
@@ -56,12 +56,6 @@ class MainActivity : ComponentActivity() {
 
     /** When the Home role was last asked for (elapsedRealtime). */
     private var roleAskedAt = 0L
-
-    /** This instance was started by [com.folio.launcher.update.AfterUpdateReceiver], not by the system as Home. */
-    private var afterUpdate = false
-
-    /** It has been resumed once: from then on a stop while the phone is in use means the user has left it. */
-    private var afterUpdateResumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -89,9 +83,24 @@ class MainActivity : ComponentActivity() {
         bare = app.safeMode
         app.armStart()
 
-        // The after-update repair's instance is an ordinary task (an app can't make a Home one):
-        // it removes itself as soon as it is left, so exactly one Folio activity remains.
-        afterUpdate = intent?.getBooleanExtra(AfterUpdateReceiver.EXTRA_AFTER_UPDATE, false) == true
+        // The after-update repair's instance is an ordinary task (an app can't make a Home one).
+        // Decided once, at this create: the extra on the launching intent, the receiver's one-shot
+        // flag (consumed here), and no saved state — a re-create from the recorded intent is an
+        // ordinary instance. The repair instance then lives like any MainActivity until a proper
+        // one is created, which retires it below.
+        val repairPending = AfterUpdateReceiver.consumeRepairPending()
+        val repair = intent?.getBooleanExtra(AfterUpdateReceiver.EXTRA_AFTER_UPDATE, false) == true &&
+            savedInstanceState == null &&
+            repairPending
+        if (repair) {
+            // Never two: a second repair start replaces the first.
+            runCatching { repairInstance?.get()?.finishAndRemoveTask() }
+            repairInstance = WeakReference(this)
+        } else {
+            // A proper home instance exists now: the repair one has done its job.
+            runCatching { repairInstance?.get()?.finishAndRemoveTask() }
+            repairInstance = null
+        }
 
         // Rule E: in bare mode the normal tree is never composed and the ViewModel is never touched.
         if (bare) {
@@ -300,13 +309,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // The system's own Home start routed to this instance (singleTask): it is the instance the
-        // system uses now, so it must never remove itself as a repair one. A repair broadcast that
-        // reaches it again carries the extra and changes nothing.
-        if (afterUpdate && !intent.getBooleanExtra(AfterUpdateReceiver.EXTRA_AFTER_UPDATE, false) &&
+        // The system's own Home start routed to this instance (singleTask): it is home now, so it
+        // must never be retired as the repair one. A repair broadcast that reaches it again carries
+        // the extra and changes nothing.
+        if (repairInstance?.get() === this &&
+            !intent.getBooleanExtra(AfterUpdateReceiver.EXTRA_AFTER_UPDATE, false) &&
             intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)
         ) {
-            afterUpdate = false
+            repairInstance = null
         }
         if (!bare) viewModel.requestIdle()
     }
@@ -321,30 +331,16 @@ class MainActivity : ComponentActivity() {
         // Battery: the Hermes socket never outlives a visible Folio.
         if (!bare) viewModel.onStarted(false)
         super.onStop()
-        // Left while the user is using the phone: the repair instance goes, and the next Home press
-        // starts the proper home instance (the system's own, with a Home task). A stop because the
-        // display slept keeps it: it must be in front again at the next unlock.
-        if (afterUpdate && afterUpdateResumed && interactive()) removeAfterUpdate()
     }
 
-    /** The repair instance is not a Home task: it goes as soon as the user has actually left it. */
-    private fun removeAfterUpdate() {
-        if (!afterUpdate) return
-        afterUpdate = false
-        runCatching { finishAndRemoveTask() }
-    }
-
-    /** True while the display is on; unreadable counts as on, the direction that never strands it. */
-    private fun interactive(): Boolean = try {
-        getSystemService(PowerManager::class.java)?.isInteractive ?: true
-    } catch (e: Exception) {
-        true
+    override fun onDestroy() {
+        // This instance is gone: never point a later create at a dead one.
+        if (repairInstance?.get() === this) repairInstance = null
+        super.onDestroy()
     }
 
     override fun onResume() {
         super.onResume()
-        // The repair instance has been in front: its next stop means the user has left it.
-        if (afterUpdate) afterUpdateResumed = true
         // Both modes: today's check happens on the normal home, in Settings and in the bare home
         // (contract 3, 10). The controller is safe when the process was just rebuilt for a result.
         runCatching { (application as FolioApp).updates.onResume() }
@@ -361,6 +357,12 @@ class MainActivity : ComponentActivity() {
     private companion object {
         /** Once per process. */
         var startReported = false
+
+        /**
+         * The one repair instance of this process (main thread only): a later ordinary create
+         * finishes it, so the phone never keeps a non-home Folio task beside the real home one.
+         */
+        var repairInstance: WeakReference<MainActivity>? = null
     }
 }
 
