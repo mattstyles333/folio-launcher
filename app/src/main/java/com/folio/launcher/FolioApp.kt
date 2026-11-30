@@ -1,6 +1,8 @@
 package com.folio.launcher
 
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import com.folio.hermes.telemetry.DiagnosticsEndpoint
 import com.folio.hermes.telemetry.Telemetry
 import com.folio.launcher.data.AppRepository
@@ -9,6 +11,7 @@ import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.UsageStore
 import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
+import com.folio.launcher.safemode.START_WINDOW_MS
 import com.folio.launcher.safemode.StartDecision
 import com.folio.launcher.safemode.StartLedger
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +36,14 @@ class FolioApp : Application() {
 
     /** For the diagnostics copy a healthy start makes, off the main thread. */
     private val healthyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * The one healthy timer this process has (rule C'): main looper, owned here so it holds no
+     * activity. Every MainActivity.onCreate cancels the pending tick and posts a new one, so
+     * "healthy" always means the window after the *latest* arm passed with the process alive.
+     */
+    private val healthyHandler = Handler(Looper.getMainLooper())
+    private val markHealthy = Runnable { declareHealthy() }
 
     /** True when this process shows the bare home: two starts in a row died before the home was up. */
     var safeMode: Boolean = false
@@ -84,8 +95,8 @@ class FolioApp : Application() {
         signals.start()
     }
 
-    /** MainActivity.onCreate has been alive for the settle time, in normal mode (rule C'). */
-    fun declareHealthy() {
+    /** The healthy tick: an activity create has been alive for the start window, in normal mode (rule C'). */
+    private fun declareHealthy() {
         runCatching { ledger?.markHealthy() }
         if (safeMode || !::prefsStore.isInitialized) return
         // Settings › Diagnostics, copied into the ledger so bare mode can honour it without reading
@@ -95,9 +106,11 @@ class FolioApp : Application() {
         }
     }
 
-    /** Every MainActivity.onCreate re-arms the crash window (rule B'). */
+    /** Every MainActivity.onCreate re-arms the crash window and restarts the healthy timer (rules B', C'). */
     fun armStart() {
         runCatching { ledger?.arm() }
+        healthyHandler.removeCallbacks(markHealthy)
+        healthyHandler.postDelayed(markHealthy, START_WINDOW_MS)
     }
 
     companion object {

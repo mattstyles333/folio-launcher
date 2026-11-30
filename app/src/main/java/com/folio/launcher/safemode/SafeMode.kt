@@ -5,11 +5,12 @@ import android.app.ApplicationExitInfo
 /** How many counted mis-starts in a row open the bare home (rule D). */
 internal const val FAILURES_FOR_BARE = 2
 
-/** A JVM crash this long after the latest arm is not a start crash (rule B'). */
-internal const val CRASH_WINDOW_MS = 15_000L
-
-/** An exit record this long after the latest arm (wall clock) is not a start crash (rule B'). */
-internal const val EXIT_WINDOW_MS = 20_000L
+/**
+ * The one start window (rules B', C'): a crash-kind death within this of the latest arm counts as a
+ * failed start, and the same span with the process still alive makes the start healthy. One number,
+ * so a start that dies late in the window can't be both healthy and failing.
+ */
+internal const val START_WINDOW_MS = 20_000L
 
 /**
  * The ledger as the previous process left it (rule A). Every value has a fail-safe default: a
@@ -54,17 +55,17 @@ internal data class StartDecision(
 }
 
 /**
- * Exits that mean the process was taken down, not ended (rule B'): a JVM crash, a native crash, an
- * ANR, a failure while initialising, or a dependency dying. Force-stop / a user or system kill
- * (`REASON_USER_REQUESTED`, `REASON_USER_STOPPED`, `REASON_SIGNALED`), low memory, an update and a
- * normal background death are deliberately absent.
+ * Exits that mean Folio's own process was taken down by a crash (rule B'): a JVM crash, a native
+ * crash, an ANR, or a failure while initialising. Force-stop / a user or system kill
+ * (`REASON_USER_REQUESTED`, `REASON_USER_STOPPED`, `REASON_SIGNALED`), low memory, an update, a
+ * dependency dying (`REASON_DEPENDENCY_DIED`: the system killing Folio because something it was
+ * bound to went away, not a crash of Folio) and a normal background death are deliberately absent.
  */
 internal val COUNTED_EXIT_REASONS: Set<Int> = setOf(
     ApplicationExitInfo.REASON_CRASH,
     ApplicationExitInfo.REASON_CRASH_NATIVE,
     ApplicationExitInfo.REASON_ANR,
     ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
-    ApplicationExitInfo.REASON_DEPENDENCY_DIED,
 )
 
 /**
@@ -72,9 +73,10 @@ internal val COUNTED_EXIT_REASONS: Set<Int> = setOf(
  * newest previous exits Android knows about (rules B', C', D).
  *
  * - A changed versionCode starts over: an update is a fresh chance, not a failure (rule D).
- * - A counted failure is a crash-kind death within [EXIT_WINDOW_MS] of the ledger's latest arm —
- *   the process start or a MainActivity.onCreate — or the JVM crash mark, which the handler only
- *   writes within [CRASH_WINDOW_MS] of that arm. A death later in the process's life never counts.
+ * - A counted failure is a crash-kind death within [START_WINDOW_MS] of the ledger's latest arm —
+ *   the process start or a MainActivity.onCreate — read from the exit record's timestamp or from
+ *   the JVM crash mark, which the handler only writes within the same window. A death later in the
+ *   process's life never counts.
  * - A death on purpose ("Try normal mode") never counts, and neither does anything while bare mode
  *   is already sticky.
  * - Every exit newer than [LedgerSnapshot.lastExitMs] is judged here, counted or not, so none is
@@ -91,7 +93,7 @@ internal fun decideStart(
         return StartDecision(bare = false, enteredBare = false, count = 0, lastExitMs = newestJudged)
     }
     val eligible = !ledger.bare && !ledger.selfExit
-    val windowEnd = ledger.armWallMs + EXIT_WINDOW_MS
+    val windowEnd = ledger.armWallMs + START_WINDOW_MS
     val wrecksRecorded = exits.count { exit ->
         exit.timestampMs > ledger.lastExitMs &&
             exit.reason in COUNTED_EXIT_REASONS &&

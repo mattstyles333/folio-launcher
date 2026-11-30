@@ -4,8 +4,6 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -52,10 +50,6 @@ class MainActivity : ComponentActivity() {
     /** Bare mode: two starts in a row died before the home was up (read from FolioApp). */
     private var bare = false
 
-    /** Declares the start healthy after the settle time (rule C'); never cancelled. */
-    private val healthyHandler = Handler(Looper.getMainLooper())
-    private val markHealthy = Runnable { (application as FolioApp).declareHealthy() }
-
     /** When the Home role was last asked for (elapsedRealtime). */
     private var roleAskedAt = 0L
 
@@ -78,14 +72,12 @@ class MainActivity : ComponentActivity() {
         // Folio). Added before setContent, so the sheet, search, Ask and Settings handlers come first.
         onBackPressedDispatcher.addCallback {}
 
-        // Rules B' and C': every activity create re-arms the crash window and starts the health
-        // countdown. The countdown is not cancelled on stop: leaving Home after a moment and
-        // living on in the background is a healthy start.
+        // Rules B' and C': every activity create re-arms the crash window and restarts the one
+        // healthy timer the process owns (FolioApp holds it, so it outlives and holds no activity,
+        // and the countdown is not cancelled on stop: living on in the background is a healthy start).
         val app = application as FolioApp
         bare = app.safeMode
         app.armStart()
-        healthyHandler.removeCallbacks(markHealthy)
-        healthyHandler.postDelayed(markHealthy, HEALTHY_AFTER_MS)
 
         // Rule E: in bare mode the normal tree is never composed and the ViewModel is never touched.
         if (bare) {
@@ -299,9 +291,6 @@ class MainActivity : ComponentActivity() {
     private companion object {
         /** Once per process. */
         var startReported = false
-
-        /** Alive this long after an activity create without a death declares the start healthy (rule C'). */
-        const val HEALTHY_AFTER_MS = 15_000L
     }
 }
 

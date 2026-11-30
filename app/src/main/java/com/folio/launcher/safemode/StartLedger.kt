@@ -12,6 +12,11 @@ import android.os.SystemClock
  * the code that may be crashing reads). [begin] is the first thing `FolioApp.onCreate` does, and
  * [arm] runs on every MainActivity.onCreate (rule B').
  *
+ * Writers and their threads: [begin], [arm], [markHealthy] and [tryNormal] all run on the main
+ * thread (Application.onCreate, MainActivity.onCreate, the healthy tick, the bare home's tap), and
+ * the two writers that can run elsewhere touch one key each — the uncaught handler's crash mark on
+ * the crashing thread, [copyDiagnostics] on an IO thread.
+ *
  * Every write is a whole snapshot and its result is checked; any failure falls back to normal
  * mode, and a failed write never leaves a mark that could count the same death again.
  */
@@ -105,10 +110,15 @@ class StartLedger(context: Context) {
         false
     }
 
-    /** Settings › Diagnostics, copied here by a healthy start so bare mode can honour it (rule E). */
+    /**
+     * Settings › Diagnostics, copied here by a healthy start so bare mode can honour it (rule E).
+     * Its own key only: this runs on an IO thread, and a whole-snapshot write could put back a
+     * stale arm time or count taken before a main-thread [arm] or [markHealthy].
+     */
+    @SuppressLint("ApplySharedPref", "UseKtx")
     fun copyDiagnostics(enabled: Boolean) {
         try {
-            write(read().copy(diagnostics = enabled))
+            prefs.edit().putBoolean(KEY_DIAGNOSTICS, enabled).commit()
         } catch (_: Exception) {
             // The last copy stays; on when there is none.
         }
@@ -134,7 +144,7 @@ class StartLedger(context: Context) {
             val previous = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
                 try {
-                    if (!crashMarked && SystemClock.elapsedRealtime() - armElapsed <= CRASH_WINDOW_MS) {
+                    if (!crashMarked && SystemClock.elapsedRealtime() - armElapsed <= START_WINDOW_MS) {
                         crashMarked = true
                         prefs.edit().putBoolean(KEY_CRASH, true).commit()
                     }
