@@ -10,7 +10,7 @@ package com.folio.launcher.update
 enum class UpdateMode { Off, Ask }
 
 /** What the row is doing right now; [UpdatePhase.Failed] is told apart by the failure's kind. */
-enum class UpdatePhase { Idle, Checking, Downloading, Ready, PendingUserAction, Installing, Waiting, Failed }
+enum class UpdatePhase { Idle, Checking, Downloading, Ready, PendingUserAction, Installing, Waiting, Stopping, Failed }
 
 /** Why the last attempt stopped: a check, the download's verification, or the install itself. */
 enum class FailureKind { Check, Download, Install }
@@ -176,6 +176,15 @@ object UpdateRules {
         if (state.phase == UpdatePhase.Waiting) {
             return UpdateRow(
                 "The update is waiting. Hold to start it again.",
+                UpdateTap.CycleMode,
+                UpdateHold.InstallNow,
+            )
+        }
+        // The one live session could not be given up: this hold, and every one after it, only tries
+        // that again; no second session is ever created beside it.
+        if (state.phase == UpdatePhase.Stopping) {
+            return UpdateRow(
+                "The phone is still finishing the update. Restart the phone if this stays.",
                 UpdateTap.CycleMode,
                 UpdateHold.InstallNow,
             )

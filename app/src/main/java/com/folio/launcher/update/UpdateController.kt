@@ -53,6 +53,10 @@ class UpdateController(context: Context) {
     @Volatile
     private var waiting = false
 
+    /** A hold tried to give up the one live session and the system kept it (the Stopping row). */
+    @Volatile
+    private var stopRefused = false
+
     /** The system's pending confirmation intent, kept only in memory: an Intent can't be stored. */
     @Volatile
     private var pendingConfirm: Intent? = null
@@ -92,6 +96,10 @@ class UpdateController(context: Context) {
             store.read()
         } catch (e: Exception) {
             return
+        }
+        // A stop the system refused may have finished since: say so rather than keep the warning.
+        if (stopRefused && (snapshot.sessionId == -1 || sessionInfo(snapshot.sessionId) == null)) {
+            stopRefused = false
         }
         publish()
         if (snapshot.mode == UpdateMode.Off) return
@@ -153,6 +161,7 @@ class UpdateController(context: Context) {
                     transient = null
                     installing = false
                     waiting = false
+                    stopRefused = false
                     // The system wants one tap on its own sheet; the row offers it, never unprompted.
                     Telemetry.event("update.install", mapOf("result" to "pending"))
                 }
@@ -166,6 +175,7 @@ class UpdateController(context: Context) {
                 pendingConfirm = null
                 installing = false
                 waiting = false
+                stopRefused = false
                 write {
                     it.copy(
                         attemptedCode = 0,
@@ -505,16 +515,45 @@ class UpdateController(context: Context) {
 
     private suspend fun installLocked(apk: File, version: String, digest: String) {
         transient = null
-        // A hold over a session an earlier process left behind (the Waiting row): that one is given
-        // up here so the system never holds two of ours at once.
+        // A. The guards first: a hold cancelled by Off changes nothing at all, not even a session.
+        currentCoroutineContext().ensureActive()
+        if (store.read().mode == UpdateMode.Off) return
+        stopRefused = false
+        // B. At most one live session of ours, ever: a stored one that is alive is only *stopped*
+        // by this hold; it is never abandoned and replaced in the same step.
         val stored = store.read()
-        if (stored.sessionId != -1) {
+        if (stored.sessionId != -1 && sessionInfo(stored.sessionId) != null) {
+            // Off or a cancel between the guards and the abandon: still nothing changes.
+            currentCoroutineContext().ensureActive()
+            if (store.read().mode == UpdateMode.Off) return
             runCatching { app.packageManager.packageInstaller.abandonSession(stored.sessionId) }
+            waiting = false
+            installing = false
+            if (sessionInfo(stored.sessionId) != null) {
+                // Still alive: keep the marker and the id, create nothing; every later hold tries
+                // this same stop again (the Stopping row).
+                stopRefused = true
+                publish()
+                return
+            }
+            // Gone: the marker goes, the verified file stays, and the *next* hold installs.
+            write {
+                it.copy(
+                    attemptedCode = 0,
+                    attemptedFromCode = 0,
+                    sessionId = -1,
+                    failedKind = "",
+                    failedText = "",
+                )
+            }
+            return
         }
         waiting = false
         installing = false
-        currentCoroutineContext().ensureActive()
-        if (store.read().mode == UpdateMode.Off) return
+        // Any id left here is a dead session's, kept only for a late status; this hold's session is
+        // new, so the stale id goes before it (rule D compares the id it created).
+        if (stored.sessionId != -1) write { it.copy(sessionId = -1) }
+        // C. No stored session is alive: verify, then create and commit this hold's own session.
         when (val verdict = verify(apk, version, digest)) {
             is Verdict.Bad -> {
                 // No facts, no install (rule 5): the file is dropped and the tag waits for tomorrow.
@@ -527,9 +566,11 @@ class UpdateController(context: Context) {
                 val archive = verdict.archive
                 var storageRefused = false
                 var stopped = false
+                var createdSessionId = -1
                 val context = currentCoroutineContext()
                 context.ensureActive()
                 val committed = installer.commit(apk) { sessionId ->
+                    createdSessionId = sessionId
                     // Note 3: Off, or a cancelled job, since the hold began: abandon, commit nothing.
                     if (!context.isActive || store.read().mode == UpdateMode.Off) {
                         stopped = true
@@ -563,14 +604,19 @@ class UpdateController(context: Context) {
                         null,
                         mapOf("result" to if (storageRefused) "storage" else "refused"),
                     )
-                    write {
-                        it.copy(
-                            attemptedCode = 0,
-                            attemptedFromCode = 0,
-                            sessionId = -1,
-                            failedKind = "install",
-                            failedText = reason,
-                        )
+                    // D. Clear the marker only if it is this hold's own (or absent): with B/C no
+                    // other session is live, and a marker for someone else is never cleared.
+                    val now = store.read()
+                    if (now.sessionId == createdSessionId || now.sessionId == -1) {
+                        write {
+                            it.copy(
+                                attemptedCode = 0,
+                                attemptedFromCode = 0,
+                                sessionId = -1,
+                                failedKind = "install",
+                                failedText = reason,
+                            )
+                        }
                     }
                 }
             }
@@ -628,6 +674,7 @@ class UpdateController(context: Context) {
             pendingConfirm != null && snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() ->
                 UpdatePhase.PendingUserAction
             installing -> UpdatePhase.Installing
+            stopRefused -> UpdatePhase.Stopping
             waiting -> UpdatePhase.Waiting
             snapshot.failedKind.isNotEmpty() -> UpdatePhase.Failed
             snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() -> UpdatePhase.Ready
