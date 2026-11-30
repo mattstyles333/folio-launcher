@@ -263,6 +263,7 @@ class UpdateController(context: Context) {
                         candidateReady = false,
                         candidateDigest = "",
                         candidateCode = 0,
+                        firstSeen = emptyMap(),
                         failedKind = "",
                         failedText = "",
                         failedTag = "",
@@ -320,22 +321,29 @@ class UpdateController(context: Context) {
     /**
      * Rule 6: a candidate this build already has (a 2.5.4 store, say) has its first sighting
      * recorded at the first start that sees it, so its 6 h starts now rather than never, and its
-     * archive's versionCode noted so the one-attempt marker has a key.
+     * archive's versionCode noted so the one-attempt marker has a key. A version-only key from an
+     * older build never matches: the wait restarts, the safe direction.
      */
     private fun noteCandidateSeen() {
         val snapshot = store.read()
         val version = snapshot.candidateVersion
-        if (!snapshot.candidateReady || version.isEmpty()) return
-        val unseen = !snapshot.firstSeen.containsKey(version)
+        val digest = snapshot.candidateDigest
+        if (!snapshot.candidateReady || version.isEmpty() || digest.isEmpty()) return
+        val key = UpdateRules.seenKey(version, digest)
         val code = if (snapshot.candidateCode == 0) {
             verifier.archiveFacts(File(updatesDir(), UpdateRules.assetName(version)))?.versionCode ?: 0
         } else {
             snapshot.candidateCode
         }
-        if (!unseen && code == snapshot.candidateCode) return
+        val seen = if (snapshot.firstSeen.containsKey(key)) {
+            snapshot.firstSeen
+        } else {
+            snapshot.firstSeen + (key to System.currentTimeMillis())
+        }
+        if (seen == snapshot.firstSeen && code == snapshot.candidateCode) return
         write {
             it.copy(
-                firstSeen = if (unseen) it.firstSeen + (version to System.currentTimeMillis()) else it.firstSeen,
+                firstSeen = UpdateRules.seenOnly(seen, version, digest),
                 candidateCode = if (code > 0) code else it.candidateCode,
             )
         }
@@ -356,6 +364,7 @@ class UpdateController(context: Context) {
                 candidateReady = false,
                 candidateDigest = "",
                 candidateCode = 0,
+                firstSeen = emptyMap(),
                 failedKind = "",
                 failedText = "",
                 failedTag = "",
@@ -435,10 +444,11 @@ class UpdateController(context: Context) {
         val today = today()
         when (val latest = client.latest()) {
             is Latest.Failed -> {
-                // 403/429 and every other failure: tomorrow at the soonest (rule 3).
+                // 403/429 and every other failure: tomorrow at the soonest (rule 3). A ready
+                // candidate's row (or a failed install's) outlives a check that couldn't run.
                 Telemetry.warn("update.check_failed", null, checkAttrs(latest))
                 write { snapshot ->
-                    if (snapshot.keepInstallFailure()) {
+                    if (snapshot.candidateReady) {
                         snapshot.copy(checkedDay = today)
                     } else {
                         snapshot.copy(checkedDay = today, failedKind = "check", failedText = "")
@@ -470,7 +480,7 @@ class UpdateController(context: Context) {
             }
             is CandidateVerdict.Fetch -> {
                 dropCandidate()
-                noteSeen(verdict.version)
+                noteSeen(verdict.version, verdict.asset.digest)
                 write { it.copy(checkedDay = today, latestVersion = verdict.version) }
                 downloadCandidate(verdict.version, verdict.asset, today)
             }
@@ -481,7 +491,6 @@ class UpdateController(context: Context) {
                 is ReleaseDecision.Unusable -> {
                     // Rule 4 needs the named asset with a digest; without one there is nothing to
                     // download, and any candidate the newest release no longer confirms is dropped.
-                    noteSeen(decision.version)
                     Telemetry.warn("update.check_failed", null, mapOf("type" to "no_asset"))
                     write {
                         it.copy(
@@ -493,6 +502,7 @@ class UpdateController(context: Context) {
                             candidateReady = false,
                             candidateDigest = "",
                             candidateCode = 0,
+                            firstSeen = emptyMap(),
                         )
                     }
                     deleteStray(null)
@@ -516,16 +526,19 @@ class UpdateController(context: Context) {
                 candidateReady = false,
                 candidateDigest = "",
                 candidateCode = 0,
+                firstSeen = emptyMap(),
             )
         }
         deleteStray(null)
     }
 
-    /** Rule 6: the first wall time this device saw [version]'s tag; later sightings keep it. */
-    private fun noteSeen(version: String) {
+    /** Rule 6: the first wall time this device saw that exact file; later sightings keep it. */
+    private fun noteSeen(version: String, digest: String) {
+        if (version.isEmpty() || digest.isEmpty()) return
+        val key = UpdateRules.seenKey(version, digest)
         val snapshot = store.read()
-        if (version.isEmpty() || snapshot.firstSeen.containsKey(version)) return
-        write { it.copy(firstSeen = it.firstSeen + (version to System.currentTimeMillis())) }
+        if (snapshot.firstSeen.containsKey(key)) return
+        write { it.copy(firstSeen = it.firstSeen + (key to System.currentTimeMillis())) }
     }
 
     private suspend fun downloadCandidate(version: String, asset: ReleaseAsset, today: Int) {
@@ -577,6 +590,7 @@ class UpdateController(context: Context) {
                                     candidateReady = true,
                                     candidateDigest = asset.digest,
                                     candidateCode = verdict.archive.versionCode,
+                                    firstSeen = UpdateRules.seenOnly(it.firstSeen, version, asset.digest),
                                 )
                             }
                         }
@@ -597,6 +611,7 @@ class UpdateController(context: Context) {
                 candidateReady = false,
                 candidateDigest = "",
                 candidateCode = 0,
+                firstSeen = emptyMap(),
             )
         }
         deleteStray(null)
@@ -612,6 +627,7 @@ class UpdateController(context: Context) {
                 candidateReady = false,
                 candidateDigest = "",
                 candidateCode = 0,
+                firstSeen = emptyMap(),
                 failedKind = "",
                 failedText = "",
             )
@@ -974,10 +990,10 @@ class UpdateController(context: Context) {
             candidateVersion = snapshot.candidateVersion,
             candidateReady = snapshot.candidateReady,
             candidateCode = snapshot.candidateCode,
-            firstSeenMs = snapshot.firstSeen[snapshot.candidateVersion] ?: 0L,
+            firstSeenMs = snapshot.firstSeen[UpdateRules.seenKey(snapshot.candidateVersion, snapshot.candidateDigest)] ?: 0L,
             autoAttemptCode = snapshot.autoAttemptCode,
             sessionAlive = sessionAlive,
-            failure = UpdateRules.failure(snapshot.failedKind, snapshot.failedText),
+            failure = UpdateRules.failure(snapshot.failedKind, snapshot.failedText, snapshot.candidateReady),
             checkedToday = snapshot.checkedDay == today(),
         )
     }

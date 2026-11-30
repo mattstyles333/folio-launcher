@@ -187,6 +187,13 @@ object UpdateRules {
     fun autoAskAllowed(lastFailedMs: Long, now: Long): Boolean =
         lastFailedMs <= 0L || now < lastFailedMs || now - lastFailedMs >= AUTO_ASK_BACKOFF_MS
 
+    /** Rule 6's first-sight key: one exact file (version and digest), never just its tag. */
+    fun seenKey(version: String, digest: String): String = "$version|$digest"
+
+    /** Rule 6's map, kept small: only the current candidate's exact file keeps a sighting. */
+    fun seenOnly(seen: Map<String, Long>, version: String, digest: String): Map<String, Long> =
+        if (version.isEmpty() || digest.isEmpty()) emptyMap() else seen.filterKeys { it == seenKey(version, digest) }
+
     /**
      * How long this device has known [firstSeenMs], in wall time. A clock that reads earlier than
      * the first sighting reads as 0 (rule 6): the age never runs backwards into an install.
@@ -310,6 +317,7 @@ object UpdateRules {
      * The phase the row draws, from what the controller remembers about the attempt in flight
      * (a check or download, a request for one tap, a committed session, a stop it refused, the one
      * a start found again, a failure, a verified candidate). Values only: no store, no system.
+     * A check that couldn't run says nothing while a verified candidate is waiting (its row wins).
      */
     fun phase(
         transient: UpdatePhase?,
@@ -326,16 +334,21 @@ object UpdateRules {
         installing -> UpdatePhase.Installing
         stopRefused -> UpdatePhase.Stopping
         waiting -> UpdatePhase.Waiting
-        failedKind.isNotEmpty() -> UpdatePhase.Failed
+        failedKind.isNotEmpty() && !(failedKind == "check" && candidateReady && candidateVersion.isNotEmpty()) ->
+            UpdatePhase.Failed
         candidateReady && candidateVersion.isNotEmpty() -> UpdatePhase.Ready
         else -> UpdatePhase.Idle
     }
 
-    /** The failure the row shows, or null; the store keeps it as a kind name and plain words. */
-    fun failure(failedKind: String, failedText: String): UpdateFailure? = if (failedKind.isEmpty()) {
-        null
-    } else {
-        UpdateFailure(
+    /**
+     * The failure the row shows, or null; the store keeps it as a kind name and plain words. A
+     * failed check never hides a ready candidate: "Couldn't check today." is for a row with no
+     * verified update waiting.
+     */
+    fun failure(failedKind: String, failedText: String, candidateReady: Boolean = false): UpdateFailure? = when {
+        failedKind.isEmpty() -> null
+        failedKind == "check" && candidateReady -> null
+        else -> UpdateFailure(
             kind = when (failedKind) {
                 "check" -> FailureKind.Check
                 "download" -> FailureKind.Download
