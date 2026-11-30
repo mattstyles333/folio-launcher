@@ -38,6 +38,8 @@ internal data class UpdateSnapshot(
     val attemptedFromCode: Int = 0,
     /** The versionCode an automatic attempt was ever committed for (rule 6); kept for good. */
     val autoAttemptCode: Int = 0,
+    /** When the last pre-install ask to GitHub failed, 0 when none: the 60 min back-off's start. */
+    val autoAskFailedMs: Long = 0L,
     /** The PackageInstaller session in flight, -1 when none: housekeeping leaves it alone. */
     val sessionId: Int = -1,
 ) {
@@ -66,6 +68,7 @@ internal class UpdateStore(context: Context) {
         attemptedCode = prefs.getInt(KEY_ATTEMPTED, 0),
         attemptedFromCode = prefs.getInt(KEY_ATTEMPTED_FROM, 0),
         autoAttemptCode = prefs.getInt(KEY_AUTO_ATTEMPTED, 0),
+        autoAskFailedMs = prefs.getLong(KEY_AUTO_ASK_FAILED, 0L),
         sessionId = prefs.getInt(KEY_SESSION, -1),
     )
 
@@ -87,6 +90,7 @@ internal class UpdateStore(context: Context) {
         .putInt(KEY_ATTEMPTED, snapshot.attemptedCode)
         .putInt(KEY_ATTEMPTED_FROM, snapshot.attemptedFromCode)
         .putInt(KEY_AUTO_ATTEMPTED, snapshot.autoAttemptCode)
+        .putLong(KEY_AUTO_ASK_FAILED, snapshot.autoAskFailedMs)
         .putInt(KEY_SESSION, snapshot.sessionId)
         .commit()
 
@@ -119,6 +123,7 @@ internal class UpdateStore(context: Context) {
         const val KEY_ATTEMPTED = "attempted_code"
         const val KEY_ATTEMPTED_FROM = "attempted_from_code"
         const val KEY_AUTO_ATTEMPTED = "auto_attempted_code"
+        const val KEY_AUTO_ASK_FAILED = "auto_ask_failed_ms"
         const val KEY_SESSION = "session_id"
 
         /** A compile-time serializer: a reflective lookup would need new keep rules in R8. */

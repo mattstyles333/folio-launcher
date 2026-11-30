@@ -52,12 +52,23 @@ enum class UpdateTap { CycleMode, OpenInstallPermission, Confirm, None }
 /** What a hold does (contract: Update now / try again / check now when up to date). */
 enum class UpdateHold { InstallNow, CheckNow, None }
 
-/**
- * Why an install is being asked for (rule 6/7): a finger on the row, an automatic screen-off, or
+/** Why an install is being asked for (rule 6/7): a finger on the row, an automatic screen-off, or
  * the bare home's explicit Update button (which acts whatever the mode is). The install function is
  * one; this only says which guards apply.
  */
 enum class UpdateTrigger { Manual, Auto, Explicit }
+
+/** What a check's answer does to the verified candidate already on disk (rule 6's 6 h). */
+sealed interface CandidateVerdict {
+    /** The same tag and digest: the file stays, and its 6 h keeps running from first sight. */
+    data object Confirmed : CandidateVerdict
+
+    /** A higher release: the old candidate and file go, and this one is fetched (its 6 h starts now). */
+    data class Fetch(val version: String, val asset: ReleaseAsset) : CandidateVerdict
+
+    /** The tag is gone, moved, or its asset changed: the candidate and file go, silently. */
+    data object Unconfirmed : CandidateVerdict
+}
 
 data class UpdateRow(val text: String, val tap: UpdateTap, val hold: UpdateHold?)
 
@@ -166,6 +177,16 @@ object UpdateRules {
     /** Rule 6's 6 h: how long a tag must have been known before an automatic install. */
     const val AUTO_AGE_MS: Long = 6L * 60L * 60L * 1000L
 
+    /** How long a failed pre-install ask waits before another: a dead network must not ask every time. */
+    const val AUTO_ASK_BACKOFF_MS: Long = 60L * 60L * 1000L
+
+    /**
+     * Rule 6's last check: true when no ask has failed, the clock read backwards, or the last
+     * failure is at least [AUTO_ASK_BACKOFF_MS] old.
+     */
+    fun autoAskAllowed(lastFailedMs: Long, now: Long): Boolean =
+        lastFailedMs <= 0L || now < lastFailedMs || now - lastFailedMs >= AUTO_ASK_BACKOFF_MS
+
     /**
      * How long this device has known [firstSeenMs], in wall time. A clock that reads earlier than
      * the first sighting reads as 0 (rule 6): the age never runs backwards into an install.
@@ -205,6 +226,25 @@ object UpdateRules {
             else -> Unit
         }
         return agePassed(state.firstSeenMs, now)
+    }
+
+    /**
+     * What a check's answer means for the verified candidate already on disk (rule 6's 6 h): the
+     * candidate survives only while GitHub still names its tag with the same digest.
+     */
+    fun candidateVerdict(
+        candidateVersion: String,
+        candidateDigest: String,
+        decision: ReleaseDecision,
+    ): CandidateVerdict = when {
+        decision !is ReleaseDecision.Found -> CandidateVerdict.Unconfirmed
+        decision.version == candidateVersion && decision.asset.digest == candidateDigest ->
+            CandidateVerdict.Confirmed
+        // A higher version than the candidate (or any release when there is none): fetch it.
+        candidateVersion.isEmpty() || isNewer(decision.version, candidateVersion) ->
+            CandidateVerdict.Fetch(decision.version, decision.asset)
+        // The same tag with another digest, or a tag the newest release has moved below.
+        else -> CandidateVerdict.Unconfirmed
     }
 
     /**

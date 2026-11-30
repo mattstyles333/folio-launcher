@@ -139,10 +139,10 @@ class UpdateController(context: Context) {
         publish()
         if (snapshot.mode == UpdateMode.Off) return
         if (!UpdateRules.checkDue(snapshot.checkedDay, today())) return
-        // A verification already in hand needs no check; an install in flight needs no check.
-        if (snapshot.candidateReady) return
+        // An install in flight needs no check. A verified candidate is checked again (rule 6's
+        // 6 h only helps if a pulled release is noticed): today's answer keeps, replaces or drops it.
         if (snapshot.attemptedCode != 0) return
-        check(force = false)
+        check()
     }
 
     /** The row's tap (contract: cycles the mode, or asks the system for the one-time allow). */
@@ -156,7 +156,7 @@ class UpdateController(context: Context) {
     fun onHold() {
         when (_row.value.hold) {
             UpdateHold.InstallNow -> runCatching { installRequested(UpdateTrigger.Manual) }
-            UpdateHold.CheckNow -> runCatching { check(force = true) }
+            UpdateHold.CheckNow -> runCatching { check() }
             UpdateHold.None, null -> Unit
         }
     }
@@ -396,7 +396,7 @@ class UpdateController(context: Context) {
     }
 
     /** Rule 3: one read of `releases/latest`, then rule 4's candidate, download and verify (rule 5). */
-    private fun check(force: Boolean) {
+    private fun check() {
         if (job?.isActive == true) return
         val snapshot = try {
             store.read()
@@ -404,7 +404,6 @@ class UpdateController(context: Context) {
             return
         }
         if (snapshot.mode == UpdateMode.Off) return
-        if (!force && snapshot.candidateReady) return
         job = scope.launch {
             try {
                 startup?.join()
@@ -429,41 +428,97 @@ class UpdateController(context: Context) {
         if (!explicit && store.read().mode == UpdateMode.Off) return
         currentCoroutineContext().ensureActive()
         transient = UpdatePhase.Checking
-        write { it.copy(failedKind = "", failedText = "") }
+        // A failed install's row stays (rule 6's one attempt is spent); a check's own failure is fresh.
+        write { snapshot ->
+            if (snapshot.keepInstallFailure()) snapshot else snapshot.copy(failedKind = "", failedText = "")
+        }
         val today = today()
         when (val latest = client.latest()) {
             is Latest.Failed -> {
                 // 403/429 and every other failure: tomorrow at the soonest (rule 3).
                 Telemetry.warn("update.check_failed", null, checkAttrs(latest))
-                write { it.copy(checkedDay = today, failedKind = "check", failedText = "") }
+                write { snapshot ->
+                    if (snapshot.keepInstallFailure()) {
+                        snapshot.copy(checkedDay = today)
+                    } else {
+                        snapshot.copy(checkedDay = today, failedKind = "check", failedText = "")
+                    }
+                }
             }
             is Latest.Found -> handleRelease(latest, today)
         }
     }
 
+    /** A failed install's row outlives a check: its one attempt is spent, and a hold is the way back. */
+    private fun UpdateSnapshot.keepInstallFailure(): Boolean = failedKind == "install" && candidateReady
+
     private suspend fun handleRelease(latest: Latest.Found, today: Int) {
         // Rules 2 and 4 in one pure decision: the tag's version, whether it is newer, its asset.
-        when (val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)) {
-            ReleaseDecision.Ignored -> {
-                // A tag that isn't v<digits>.<digits>.<digits> is ignored (contract 2).
-                finishCheck(today, latest = null)
-                return
-            }
-            is ReleaseDecision.Newest -> {
-                finishCheck(today, latest = decision.version)
-                return
-            }
-            is ReleaseDecision.Unusable -> {
-                // Rule 4 needs the named asset with a digest; without one there is nothing to download.
-                noteSeen(decision.version)
-                Telemetry.warn("update.check_failed", null, mapOf("type" to "no_asset"))
+        val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)
+        val snapshot = store.read()
+        // Rule 6's 6 h: a candidate is only kept while GitHub still names its tag with the same
+        // digest; a pulled or changed release is dropped here, before any screen-off can install it.
+        when (val verdict = UpdateRules.candidateVerdict(snapshot.candidateVersion, snapshot.candidateDigest, decision)) {
+            CandidateVerdict.Confirmed -> {
+                transient = null
                 write {
-                    it.copy(checkedDay = today, latestVersion = decision.version, failedKind = "check", failedText = "")
+                    it.copy(
+                        checkedDay = today,
+                        latestVersion = UpdateRules.versionOfTag(latest.tag) ?: it.latestVersion,
+                    )
                 }
-                return
             }
-            is ReleaseDecision.Found -> fetchCandidate(decision, today)
+            is CandidateVerdict.Fetch -> {
+                dropCandidate()
+                noteSeen(verdict.version)
+                write { it.copy(checkedDay = today, latestVersion = verdict.version) }
+                downloadCandidate(verdict.version, verdict.asset, today)
+            }
+            CandidateVerdict.Unconfirmed -> when (decision) {
+                // A tag that isn't v<digits>.<digits>.<digits> is ignored (contract 2).
+                ReleaseDecision.Ignored -> finishCheck(today, latest = null)
+                is ReleaseDecision.Newest -> finishCheck(today, latest = decision.version)
+                is ReleaseDecision.Unusable -> {
+                    // Rule 4 needs the named asset with a digest; without one there is nothing to
+                    // download, and any candidate the newest release no longer confirms is dropped.
+                    noteSeen(decision.version)
+                    Telemetry.warn("update.check_failed", null, mapOf("type" to "no_asset"))
+                    write {
+                        it.copy(
+                            checkedDay = today,
+                            latestVersion = decision.version,
+                            failedKind = "check",
+                            failedText = "",
+                            candidateVersion = "",
+                            candidateReady = false,
+                            candidateDigest = "",
+                            candidateCode = 0,
+                        )
+                    }
+                    deleteStray(null)
+                }
+                // The candidate's tag is no longer the latest: another digest, or a tag below it.
+                is ReleaseDecision.Found -> finishCheck(today, latest = decision.version)
+            }
         }
+    }
+
+    /**
+     * Rule 6's pull: a candidate the newest release no longer confirms is dropped without a word,
+     * file and all, and no automatic attempt is spent on it.
+     */
+    private fun dropCandidate() {
+        val snapshot = store.read()
+        if (snapshot.candidateVersion.isEmpty() && !snapshot.candidateReady) return
+        write {
+            it.copy(
+                candidateVersion = "",
+                candidateReady = false,
+                candidateDigest = "",
+                candidateCode = 0,
+            )
+        }
+        deleteStray(null)
     }
 
     /** Rule 6: the first wall time this device saw [version]'s tag; later sightings keep it. */
@@ -473,11 +528,7 @@ class UpdateController(context: Context) {
         write { it.copy(firstSeen = it.firstSeen + (version to System.currentTimeMillis())) }
     }
 
-    private suspend fun fetchCandidate(found: ReleaseDecision.Found, today: Int) {
-        val version = found.version
-        val asset = found.asset
-        noteSeen(version)
-        write { it.copy(checkedDay = today, latestVersion = version) }
+    private suspend fun downloadCandidate(version: String, asset: ReleaseAsset, today: Int) {
         if (UpdateRules.downloadTried(store.read().failedTag, store.read().failedDay, version, today)) {
             // Rule 5: a download that didn't check out isn't tried again that day.
             transient = null
@@ -591,7 +642,7 @@ class UpdateController(context: Context) {
         val ready = readyCandidate(snapshot)
         if (ready == null) {
             // A hold with nothing verified asks for a check (rule 7).
-            check(force = true)
+            check()
             return
         }
         if (!canInstall()) {
@@ -647,13 +698,36 @@ class UpdateController(context: Context) {
         val ready = readyCandidate(snapshot) ?: return
         if (!canInstall()) return
         val alive = snapshot.sessionId != -1 && sessionInfo(snapshot.sessionId) != null
+        val now = System.currentTimeMillis()
         val allowed = UpdateRules.autoInstall(
             state = currentState(sessionAlive = alive),
-            now = System.currentTimeMillis(),
+            now = now,
             screenOff = true,
             canInstall = canInstall(),
         )
         if (!allowed) return
+        // Rule 6's last ask, only for the automatic trigger: the candidate must still be GitHub's
+        // newest release with the same digest. A failure waits an hour, so a dead network cannot
+        // ask at every screen-off; nothing is burned and nothing installs either way.
+        if (!UpdateRules.autoAskAllowed(snapshot.autoAskFailedMs, now)) return
+        when (val latest = client.latest()) {
+            is Latest.Failed -> {
+                write { it.copy(autoAskFailedMs = System.currentTimeMillis()) }
+                return
+            }
+            is Latest.Found -> {
+                val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)
+                val confirmed =
+                    UpdateRules.candidateVerdict(ready.version, ready.digest, decision) == CandidateVerdict.Confirmed
+                write { it.copy(autoAskFailedMs = 0L) }
+                if (!confirmed) {
+                    // The answer is applied exactly as a daily check's would be (keep, replace or
+                    // drop the candidate); the automatic install does not happen.
+                    handleRelease(latest, today())
+                    return
+                }
+            }
+        }
         // The defensive twin of the check inside the commit: never even create a session for it.
         if (screenInteractive()) return
         installLocked(ready.apk, ready.version, ready.digest, UpdateTrigger.Auto)
@@ -839,7 +913,7 @@ class UpdateController(context: Context) {
             pendingConfirm = null
             publish()
         } else {
-            check(force = false)
+            check()
         }
     }
 
