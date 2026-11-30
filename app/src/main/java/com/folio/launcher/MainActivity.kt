@@ -214,7 +214,9 @@ class MainActivity : ComponentActivity() {
                             hermesActions = hermesActions,
                             shortcuts = { viewModel.shortcuts(it) },
                             onShortcut = { viewModel.startShortcut(it) },
-                            onOpenSession = { viewModel.openSession(this@MainActivity, it) },
+                            onOpenPeek = { viewModel.openPeek(it) },
+                            onOpenInOpenCode = { viewModel.openSession(this@MainActivity, it) },
+                            onClosePeek = { viewModel.closePeek() },
                         )
                     }
                     composable("settings") {

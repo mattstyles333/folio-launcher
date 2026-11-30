@@ -73,7 +73,8 @@ fun ClockCluster(
     sessionsReadAtMs: Long = 0L,
     /** The print's wallpaper accent, for a session that needs you. */
     accent: Color = PrintInk,
-    onOpenSession: (String) -> Unit = {},
+    /** A tap on the rail: the peek card for that row (the card's button opens the app). */
+    onOpenSession: (BoardSession) -> Unit = {},
     lookName: String?,
     caption: String,
     captionBusy: Boolean,

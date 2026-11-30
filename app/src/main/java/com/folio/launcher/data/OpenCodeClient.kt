@@ -24,6 +24,9 @@ import kotlinx.serialization.json.JsonElement
 /** What one read of the OpenCode server found: a board, or why there isn't one. */
 data class SessionFetch(val link: OpenCodeLink, val board: SessionBoard?)
 
+/** What one peek read found: the text and asks it shows, or why there aren't any. */
+data class PeekFetch(val link: OpenCodeLink, val data: PeekData?)
+
 /**
  * Read-only GETs against the user's own OpenCode server, over the https address and password
  * pasted in Settings (contract folio-opencode-sessions §1, §3). The password goes only into the
@@ -57,6 +60,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
     /** The active and job ids of the last tick: the roots list and the asks are due when those changed. */
     private var lastIds: Set<String>? = null
+
+    /**
+     * Where a session lives, by id, from every row a read has landed: the peek card's project is a
+     * session's last directory segment, and a peek is not allowed a fourth GET for it. Bounded.
+     */
+    private val directoryCache = HashMap<String, String>()
 
     /** Set by [startSchedule] and an id-set change; cleared only by a roots read that landed (§3). */
     private var rootsDue = true
@@ -128,6 +137,56 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         lastLink = link
     }
 
+    /**
+     * One peek read (brief folio-7): the newest assistant message, the pending questions and the
+     * pending permissions, at most three GETs, run together, with the same timeouts and Basic auth
+     * as the board. Nothing here throws out but cancellation: a wrong password is [Unauthorized]
+     * (the caller treats it as the poll does), and any other failure is [Unreachable]. The card
+     * itself says "Couldn't read that session."; no error text is put on home.
+     */
+    suspend fun peek(sessionId: String, rootId: String): PeekFetch = withContext(Dispatchers.IO) {
+        if (base.isEmpty() || password.isEmpty() || sessionId.isEmpty()) {
+            return@withContext PeekFetch(OpenCodeLink.NotSet, null)
+        }
+        try {
+            peekRead(sessionId, rootId)
+        } catch (e: CancellationException) {
+            // Closed, Folio stopped, or a new card replaced this one: not a failure.
+            throw e
+        } catch (e: AuthFailure) {
+            lastFail = mapOf("call" to "auth", "http_status" to "401")
+            PeekFetch(OpenCodeLink.Unauthorized, null)
+        } catch (e: Exception) {
+            lastFail = lastFail ?: mapOf("call" to "peek", "type" to e.javaClass.simpleName)
+            PeekFetch(OpenCodeLink.Unreachable, null)
+        }
+    }
+
+    /** The three GETs of one peek, parsed into the values the card draws. A gone id is a failure. */
+    private suspend fun peekRead(sessionId: String, rootId: String): PeekFetch {
+        val (message, form, permission) = coroutineScope {
+            val messageReply = async { get("/api/session/$sessionId/message?$LAST_ASSISTANT", "message") }
+            val formReply = async { get("/api/session/$sessionId/form", "form") }
+            val permissionReply = async { get("/api/session/$sessionId/permission", "permission") }
+            Triple(messageReply.await(), formReply.await(), permissionReply.await())
+        }
+        if (message is Reply.Unauthorized || form is Reply.Unauthorized || permission is Reply.Unauthorized) {
+            throw AuthFailure()
+        }
+        val messages = parseMessages((message as? Reply.Body)?.text ?: throw ReadFailure())
+        val forms = parseForms((form as? Reply.Body)?.text ?: throw ReadFailure())
+        val permissions = parsePermissions((permission as? Reply.Body)?.text ?: throw ReadFailure())
+        val directory = directoryCache[sessionId].orEmpty().ifEmpty { directoryCache[rootId].orEmpty() }
+        return PeekFetch(
+            OpenCodeLink.Ok,
+            PeekData(
+                project = projectOf(directory),
+                said = PeekText.lastSaid(messages.map { it.toPeek() }),
+                asks = (forms.map { it.toAsk() } + permissions.map { it.toAsk() }).take(MAX_PEEK_ASKS),
+            ),
+        )
+    }
+
     private suspend fun tick(): SessionFetch {
         val index = reads
         reads++
@@ -177,6 +236,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             for (dto in fetchRoots()) {
                 dto.toRow()?.let { fresh[it.id] = it }
                 parents[dto.id] = dto.parentID
+                rememberDirectory(dto.id, dto.location?.directory)
             }
             // A failed read leaves the last list in place: nothing is swapped in half-read.
             rootRows.clear()
@@ -281,6 +341,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         if (dto.id.isEmpty()) continue
                         parents[dto.id] = dto.parentID
                         remember(dto.id, dto.parentID)
+                        rememberDirectory(dto.id, dto.location?.directory)
                         dto.toRow()?.let { rows[it.id] = it }
                         val parent = dto.parentID
                         if (parent != null) {
@@ -308,6 +369,14 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private fun remember(id: String, parent: String?) {
         if (parentCache.size >= PARENT_CACHE_MAX) parentCache.clear()
         parentCache[id] = parent
+    }
+
+    /** Where a row said the session lives, kept for the peek's project line. Empty is not kept. */
+    private fun rememberDirectory(id: String, directory: String?) {
+        val path = directory?.trim().orEmpty()
+        if (path.isEmpty()) return
+        if (directoryCache.size >= PARENT_CACHE_MAX) directoryCache.clear()
+        directoryCache[id] = path
     }
 
     private suspend fun get(path: String, label: String): Reply {
@@ -415,6 +484,16 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private fun parseJobs(body: String): List<JobDto> =
         rowsOf(body).mapNotNull { row -> runCatching { json.decodeFromString<JobDto>(row.toString()) }.getOrNull() }
 
+    /** A peek's messages, questions and permissions: one unreadable row is dropped, never the list. */
+    private fun parseMessages(body: String): List<MessageDto> =
+        rowsOf(body).mapNotNull { row -> runCatching { json.decodeFromString<MessageDto>(row.toString()) }.getOrNull() }
+
+    private fun parseForms(body: String): List<FormDto> =
+        rowsOf(body).mapNotNull { row -> runCatching { json.decodeFromString<FormDto>(row.toString()) }.getOrNull() }
+
+    private fun parsePermissions(body: String): List<PermissionDto> =
+        rowsOf(body).mapNotNull { row -> runCatching { json.decodeFromString<PermissionDto>(row.toString()) }.getOrNull() }
+
     private fun rowsOf(body: String): List<JsonElement> = try {
         json.decodeFromString<RowsResponse>(body).data
     } catch (e: CancellationException) {
@@ -462,6 +541,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val ROOTS = "/api/session?parentID=null&order=desc&limit=12"
         private const val ACTIVE = "/api/session/active"
         private const val JOBS = "/api/experimental/job"
+
+        /** Verified live 2026-11-30: the newest assistant message, reasoning and tool parts included. */
+        private const val LAST_ASSISTANT = "type=assistant&limit=1&order=desc"
+
+        /** A card never draws more asks than this; more than a few is a wall, not a peek. */
+        private const val MAX_PEEK_ASKS = 4
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -555,3 +640,81 @@ internal data class SessionFormResponse(val data: List<SessionAskDto> = emptyLis
 
 @Serializable
 internal data class SessionAskDto(val id: String = "", val sessionID: String? = null)
+
+/**
+ * One message of a peek's read (shape verified live 2026-11-30): an assistant message carries its
+ * parts in `content[]` (`reasoning`, `text`, `tool`); every other part type is skipped by the card.
+ */
+@Serializable
+internal data class MessageDto(
+    val type: String = "",
+    val content: List<MessagePartDto> = emptyList(),
+) {
+    fun toPeek(): PeekMessage = PeekMessage(type, content.map { PeekPart(it.type, it.text) })
+}
+
+@Serializable
+internal data class MessagePartDto(val type: String = "", val text: String = "")
+
+/**
+ * A pending question form (shape from the server's own OpenAPI at /doc, captured 2026-11-29):
+ * `{id, sessionID, title, metadata, fields[]}`, a field carrying its own `title`, `description`,
+ * `hidden` and, on a choice field, `options[{value,label}]`.
+ */
+@Serializable
+internal data class FormDto(
+    val id: String = "",
+    val sessionID: String? = null,
+    val title: String? = null,
+    val fields: List<FormFieldDto> = emptyList(),
+) {
+    fun toAsk(): PeekAsk = PeekAsk(
+        kind = PeekAskKind.Question,
+        title = title?.trim().orEmpty().ifEmpty { "Question" },
+        fields = fields.asSequence()
+            .filter { it.hidden != true }
+            .take(MAX_PEEK_FIELDS)
+            .map { it.toPeek() }
+            .toList(),
+    )
+}
+
+@Serializable
+internal data class FormFieldDto(
+    val key: String = "",
+    val type: String = "",
+    val title: String? = null,
+    val description: String? = null,
+    val hidden: Boolean? = null,
+    val options: List<FormOptionDto> = emptyList(),
+) {
+    fun toPeek(): PeekField = PeekField(
+        title = title?.trim().orEmpty().ifEmpty { key },
+        description = description?.trim().orEmpty(),
+        options = options.map { it.label.trim().ifEmpty { it.value } }.filter { it.isNotEmpty() },
+    )
+}
+
+@Serializable
+internal data class FormOptionDto(val value: String = "", val label: String = "")
+
+/** A pending permission (contract §1): the action, its resources and the message shown whole. */
+@Serializable
+internal data class PermissionDto(
+    val id: String = "",
+    val sessionID: String? = null,
+    val action: String? = null,
+    val resources: List<String> = emptyList(),
+    val message: String? = null,
+) {
+    fun toAsk(): PeekAsk = PeekAsk(
+        kind = PeekAskKind.Permission,
+        title = action?.trim().orEmpty().ifEmpty { "Permission" },
+        resources = resources.filter { it.isNotBlank() },
+        message = message?.trim().orEmpty(),
+    )
+}
+
+/** The card draws a few fields, whole; a form with more is cut here rather than at the layout. */
+private const val MAX_PEEK_FIELDS = 12
+

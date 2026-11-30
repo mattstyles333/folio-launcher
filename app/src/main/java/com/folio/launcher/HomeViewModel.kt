@@ -16,6 +16,7 @@ import com.folio.launcher.data.AppIndex
 import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AskProvider
 import com.folio.launcher.data.AskProviders
+import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FolioBuzz
@@ -28,6 +29,7 @@ import com.folio.launcher.data.OpenCodeClient
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenRouter
 import com.folio.launcher.data.Prefs
+import com.folio.launcher.data.PeekFetch
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.PrintState
 import com.folio.launcher.data.QuoteBank
@@ -41,6 +43,8 @@ import com.folio.launcher.data.SearchCache
 import com.folio.launcher.data.SearchHint
 import com.folio.launcher.data.SearchRoute
 import com.folio.launcher.data.SessionBoard
+import com.folio.launcher.data.SessionPeek
+import com.folio.launcher.data.SessionState
 import com.folio.launcher.data.SlotPref
 import com.folio.launcher.data.Spotify
 import com.folio.launcher.data.UsageData
@@ -166,6 +170,15 @@ class HomeViewModel(
 
     /** One OpenCode read at a time: the client's parent cache isn't safe to share between reads. */
     private val openCodeLock = Mutex()
+
+    /** The peek card's own read: cancelled when the card closes and when Folio stops. */
+    private var peekJob: Job? = null
+
+    /**
+     * The openIds that have already buzzed in this process; one that stops needing you is forgotten,
+     * so the same session asking again later buzzes again.
+     */
+    private val buzzed = HashSet<String>()
 
     /** Hermes Live signed in or out: check again now, not on the next resume. */
     private val hermesObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -580,7 +593,13 @@ class HomeViewModel(
         started = isStarted
         syncHermes()
         // The OpenCode board is read only while Folio is up: at once, then every 5 s (contract §3).
-        if (isStarted) startOpenCodePoll() else stopOpenCodePoll()
+        if (isStarted) {
+            startOpenCodePoll()
+        } else {
+            stopOpenCodePoll()
+            // The peek's fetch runs only while Folio is showing too: leaving closes the card.
+            closePeek()
+        }
     }
 
     private fun syncHermes() {
@@ -797,17 +816,164 @@ class HomeViewModel(
     }
 
     /**
-     * A tap on the rail: that session in the OpenCode app, or nothing when it isn't installed
+     * The peek card's button: that session in the OpenCode app, or nothing when it isn't installed
      * (contract §4). Nothing here can throw into Home.
      */
     fun openSession(host: Context, sessionId: String) {
         OpenCodeApp.open(host, sessionId)
     }
 
+    /**
+     * A tap on the rail (brief folio-7): the peek card for that row's session, not the app. The card
+     * is drawn from the row at once and filled by [peekLoop]; opening it while another is open
+     * replaces it (and cancels the read for the one before).
+     */
+    fun openPeek(session: BoardSession) {
+        peekJob?.cancel()
+        peekJob = null
+        val installed = runCatching {
+            app.packageManager.getLaunchIntentForPackage(OpenCodeApp.PACKAGE) != null
+        }.getOrDefault(false)
+        extra.update {
+            it.copy(
+                peek = SessionPeek(
+                    openId = session.openId,
+                    rootId = session.rootId,
+                    title = session.title,
+                    state = session.state,
+                    sinceMs = session.sinceMs,
+                    openInstalled = installed,
+                ),
+            )
+        }
+        peekJob = viewModelScope.launch { peekLoop() }
+    }
+
+    /** The card's drag down, a tap outside it, Back, or Home: the read stops with it. */
+    fun closePeek() {
+        peekJob?.cancel()
+        peekJob = null
+        extra.update { if (it.peek == null) it else it.copy(peek = null) }
+    }
+
+    /**
+     * The card's read: at once, then every 5 s while it is open, cancelled on close and on stop.
+     * It takes the same lock as the board, so the client is never touched by two reads at once.
+     */
+    private suspend fun peekLoop() {
+        while (true) {
+            refreshPeek()
+            // The card closed, or the link was refused: this read's job is done.
+            if (extra.value.peek == null || extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
+            delay(OPENCODE_TICK_MS)
+        }
+    }
+
+    /** One peek read, applied only if the card is still the one it was for. Nothing throws into Home. */
+    private suspend fun refreshPeek() {
+        val opened = extra.value.peek ?: return
+        val prefs = prefsStore.data.first()
+        if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
+            closePeek()
+            return
+        }
+        val fetch = try {
+            openCodeLock.withLock {
+                clientFor(prefs.openCodeUrl, prefs.openCodePassword).peek(opened.openId, opened.rootId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PeekFetch(OpenCodeLink.Unreachable, null)
+        }
+        val current = extra.value.peek ?: return
+        if (current.openId != opened.openId) return
+        when (fetch.link) {
+            OpenCodeLink.Ok -> {
+                val data = fetch.data ?: return
+                extra.update {
+                    val peek = it.peek
+                    if (peek == null || peek.openId != opened.openId) {
+                        it
+                    } else {
+                        it.copy(
+                            peek = peek.copy(
+                                project = data.project,
+                                said = data.said,
+                                asks = data.asks,
+                                loading = false,
+                                failed = false,
+                            ),
+                        )
+                    }
+                }
+            }
+            // As the poll handles it: a refused password stops the reads until it is pasted again.
+            OpenCodeLink.Unauthorized -> {
+                openCodeOkAt = null
+                extra.update {
+                    it.copy(
+                        openCodeLink = OpenCodeLink.Unauthorized,
+                        openCode = null,
+                        openCodeReadAtMs = 0L,
+                        peek = null,
+                    )
+                }
+                stopOpenCodePoll()
+            }
+            OpenCodeLink.NotSet -> closePeek()
+            else -> extra.update {
+                val peek = it.peek
+                if (peek == null || peek.openId != opened.openId) it else it.copy(peek = peek.copy(loading = false, failed = true))
+            }
+        }
+    }
+
+    /**
+     * The card's header follows the board while it is open (a row answered at the desk moves on, and
+     * its asks are no longer drawn). A row that left the board keeps its last header.
+     */
+    private fun syncPeekHeader(board: SessionBoard) {
+        val current = extra.value.peek ?: return
+        val row = board.sessions.firstOrNull { it.openId == current.openId } ?: return
+        extra.update {
+            val peek = it.peek
+            if (peek == null || peek.openId != current.openId) {
+                it
+            } else {
+                it.copy(
+                    peek = peek.copy(
+                        rootId = row.rootId,
+                        title = row.title,
+                        state = row.state,
+                        sinceMs = row.sinceMs,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Brief folio-7, behaviour 1: a board row that needs you, whose openId hasn't buzzed in this
+     * process, buzzes once. One buzz per board update at most, never for Working/Failed/Done, never
+     * while Folio is stopped. An openId that stops needing you is forgotten, so the same session
+     * asking again later buzzes again.
+     */
+    private fun noteBuzz(board: SessionBoard) {
+        if (!started) return
+        val needing = board.sessions.filter { it.state == SessionState.NeedsYou }
+        buzzed.retainAll(needing.mapTo(HashSet()) { it.openId })
+        val fresh = needing.firstOrNull { it.openId !in buzzed } ?: return
+        buzzed += fresh.openId
+        FolioBuzz.play(app)
+    }
+
     /** Leaves the board and its status empty: nothing set up, nothing to show. */
     private fun forgetOpenCode() {
         openCodeOkAt = null
-        extra.update { it.copy(openCodeLink = null, openCode = null, openCodeReadAtMs = 0L) }
+        peekJob?.cancel()
+        peekJob = null
+        extra.update { it.copy(openCodeLink = null, openCode = null, openCodeReadAtMs = 0L, peek = null) }
     }
 
     /**
@@ -905,6 +1071,12 @@ class HomeViewModel(
                         openCode = fetch.board,
                         openCodeReadAtMs = System.currentTimeMillis(),
                     )
+                }
+                // Brief folio-7: a row that has just started needing you buzzes, once per update.
+                val board = fetch.board
+                if (board != null) {
+                    noteBuzz(board)
+                    syncPeekHeader(board)
                 }
             }
             // Contract §3: stop until the address or password changes. Never another server's rows.
@@ -1107,6 +1279,7 @@ class HomeViewModel(
             // Contract §6: the rail takes the quote's slot only while there is a board to draw.
             openCodeSessions = if (openCode == OpenCodeLink.NotSet) emptyList() else extraState.openCode?.sessions.orEmpty(),
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else extraState.openCodeReadAtMs,
+            peek = extraState.peek,
         )
     }
 
@@ -1131,6 +1304,8 @@ class HomeViewModel(
         val openCode: SessionBoard? = null,
         /** Wall clock of that read: each row's age is this minus its `sinceMs`, clamped at 0. */
         val openCodeReadAtMs: Long = 0L,
+        /** The peek card, or null when it is closed. */
+        val peek: SessionPeek? = null,
     )
 
     companion object {

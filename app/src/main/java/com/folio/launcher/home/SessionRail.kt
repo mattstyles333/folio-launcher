@@ -67,7 +67,8 @@ private const val SweepStagger = 0.12f
 /**
  * The Pulse Rail: where the quote sits, while there is a board to draw (contract folio-opencode-
  * sessions §6). One headline for the first row, then up to eight capsules in board order, each
- * taking the tap for its own session; the headline takes the tap for the first.
+ * taking the tap for its own session; the headline takes the tap for the first. A tap is the peek
+ * card for that row (brief folio-7), never the OpenCode app: the card's own button opens the app.
  *
  * One gesture per target, as `PlaybackStrip` does: `detectTapGestures` decides tap or hold in the
  * same coroutine, so a hold never also opens and there is no second hold to fire. The rail's root
@@ -84,7 +85,7 @@ fun SessionRail(
     readAtMs: Long,
     dim: Boolean,
     accent: Color,
-    onOpen: (String) -> Unit,
+    onOpen: (BoardSession) -> Unit,
     onHold: (Offset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -119,7 +120,7 @@ fun SessionRail(
                 // Keyed on the session, so a board that moves on still opens the row it shows.
                 .pointerInput(first.openId) {
                     detectTapGestures(
-                        onTap = { openNow.value(first.openId) },
+                        onTap = { openNow.value(first) },
                         onLongPress = { down -> holdNow.value(headlineAt.value - railAt.value + down) },
                     )
                 }
@@ -127,7 +128,7 @@ fun SessionRail(
                     contentDescription = "${first.title} · ${stateWord(first.state)} · ${ageLabel(ageMs)}"
                     role = Role.Button
                     onClick {
-                        openNow.value(first.openId)
+                        openNow.value(first)
                         true
                     }
                 },
@@ -180,7 +181,7 @@ private fun Capsule(
     accent: Color,
     motion: RailMotion?,
     railAt: State<Offset>,
-    onOpen: (String) -> Unit,
+    onOpen: (BoardSession) -> Unit,
     onHold: (Offset) -> Unit,
 ) {
     val openNow = rememberUpdatedState(onOpen)
@@ -201,7 +202,7 @@ private fun Capsule(
             // Keyed on this row's session: a capsule whose row changed opens what it now shows.
             .pointerInput(session.openId) {
                 detectTapGestures(
-                    onTap = { openNow.value(session.openId) },
+                    onTap = { openNow.value(session) },
                     onLongPress = { down -> holdNow.value(at.value - railAt.value + down) },
                 )
             }
@@ -209,7 +210,7 @@ private fun Capsule(
                 contentDescription = "${session.title} · ${stateWord(session.state)}"
                 role = Role.Button
                 onClick {
-                    openNow.value(session.openId)
+                    openNow.value(session)
                     true
                 }
             },
@@ -288,7 +289,7 @@ private fun stateColor(state: SessionState, accent: Color): Color = when (state)
     SessionState.Done -> PrintMute
 }
 
-private fun stateWord(state: SessionState): String = when (state) {
+internal fun stateWord(state: SessionState): String = when (state) {
     SessionState.NeedsYou -> "needs you"
     SessionState.Working -> "working"
     SessionState.Failed -> "failed"
