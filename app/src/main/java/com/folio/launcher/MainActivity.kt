@@ -1,12 +1,10 @@
 package com.folio.launcher
 
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -62,17 +60,8 @@ class MainActivity : ComponentActivity() {
     /** This instance was started by [com.folio.launcher.update.AfterUpdateReceiver], not by the system as Home. */
     private var afterUpdate = false
 
-    /** It has been resumed once: from then on a stop means the user has left it. */
+    /** It has been resumed once: from then on a stop while the phone is in use means the user has left it. */
     private var afterUpdateResumed = false
-
-    /** The repair instance holds no Home task, so the screen sleeping again removes it too. */
-    private var afterUpdateListening = false
-
-    private val afterUpdateScreenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) removeAfterUpdate()
-        }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -103,7 +92,6 @@ class MainActivity : ComponentActivity() {
         // The after-update repair's instance is an ordinary task (an app can't make a Home one):
         // it removes itself as soon as it is left, so exactly one Folio activity remains.
         afterUpdate = intent?.getBooleanExtra(AfterUpdateReceiver.EXTRA_AFTER_UPDATE, false) == true
-        if (afterUpdate) registerAfterUpdateScreenOff()
 
         // Rule E: in bare mode the normal tree is never composed and the ViewModel is never touched.
         if (bare) {
@@ -312,6 +300,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // The system's own Home start routed to this instance (singleTask): it is the instance the
+        // system uses now, so it must never remove itself as a repair one. A repair broadcast that
+        // reaches it again carries the extra and changes nothing.
+        if (afterUpdate && !intent.getBooleanExtra(AfterUpdateReceiver.EXTRA_AFTER_UPDATE, false) &&
+            intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)
+        ) {
+            afterUpdate = false
+        }
         if (!bare) viewModel.requestIdle()
     }
 
@@ -325,36 +321,24 @@ class MainActivity : ComponentActivity() {
         // Battery: the Hermes socket never outlives a visible Folio.
         if (!bare) viewModel.onStarted(false)
         super.onStop()
-        // Left after being in front: the repair instance goes, and the next Home press starts the
-        // proper home instance (the system's own, with a Home task).
-        if (afterUpdate && afterUpdateResumed) removeAfterUpdate()
+        // Left while the user is using the phone: the repair instance goes, and the next Home press
+        // starts the proper home instance (the system's own, with a Home task). A stop because the
+        // display slept keeps it: it must be in front again at the next unlock.
+        if (afterUpdate && afterUpdateResumed && interactive()) removeAfterUpdate()
     }
 
-    override fun onDestroy() {
-        if (afterUpdateListening) {
-            afterUpdateListening = false
-            runCatching { unregisterReceiver(afterUpdateScreenOff) }
-        }
-        super.onDestroy()
-    }
-
-    /** The repair instance is not a Home task: it goes as soon as it is left or the screen sleeps. */
+    /** The repair instance is not a Home task: it goes as soon as the user has actually left it. */
     private fun removeAfterUpdate() {
         if (!afterUpdate) return
         afterUpdate = false
         runCatching { finishAndRemoveTask() }
     }
 
-    /** System broadcast only (the screen), and only while a repair instance is alive. */
-    private fun registerAfterUpdateScreenOff() {
-        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(afterUpdateScreenOff, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(afterUpdateScreenOff, filter)
-        }
-        afterUpdateListening = true
+    /** True while the display is on; unreadable counts as on, the direction that never strands it. */
+    private fun interactive(): Boolean = try {
+        getSystemService(PowerManager::class.java)?.isInteractive ?: true
+    } catch (e: Exception) {
+        true
     }
 
     override fun onResume() {
