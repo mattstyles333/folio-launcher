@@ -134,5 +134,15 @@
         <receiver
             android:name=".update.UpdateInstallReceiver"
             android:exported="false" />
+
+        <!-- An update installed with the screen off leaves no Home task behind: the system's own
+             MY_PACKAGE_REPLACED, nothing else, starts Folio again while it is Home. -->
+        <receiver
+            android:name=".update.AfterUpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
