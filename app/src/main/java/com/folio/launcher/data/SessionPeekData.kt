@@ -75,12 +75,14 @@ data class PeekAsk(
         val views = fields.map { PeekFieldView(it, PeekText.capAsk(it.description)) }
         val resourcesChunk = PeekText.capAsk(resources.joinToString("\n"))
         val messageChunk = PeekText.capAsk(message)
-        // A resource with a line break would read as two in the joined block: never approvable
-        // here (brief folio-8d), though it can still be denied.
-        val lineSafe = resources.none { it.indexOf('\n') >= 0 || it.indexOf('\r') >= 0 }
+        // A resource that carries a line/paragraph separator or a control/format character could
+        // render as more lines than it has; an action or message with a format or stray control
+        // could read deceptively. Shown as received, never approvable (briefs folio-8d/8h).
+        val textSafe = resources.none { deceptiveResource(it) } &&
+            !deceptiveLine(title) && !deceptiveLine(message)
         // Nothing lost by parsing and nothing capped on screen: only then is a press faithful.
         val whole = intact && views.none { it.description.more } &&
-            !resourcesChunk.more && !messageChunk.more && lineSafe
+            !resourcesChunk.more && !messageChunk.more && textSafe
         val answerable = id.isNotEmpty() && when (kind) {
             // Deny is available whenever the request has an id, however much of it was lost.
             PeekAskKind.Permission -> true
@@ -125,6 +127,35 @@ data class PeekDisplay(
     val answerable: Boolean = false,
     val approvable: Boolean = false,
 )
+
+/**
+ * True when a resource holds a character that can render as a line of its own or as an invisible
+ * control (brief folio-8h): CONTROL, LINE_SEPARATOR, PARAGRAPH_SEPARATOR or FORMAT. That covers
+ * `\n`, `\r`, tab, U+2028, U+2029 and the bidi overrides/isolates; the card still shows it as
+ * received, but never offers the approve hold.
+ */
+private fun deceptiveResource(text: String): Boolean = text.any { ch ->
+    when (Character.getType(ch).toInt()) {
+        Character.CONTROL.toInt(),
+        Character.LINE_SEPARATOR.toInt(),
+        Character.PARAGRAPH_SEPARATOR.toInt(),
+        Character.FORMAT.toInt(),
+        -> true
+        else -> false
+    }
+}
+
+/**
+ * True when an action or message holds a FORMAT character or a CONTROL other than `\n` and `\t`
+ * (brief folio-8h): a plain newline or tab in the message is harmless, a bidi override is not.
+ */
+private fun deceptiveLine(text: String): Boolean = text.any { ch ->
+    when (Character.getType(ch).toInt()) {
+        Character.FORMAT.toInt() -> true
+        Character.CONTROL.toInt() -> ch != '\n' && ch != '\t'
+        else -> false
+    }
+}
 
 /** What the user put in one field of a form, as the card keeps it while it is open. */
 data class FieldInput(
