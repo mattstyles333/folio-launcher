@@ -327,6 +327,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         // Visible again, in normal and bare mode alike: an update installed from here must never
         // pull Folio over the app in front (see AfterUpdateReceiver).
+        HomeInFront.homeStarted = true
         HomeInFront.set(this, false)
         if (bare) return
         viewModel.onStarted(true)
@@ -334,8 +335,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         // The display is sleeping on Folio's own home: only then may an update installed asleep
-        // bring it back. Both modes, before any bare-mode return.
-        if (!isInteractive()) HomeInFront.set(this, true)
+        // bring it back. Both modes, before any bare-mode return. A stop while the phone is in use
+        // means the user left for another app, so the in-memory half goes false too.
+        if (isInteractive()) {
+            HomeInFront.homeStarted = false
+        } else {
+            HomeInFront.set(this, true)
+        }
         // Battery: the Hermes socket never outlives a visible Folio.
         if (!bare) viewModel.onStarted(false)
         super.onStop()

@@ -20,12 +20,14 @@ internal object HomeInFront {
     private const val FILE = "folio_home_front"
     private const val KEY = "asleep_in_front"
 
-    /** False when unreadable: the repair never runs on a guess. */
-    fun isSet(context: Context): Boolean = try {
-        prefs(context).getBoolean(KEY, false)
-    } catch (e: Exception) {
-        false
-    }
+    /**
+     * In memory: Folio's home is the started screen. True from `onStart`, false only when a stop
+     * happens while the phone is in use (the user left for another app); a stop while the display
+     * sleeps leaves it true, so the automatic install can write the flag before the system kills
+     * this process. Written on the main thread, read by the updater's IO coroutine.
+     */
+    @Volatile
+    var homeStarted: Boolean = false
 
     /**
      * `apply()`: this runs in a stop, never on a hot path. The framework waits for queued writes
@@ -33,6 +35,16 @@ internal object HomeInFront {
      */
     fun set(context: Context, inFront: Boolean) {
         runCatching { prefs(context).edit { putBoolean(KEY, inFront) } }
+    }
+
+    /**
+     * The automatic install's own write, on the updater's IO coroutine: `commit` because the very
+     * next thing that happens is the system replacing this process, and the repair reads the flag
+     * from a fresh one. A failure changes nothing: the activity's own stop still writes it.
+     */
+    @SuppressLint("ApplySharedPref")
+    fun markSleepingInFront(context: Context) {
+        runCatching { prefs(context).edit(commit = true) { putBoolean(KEY, true) } }
     }
 
     /**

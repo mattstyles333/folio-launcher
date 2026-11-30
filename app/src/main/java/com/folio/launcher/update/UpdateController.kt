@@ -861,6 +861,13 @@ class UpdateController(context: Context) {
                         stopped = true
                         false
                     } else {
+                        // The automatic install ends with the system killing this process: the
+                        // sleep flag must be on disk before that, not left to the activity's stop
+                        // (which may not have been delivered yet). Only when Folio's home was the
+                        // started screen; another app in front writes nothing.
+                        if (trigger == UpdateTrigger.Auto && HomeInFront.homeStarted) {
+                            HomeInFront.markSleepingInFront(app)
+                        }
                         // Rule 6/9: the attempted versionCode is on disk before the session commits;
                         // for an automatic attempt that marker is the one attempt this code gets.
                         val marked = write {
