@@ -67,6 +67,14 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** The asks the last probe found, kept for the sessions a probe-skipping tick still probes. */
     private val pendingAsks = HashMap<String, Boolean>()
 
+    /**
+     * Where the last probe tick stopped in the sorted candidates (brief folio-7d). With more running
+     * sessions than the eight slots, a round-robin over a stable order asks every session within a
+     * few probe ticks instead of only the ones the server happens to list first. Plain state, only
+     * the board tick reads or moves it.
+     */
+    private var probeCursor = 0
+
     /** The active and job ids of the last tick: the roots list and the asks are due when those changed. */
     private var lastIds: Set<String>? = null
 
@@ -287,19 +295,38 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
         // Contract §3: probe the working sessions and the roots they roll up to, at most 8 sessions,
         // at most 4 requests in flight, on the first and every 3rd tick — and again after a pass
-        // that didn't land. Known-pending ids first (they must be re-probed every probe tick, or an
-        // answer is never noticed and a waiting question falls off the board), then active ids,
-        // then job children, then the roots: a child's question is the one the tap wants to open.
-        val probing = LinkedHashSet<String>()
-        for (id in pendingAsks.keys) probing += id
-        for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) probing += id
-        for (job in jobs) if (SessionRules.rootOf(job.childId, parents) != null) probing += job.childId
+        // that didn't land. Known-pending ids first (sorted, so "the first eight" is stable; they
+        // must be re-probed every probe tick, or an answer is never noticed and a waiting question
+        // falls off the board), then the other candidates round-robin (brief folio-7d): active ids,
+        // job children and their roots, de-duplicated, ids with no resolved root skipped, sorted by
+        // id and picked up from where the last probe tick stopped. With N candidates and P pending,
+        // every candidate is asked at least once every ceil(N / (8 - P)) probe ticks; P >= 8 leaves
+        // the remaining pending ids unasked, and they keep their pending state.
+        val pendingFirst = pendingAsks.keys.sorted()
+        val candidateSet = LinkedHashSet<String>()
+        for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) candidateSet += id
+        for (job in jobs) if (SessionRules.rootOf(job.childId, parents) != null) candidateSet += job.childId
         for (id in seeds) {
             val root = SessionRules.rootOf(id, parents) ?: continue
-            probing += root
+            candidateSet += root
         }
+        candidateSet.removeAll(pendingAsks.keys)
+        val candidates = candidateSet.sorted()
+
         if (probesDue || index % PROBES_EVERY == 0) {
-            val probed = probing.take(PROBES_MAX)
+            val probed = ArrayList<String>(PROBES_MAX)
+            for (id in pendingFirst.take(PROBES_MAX)) probed += id
+            val slots = PROBES_MAX - probed.size
+            if (slots > 0 && candidates.isNotEmpty()) {
+                val take = minOf(slots, candidates.size)
+                var at = probeCursor % candidates.size
+                repeat(take) {
+                    probed += candidates[at]
+                    at = (at + 1) % candidates.size
+                }
+                // The next probe tick continues from here, wrapping: no session stays past the cap.
+                probeCursor = at
+            }
             // One value per id, collected by awaitAll: the probes run in parallel, so nothing is
             // written into a shared map from inside them (a lost concurrent write here used to drop
             // a waiting session from the board).
