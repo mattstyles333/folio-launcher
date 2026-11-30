@@ -31,6 +31,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,22 +48,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.launcher.FolioApp
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.VoidBlack
+import com.folio.launcher.update.UpdateController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
  * The bare home (rule F): what Folio shows when two starts in a row died before the real home was
- * up. A plain dark screen, a search field over the installed apps, and three ways out: normal mode,
- * Folio's system App info page, and the system Settings. It shares nothing with the normal tree
- * (rule E): no ViewModel, no prefs, no wallpaper, no network.
+ * up. A plain dark screen, a search field over the installed apps, and four ways out: the updater
+ * (rule 10), normal mode, Folio's system App info page, and the system Settings. It shares nothing
+ * with the normal tree (rule E): no ViewModel, no prefs, no wallpaper; only the updater touches the
+ * network, so a fixed release can be fetched and installed from here.
  */
 @Composable
 fun SafeModeHome() {
     val context = LocalContext.current
     val ledger = remember(context) { StartLedger(context) }
+    val updates = remember(context) { (context.applicationContext as? FolioApp)?.updates }
+    val updateStatus = updateStatus(updates)
     var query by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf(emptyList<BareApp>()) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -96,6 +102,11 @@ fun SafeModeHome() {
             fontSize = 14.sp,
             lineHeight = 19.sp,
         )
+        if (updateStatus.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            // Rule 10's status: the Settings row's plain words, so the button's outcome is visible.
+            Text(text = updateStatus, color = PrintMute, fontSize = 14.sp, lineHeight = 19.sp)
+        }
         Spacer(Modifier.height(18.dp))
 
         Row(
@@ -156,8 +167,32 @@ fun SafeModeHome() {
             Spacer(Modifier.height(8.dp))
             Text(text = line, color = PrintMute, fontSize = 14.sp, lineHeight = 19.sp)
         }
-        // Next brief: an "Update" action (the latest GitHub Release) goes first in this column.
+        // Rule 10: an explicit ask, whatever the mode is. Nothing verified in hand is checked for
+        // and downloaded at once; otherwise the same install function a hold uses runs. Every step
+        // is wrapped: nothing in the bare home may crash it.
         Spacer(Modifier.height(12.dp))
+        SafeModeAction("Update Folio") {
+            runCatching {
+                val controller = updates ?: return@runCatching
+                if (!controller.installAllowed()) {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.fromParts("package", context.packageName, null),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } else {
+                    val confirm = controller.takeConfirm()
+                    if (confirm != null) {
+                        // The system's one tap left from an earlier attempt: only a finger opens it.
+                        context.startActivity(confirm)
+                    } else {
+                        controller.updateNow()
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         SafeModeAction("Try normal mode") {
             // One failure is already counted, so a start that dies again comes straight back here.
             // A ledger that can't be written must not kill the process: that would just come back.
@@ -199,6 +234,14 @@ private fun SafeModeAction(label: String, onClick: () -> Unit) {
     ) {
         Text(label, fontSize = 16.sp)
     }
+}
+
+/** The bare home's update line, collected from the one updater the process already runs. */
+@Composable
+private fun updateStatus(controller: UpdateController?): String {
+    if (controller == null) return ""
+    val status by controller.status.collectAsState()
+    return status
 }
 
 /** Typed text filters the apps: a prefix match first, then anywhere in the label, both A–Z. */

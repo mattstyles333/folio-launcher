@@ -1,8 +1,12 @@
 package com.folio.launcher.update
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.os.Build
+import android.os.PowerManager
 import com.folio.hermes.telemetry.Telemetry
 import com.folio.launcher.BuildConfig
 import java.io.File
@@ -74,6 +78,20 @@ class UpdateController(context: Context) {
     /** The Updates row: its words, and what its tap and hold do (contract's "Settings row" list). */
     val row: StateFlow<UpdateRow> = _row
 
+    /** The bare home's status line (rule 10): the same plain words, without tap/hold instructions. */
+    private val _status = MutableStateFlow("")
+    val status: StateFlow<String> = _status
+
+    /**
+     * Rule 6's screen-off trigger: runtime-registered for as long as the process lives, since a
+     * manifest receiver never sees `ACTION_SCREEN_OFF`. Registered off the main thread, in [start].
+     */
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            runCatching { if (intent.action == Intent.ACTION_SCREEN_OFF) autoAttempt() }
+        }
+    }
+
     /**
      * Rule 9 at the first moment of the process: a stored attempt is judged by the installed
      * versionCode, then rule 11 clears what is stale. Nothing else may touch a session or the
@@ -81,6 +99,9 @@ class UpdateController(context: Context) {
      */
     fun start() {
         startup = scope.launch {
+            // Rule 6's trigger, for as long as this process lives (a manifest receiver never sees
+            // ACTION_SCREEN_OFF). Off the main thread, so start() adds nothing new to it.
+            runCatching { registerScreenOff() }
             gate.withLock {
                 runCatching { reconcile() }
                 runCatching { housekeeping() }
@@ -88,6 +109,20 @@ class UpdateController(context: Context) {
             publish()
         }
         publish()
+    }
+
+    /**
+     * Rule 6: the system broadcast only, never another app's; on Android 13+ the flag is explicit
+     * (NOT_EXPORTED, since a system broadcast still arrives and nothing else can spoof it).
+     */
+    private fun registerScreenOff() {
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            app.registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            app.registerReceiver(screenOffReceiver, filter)
+        }
     }
 
     /** Every resume, in the normal home, Settings or the bare home: today's check, if due (rule 3). */
@@ -104,10 +139,10 @@ class UpdateController(context: Context) {
         publish()
         if (snapshot.mode == UpdateMode.Off) return
         if (!UpdateRules.checkDue(snapshot.checkedDay, today())) return
-        // A verification already in hand needs no check; an install in flight needs no check.
-        if (snapshot.candidateReady) return
+        // An install in flight needs no check. A verified candidate is checked again (rule 6's
+        // 6 h only helps if a pulled release is noticed): today's answer keeps, replaces or drops it.
         if (snapshot.attemptedCode != 0) return
-        check(force = false)
+        check()
     }
 
     /** The row's tap (contract: cycles the mode, or asks the system for the one-time allow). */
@@ -120,11 +155,14 @@ class UpdateController(context: Context) {
     /** The row's hold: Update now (or try again), else Check now. */
     fun onHold() {
         when (_row.value.hold) {
-            UpdateHold.InstallNow -> runCatching { installNow() }
-            UpdateHold.CheckNow -> runCatching { check(force = true) }
+            UpdateHold.InstallNow -> runCatching { installRequested(UpdateTrigger.Manual) }
+            UpdateHold.CheckNow -> runCatching { check() }
             UpdateHold.None, null -> Unit
         }
     }
+
+    /** Rule 12: whether the one-time "install unknown apps" allow is in place (the bare home's tap). */
+    fun installAllowed(): Boolean = canInstall()
 
     /** The confirmation to start from the activity, if the system left one (rule 8). */
     fun takeConfirm(): Intent? {
@@ -154,6 +192,8 @@ class UpdateController(context: Context) {
         val snapshot = store.read()
         // A missing id, or one that isn't the attempt in flight: a stale session's status.
         if (sessionId == -1 || snapshot.sessionId == -1 || snapshot.sessionId != sessionId) return
+        // Rule 6: was this attempt the one automatic one for its versionCode?
+        val automatic = snapshot.autoAttemptCode != 0 && snapshot.autoAttemptCode == snapshot.attemptedCode
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 if (confirm != null) {
@@ -164,11 +204,13 @@ class UpdateController(context: Context) {
                     stopRefused = false
                     // The system wants one tap on its own sheet; the row offers it, never unprompted.
                     Telemetry.event("update.install", mapOf("result" to "pending"))
+                    if (automatic) autoEvent("pending")
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 // The process is about to be replaced: the next start judges it (rule 9).
                 Telemetry.event("update.install", mapOf("result" to "success"))
+                if (automatic) autoEvent("success")
             }
             else -> {
                 val failure = installFailureOf(status)
@@ -186,8 +228,15 @@ class UpdateController(context: Context) {
                     )
                 }
                 Telemetry.warn("update.install", null, mapOf("result" to failure.name.lowercase()))
+                if (automatic) autoEvent(failure.name.lowercase(), warn = true)
             }
         }
+    }
+
+    /** Rule 13 plus the automatic attempt's own code: never a version, a URL or a message. */
+    private fun autoEvent(result: String, warn: Boolean = false) {
+        val attrs = mapOf("result" to result)
+        if (warn) Telemetry.warn("update.auto", null, attrs) else Telemetry.event("update.auto", attrs)
     }
 
     /**
@@ -213,6 +262,8 @@ class UpdateController(context: Context) {
                         candidateVersion = "",
                         candidateReady = false,
                         candidateDigest = "",
+                        candidateCode = 0,
+                        firstSeen = emptyMap(),
                         failedKind = "",
                         failedText = "",
                         failedTag = "",
@@ -264,6 +315,38 @@ class UpdateController(context: Context) {
             }
         }
         clearInstalledCandidate()
+        noteCandidateSeen()
+    }
+
+    /**
+     * Rule 6: a candidate this build already has (a 2.5.4 store, say) has its first sighting
+     * recorded at the first start that sees it, so its 6 h starts now rather than never, and its
+     * archive's versionCode noted so the one-attempt marker has a key. A version-only key from an
+     * older build never matches: the wait restarts, the safe direction.
+     */
+    private fun noteCandidateSeen() {
+        val snapshot = store.read()
+        val version = snapshot.candidateVersion
+        val digest = snapshot.candidateDigest
+        if (!snapshot.candidateReady || version.isEmpty() || digest.isEmpty()) return
+        val key = UpdateRules.seenKey(version, digest)
+        val code = if (snapshot.candidateCode == 0) {
+            verifier.archiveFacts(File(updatesDir(), UpdateRules.assetName(version)))?.versionCode ?: 0
+        } else {
+            snapshot.candidateCode
+        }
+        val seen = if (snapshot.firstSeen.containsKey(key)) {
+            snapshot.firstSeen
+        } else {
+            snapshot.firstSeen + (key to System.currentTimeMillis())
+        }
+        if (seen == snapshot.firstSeen && code == snapshot.candidateCode) return
+        write {
+            it.copy(
+                firstSeen = UpdateRules.seenOnly(seen, version, digest),
+                candidateCode = if (code > 0) code else it.candidateCode,
+            )
+        }
     }
 
     /**
@@ -280,6 +363,8 @@ class UpdateController(context: Context) {
                 candidateVersion = "",
                 candidateReady = false,
                 candidateDigest = "",
+                candidateCode = 0,
+                firstSeen = emptyMap(),
                 failedKind = "",
                 failedText = "",
                 failedTag = "",
@@ -320,7 +405,7 @@ class UpdateController(context: Context) {
     }
 
     /** Rule 3: one read of `releases/latest`, then rule 4's candidate, download and verify (rule 5). */
-    private fun check(force: Boolean) {
+    private fun check() {
         if (job?.isActive == true) return
         val snapshot = try {
             store.read()
@@ -328,11 +413,10 @@ class UpdateController(context: Context) {
             return
         }
         if (snapshot.mode == UpdateMode.Off) return
-        if (!force && snapshot.candidateReady) return
         job = scope.launch {
             try {
                 startup?.join()
-                gate.withLock { checkLocked() }
+                gate.withLock { checkLocked(explicit = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -347,45 +431,118 @@ class UpdateController(context: Context) {
         }
     }
 
-    private suspend fun checkLocked() {
-        // Off may have been chosen while this waited for the gate: then it makes no request.
-        if (store.read().mode == UpdateMode.Off) return
+    private suspend fun checkLocked(explicit: Boolean) {
+        // Off may have been chosen while this waited for the gate: then it makes no request. The
+        // bare home's tap is an explicit ask and checks whatever the mode is (rule 10).
+        if (!explicit && store.read().mode == UpdateMode.Off) return
         currentCoroutineContext().ensureActive()
         transient = UpdatePhase.Checking
-        write { it.copy(failedKind = "", failedText = "") }
+        // A failed install's row stays (rule 6's one attempt is spent); a check's own failure is fresh.
+        write { snapshot ->
+            if (snapshot.keepInstallFailure()) snapshot else snapshot.copy(failedKind = "", failedText = "")
+        }
         val today = today()
         when (val latest = client.latest()) {
             is Latest.Failed -> {
-                // 403/429 and every other failure: tomorrow at the soonest (rule 3).
+                // 403/429 and every other failure: tomorrow at the soonest (rule 3). A ready
+                // candidate's row (or a failed install's) outlives a check that couldn't run.
                 Telemetry.warn("update.check_failed", null, checkAttrs(latest))
-                write { it.copy(checkedDay = today, failedKind = "check", failedText = "") }
+                write { snapshot ->
+                    if (snapshot.candidateReady) {
+                        snapshot.copy(checkedDay = today)
+                    } else {
+                        snapshot.copy(checkedDay = today, failedKind = "check", failedText = "")
+                    }
+                }
             }
             is Latest.Found -> handleRelease(latest, today)
         }
     }
 
+    /** A failed install's row outlives a check: its one attempt is spent, and a hold is the way back. */
+    private fun UpdateSnapshot.keepInstallFailure(): Boolean = failedKind == "install" && candidateReady
+
     private suspend fun handleRelease(latest: Latest.Found, today: Int) {
-        val version = UpdateRules.versionOfTag(latest.tag)
-        if (version == null) {
-            // A tag that isn't v<digits>.<digits>.<digits> is ignored (contract 2).
-            finishCheck(today, latest = null)
-            return
+        // Rules 2 and 4 in one pure decision: the tag's version, whether it is newer, its asset.
+        val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)
+        val snapshot = store.read()
+        // Rule 6's 6 h: a candidate is only kept while GitHub still names its tag with the same
+        // digest; a pulled or changed release is dropped here, before any screen-off can install it.
+        when (val verdict = UpdateRules.candidateVerdict(snapshot.candidateVersion, snapshot.candidateDigest, decision)) {
+            CandidateVerdict.Confirmed -> {
+                transient = null
+                write {
+                    it.copy(
+                        checkedDay = today,
+                        latestVersion = UpdateRules.versionOfTag(latest.tag) ?: it.latestVersion,
+                    )
+                }
+            }
+            is CandidateVerdict.Fetch -> {
+                dropCandidate()
+                noteSeen(verdict.version, verdict.asset.digest)
+                write { it.copy(checkedDay = today, latestVersion = verdict.version) }
+                downloadCandidate(verdict.version, verdict.asset, today)
+            }
+            CandidateVerdict.Unconfirmed -> when (decision) {
+                // A tag that isn't v<digits>.<digits>.<digits> is ignored (contract 2).
+                ReleaseDecision.Ignored -> finishCheck(today, latest = null)
+                is ReleaseDecision.Newest -> finishCheck(today, latest = decision.version)
+                is ReleaseDecision.Unusable -> {
+                    // Rule 4 needs the named asset with a digest; without one there is nothing to
+                    // download, and any candidate the newest release no longer confirms is dropped.
+                    Telemetry.warn("update.check_failed", null, mapOf("type" to "no_asset"))
+                    write {
+                        it.copy(
+                            checkedDay = today,
+                            latestVersion = decision.version,
+                            failedKind = "check",
+                            failedText = "",
+                            candidateVersion = "",
+                            candidateReady = false,
+                            candidateDigest = "",
+                            candidateCode = 0,
+                            firstSeen = emptyMap(),
+                        )
+                    }
+                    deleteStray(null)
+                }
+                // The candidate's tag is no longer the latest: another digest, or a tag below it.
+                is ReleaseDecision.Found -> finishCheck(today, latest = decision.version)
+            }
         }
-        if (!UpdateRules.isNewer(version, BuildConfig.VERSION_NAME)) {
-            finishCheck(today, latest = version)
-            return
+    }
+
+    /**
+     * Rule 6's pull: a candidate the newest release no longer confirms is dropped without a word,
+     * file and all, and no automatic attempt is spent on it.
+     */
+    private fun dropCandidate() {
+        val snapshot = store.read()
+        if (snapshot.candidateVersion.isEmpty() && !snapshot.candidateReady) return
+        write {
+            it.copy(
+                candidateVersion = "",
+                candidateReady = false,
+                candidateDigest = "",
+                candidateCode = 0,
+                firstSeen = emptyMap(),
+            )
         }
-        val asset = latest.assets.firstOrNull { it.name == UpdateRules.assetName(version) }
-        if (asset == null || !asset.digest.startsWith("sha256:", ignoreCase = true) ||
-            !asset.url.startsWith("https://", ignoreCase = true)
-        ) {
-            // Rule 4 needs the named asset with a digest; without one there is nothing to download.
-            Telemetry.warn("update.check_failed", null, mapOf("type" to "no_asset"))
-            write { it.copy(checkedDay = today, latestVersion = version, failedKind = "check", failedText = "") }
-            return
-        }
-        write { it.copy(checkedDay = today, latestVersion = version) }
-        if (store.read().failedTag == version && store.read().failedDay == today) {
+        deleteStray(null)
+    }
+
+    /** Rule 6: the first wall time this device saw that exact file; later sightings keep it. */
+    private fun noteSeen(version: String, digest: String) {
+        if (version.isEmpty() || digest.isEmpty()) return
+        val key = UpdateRules.seenKey(version, digest)
+        val snapshot = store.read()
+        if (snapshot.firstSeen.containsKey(key)) return
+        write { it.copy(firstSeen = it.firstSeen + (key to System.currentTimeMillis())) }
+    }
+
+    private suspend fun downloadCandidate(version: String, asset: ReleaseAsset, today: Int) {
+        if (UpdateRules.downloadTried(store.read().failedTag, store.read().failedDay, version, today)) {
             // Rule 5: a download that didn't check out isn't tried again that day.
             transient = null
             write { it.copy(failedKind = "download", failedText = "") }
@@ -432,6 +589,8 @@ class UpdateController(context: Context) {
                                     candidateVersion = version,
                                     candidateReady = true,
                                     candidateDigest = asset.digest,
+                                    candidateCode = verdict.archive.versionCode,
+                                    firstSeen = UpdateRules.seenOnly(it.firstSeen, version, asset.digest),
                                 )
                             }
                         }
@@ -451,6 +610,8 @@ class UpdateController(context: Context) {
                 candidateVersion = "",
                 candidateReady = false,
                 candidateDigest = "",
+                candidateCode = 0,
+                firstSeen = emptyMap(),
             )
         }
         deleteStray(null)
@@ -465,6 +626,8 @@ class UpdateController(context: Context) {
                 candidateVersion = "",
                 candidateReady = false,
                 candidateDigest = "",
+                candidateCode = 0,
+                firstSeen = emptyMap(),
                 failedKind = "",
                 failedText = "",
             )
@@ -472,18 +635,30 @@ class UpdateController(context: Context) {
         deleteStray(null)
     }
 
+    /** A verified candidate on disk: the one file an install ever reads. */
+    private data class ReadyCandidate(val version: String, val apk: File, val digest: String)
+
+    private fun readyCandidate(snapshot: UpdateSnapshot): ReadyCandidate? {
+        val version = snapshot.candidateVersion
+        if (!snapshot.candidateReady || version.isEmpty()) return null
+        val apk = File(updatesDir(), UpdateRules.assetName(version))
+        if (!apk.isFile) return null
+        return ReadyCandidate(version, apk, snapshot.candidateDigest)
+    }
+
     /** Rule 7: the same verify as the download (rules 4-5), then the session; repeatable. */
-    private fun installNow() {
+    private fun installRequested(trigger: UpdateTrigger) {
         if (job?.isActive == true) return
         val snapshot = try {
             store.read()
         } catch (e: Exception) {
             return
         }
-        val version = snapshot.candidateVersion
-        val apk = File(updatesDir(), UpdateRules.assetName(version))
-        if (!snapshot.candidateReady || version.isEmpty() || !apk.isFile) {
-            check(force = true)
+        if (!UpdateRules.modeAllows(snapshot.mode, trigger)) return
+        val ready = readyCandidate(snapshot)
+        if (ready == null) {
+            // A hold with nothing verified asks for a check (rule 7).
+            check()
             return
         }
         if (!canInstall()) {
@@ -493,7 +668,7 @@ class UpdateController(context: Context) {
         job = scope.launch {
             try {
                 startup?.join()
-                gate.withLock { installLocked(apk, version, snapshot.candidateDigest) }
+                gate.withLock { installLocked(ready.apk, ready.version, ready.digest, trigger) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -513,19 +688,124 @@ class UpdateController(context: Context) {
         }
     }
 
-    private suspend fun installLocked(apk: File, version: String, digest: String) {
+    /**
+     * Rule 6's trigger, straight from the screen-off broadcast: decided again under the gate, with
+     * the stored session's state, and silence is the answer whenever any condition is missing.
+     */
+    private fun autoAttempt() {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            try {
+                startup?.join()
+                gate.withLock { installIfAutomatic() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                autoEvent(e.javaClass.simpleName, warn = true)
+            } finally {
+                publish()
+            }
+        }
+    }
+
+    private suspend fun installIfAutomatic() {
+        val snapshot = store.read()
+        if (!UpdateRules.modeAllows(snapshot.mode, UpdateTrigger.Auto)) return
+        val ready = readyCandidate(snapshot) ?: return
+        if (!canInstall()) return
+        val alive = snapshot.sessionId != -1 && sessionInfo(snapshot.sessionId) != null
+        val now = System.currentTimeMillis()
+        val allowed = UpdateRules.autoInstall(
+            state = currentState(sessionAlive = alive),
+            now = now,
+            screenOff = true,
+            canInstall = canInstall(),
+        )
+        if (!allowed) return
+        // Rule 6's last ask, only for the automatic trigger: the candidate must still be GitHub's
+        // newest release with the same digest. A failure waits an hour, so a dead network cannot
+        // ask at every screen-off; nothing is burned and nothing installs either way.
+        if (!UpdateRules.autoAskAllowed(snapshot.autoAskFailedMs, now)) return
+        when (val latest = client.latest()) {
+            is Latest.Failed -> {
+                write { it.copy(autoAskFailedMs = System.currentTimeMillis()) }
+                return
+            }
+            is Latest.Found -> {
+                val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)
+                val confirmed =
+                    UpdateRules.candidateVerdict(ready.version, ready.digest, decision) == CandidateVerdict.Confirmed
+                write { it.copy(autoAskFailedMs = 0L) }
+                if (!confirmed) {
+                    // The answer is applied exactly as a daily check's would be (keep, replace or
+                    // drop the candidate); the automatic install does not happen.
+                    handleRelease(latest, today())
+                    return
+                }
+            }
+        }
+        // The defensive twin of the check inside the commit: never even create a session for it.
+        if (screenInteractive()) return
+        installLocked(ready.apk, ready.version, ready.digest, UpdateTrigger.Auto)
+    }
+
+    /**
+     * Rule 10: the bare home's explicit tap, whatever the mode is. Nothing verified is checked for
+     * and downloaded now, then the same install function runs; one ask, one check, one install.
+     */
+    fun updateNow() {
+        if (job?.isActive == true) return
+        if (!canInstall()) {
+            publish()
+            return
+        }
+        job = scope.launch {
+            try {
+                startup?.join()
+                gate.withLock {
+                    if (readyCandidate(store.read()) == null) checkLocked(explicit = true)
+                    val ready = readyCandidate(store.read())
+                    if (ready != null) {
+                        installLocked(ready.apk, ready.version, ready.digest, UpdateTrigger.Explicit)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Telemetry.warn("update.install", null, mapOf("result" to e.javaClass.simpleName))
+                write {
+                    it.copy(
+                        attemptedCode = 0,
+                        attemptedFromCode = 0,
+                        sessionId = -1,
+                        failedKind = "install",
+                        failedText = "the phone wouldn't start the install",
+                    )
+                }
+            } finally {
+                if (transient == UpdatePhase.Checking || transient == UpdatePhase.Downloading) {
+                    transient = null
+                }
+                publish()
+            }
+        }
+    }
+
+    private suspend fun installLocked(apk: File, version: String, digest: String, trigger: UpdateTrigger) {
         transient = null
         // A. The guards first: a hold cancelled by Off changes nothing at all, not even a session.
         currentCoroutineContext().ensureActive()
-        if (store.read().mode == UpdateMode.Off) return
+        if (!UpdateRules.modeAllows(store.read().mode, trigger)) return
         stopRefused = false
         // B. At most one live session of ours, ever: a stored one that is alive is only *stopped*
-        // by this hold; it is never abandoned and replaced in the same step.
+        // by this hold; it is never abandoned and replaced in the same step. The automatic trigger
+        // never stops anything: a live session is rule 6's "do nothing, silently".
         val stored = store.read()
         if (stored.sessionId != -1 && sessionInfo(stored.sessionId) != null) {
+            if (trigger == UpdateTrigger.Auto) return
             // Off or a cancel between the guards and the abandon: still nothing changes.
             currentCoroutineContext().ensureActive()
-            if (store.read().mode == UpdateMode.Off) return
+            if (!UpdateRules.modeAllows(store.read().mode, trigger)) return
             runCatching { app.packageManager.packageInstaller.abandonSession(stored.sessionId) }
             waiting = false
             installing = false
@@ -559,6 +839,7 @@ class UpdateController(context: Context) {
                 // No facts, no install (rule 5): the file is dropped and the tag waits for tomorrow.
                 apk.delete()
                 Telemetry.warn("update.verify_failed", null, mapOf("reason" to UpdateRules.verifyCode(verdict.problem)))
+                if (trigger == UpdateTrigger.Auto) autoEvent("verify", warn = true)
                 failedDownload(version, today())
                 return
             }
@@ -571,17 +852,27 @@ class UpdateController(context: Context) {
                 context.ensureActive()
                 val committed = installer.commit(apk) { sessionId ->
                     createdSessionId = sessionId
-                    // Note 3: Off, or a cancelled job, since the hold began: abandon, commit nothing.
-                    if (!context.isActive || store.read().mode == UpdateMode.Off) {
+                    // Note 3, and rule 6's last look at the screen: nothing may have changed since
+                    // the ask began — Off, a cancelled job, Automatic gone, or the screen back on.
+                    val stillAllowed = context.isActive &&
+                        UpdateRules.modeAllows(store.read().mode, trigger) &&
+                        (trigger != UpdateTrigger.Auto || !screenInteractive())
+                    if (!stillAllowed) {
                         stopped = true
                         false
                     } else {
-                        // Rule 6/9: the attempted versionCode is on disk before the session commits.
+                        // Rule 6/9: the attempted versionCode is on disk before the session commits;
+                        // for an automatic attempt that marker is the one attempt this code gets.
                         val marked = write {
                             it.copy(
                                 attemptedCode = archive.versionCode,
                                 attemptedFromCode = BuildConfig.VERSION_CODE,
                                 sessionId = sessionId,
+                                autoAttemptCode = if (trigger == UpdateTrigger.Auto) {
+                                    archive.versionCode
+                                } else {
+                                    it.autoAttemptCode
+                                },
                                 failedKind = "",
                                 failedText = "",
                             )
@@ -593,6 +884,7 @@ class UpdateController(context: Context) {
                 if (committed) {
                     installing = true
                     Telemetry.event("update.install", mapOf("result" to "committed"))
+                    if (trigger == UpdateTrigger.Auto) autoEvent("committed")
                 } else if (!stopped) {
                     val reason = if (storageRefused) {
                         "the phone's storage did not take the change"
@@ -604,6 +896,9 @@ class UpdateController(context: Context) {
                         null,
                         mapOf("result" to if (storageRefused) "storage" else "refused"),
                     )
+                    if (trigger == UpdateTrigger.Auto) {
+                        autoEvent(if (storageRefused) "storage" else "refused", warn = true)
+                    }
                     // D. Clear the marker only if it is this hold's own (or absent): with B/C no
                     // other session is live, and a marker for someone else is never cleared.
                     val now = store.read()
@@ -634,7 +929,7 @@ class UpdateController(context: Context) {
             pendingConfirm = null
             publish()
         } else {
-            check(force = false)
+            check()
         }
     }
 
@@ -663,52 +958,58 @@ class UpdateController(context: Context) {
         false
     }
 
-    private fun currentState(): UpdateState {
+    /** Rule 6's last look: true means the screen is on (or unreadable), so nothing installs. */
+    private fun screenInteractive(): Boolean = try {
+        app.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+    } catch (e: Exception) {
+        true
+    }
+
+    private fun currentState(sessionAlive: Boolean = false): UpdateState {
         val snapshot = try {
             store.read()
         } catch (e: Exception) {
             UpdateSnapshot()
-        }
-        val phase = when {
-            transient != null -> transient!!
-            pendingConfirm != null && snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() ->
-                UpdatePhase.PendingUserAction
-            installing -> UpdatePhase.Installing
-            stopRefused -> UpdatePhase.Stopping
-            waiting -> UpdatePhase.Waiting
-            snapshot.failedKind.isNotEmpty() -> UpdatePhase.Failed
-            snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() -> UpdatePhase.Ready
-            else -> UpdatePhase.Idle
         }
         return UpdateState(
             mode = snapshot.mode,
             installedVersionName = BuildConfig.VERSION_NAME,
             installedVersionCode = BuildConfig.VERSION_CODE,
             canInstall = canInstall(),
-            phase = phase,
+            phase = UpdateRules.phase(
+                transient = transient,
+                pendingConfirm = pendingConfirm != null,
+                installing = installing,
+                stopRefused = stopRefused,
+                waiting = waiting,
+                failedKind = snapshot.failedKind,
+                candidateReady = snapshot.candidateReady,
+                candidateVersion = snapshot.candidateVersion,
+            ),
             latestVersion = snapshot.latestVersion,
             candidateVersion = snapshot.candidateVersion,
-            failure = if (snapshot.failedKind.isEmpty()) {
-                null
-            } else {
-                UpdateFailure(
-                    kind = when (snapshot.failedKind) {
-                        "check" -> FailureKind.Check
-                        "download" -> FailureKind.Download
-                        else -> FailureKind.Install
-                    },
-                    reason = snapshot.failedText,
-                )
-            },
+            candidateReady = snapshot.candidateReady,
+            candidateCode = snapshot.candidateCode,
+            firstSeenMs = snapshot.firstSeen[UpdateRules.seenKey(snapshot.candidateVersion, snapshot.candidateDigest)] ?: 0L,
+            autoAttemptCode = snapshot.autoAttemptCode,
+            sessionAlive = sessionAlive,
+            failure = UpdateRules.failure(snapshot.failedKind, snapshot.failedText, snapshot.candidateReady),
             checkedToday = snapshot.checkedDay == today(),
         )
     }
 
     private fun publish() {
+        val state = currentState()
+        val now = System.currentTimeMillis()
         _row.value = try {
-            UpdateRules.row(currentState(), System.currentTimeMillis())
+            UpdateRules.row(state, now)
         } catch (e: Exception) {
             _row.value
+        }
+        _status.value = try {
+            UpdateRules.safeModeStatus(state, now)
+        } catch (e: Exception) {
+            _status.value
         }
     }
 
