@@ -903,17 +903,25 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
     /**
      * One question field, shown as 2.5.6 showed it and marked [PeekField.supported] only when it is
-     * one of the three shapes the card answers (folio-8-fix note 7, folio-8b note 6): a string
-     * (options, `custom` or free text), a multiselect with valid options, or a boolean. `when` or
-     * `options` present but not an array, a `type` that isn't a string, a `key` that isn't a
-     * non-empty string, a malformed option, `format`/`pattern`, any min/max constraint, or a
-     * numeric or external field makes it unsupported. Absent means the key is missing or JSON null.
+     * one of the three shapes the card answers (folio-8-fix note 7, folio-8b note 6, folio-8g): a
+     * string (options, `custom` or free text), a multiselect with valid options, or a boolean.
+     * `when` or `options` present but not an array, a `type` that isn't a string, a `key` that isn't
+     * a non-empty string, a `required` that isn't a JSON boolean, a malformed option,
+     * `format`/`pattern`, any min/max constraint, or a numeric or external field makes it
+     * unsupported. Absent means the key is missing or JSON null.
      */
     private fun JsonObject.toPeekField(): PeekField {
         val key = strictString("key").orEmpty()
         val title = string("title")?.trim().orEmpty().ifEmpty { key }
         val description = string("description")?.trim().orEmpty()
-        val required = bool("required")
+        // The raw tri-state (folio-8g): JSON true -> true, false -> false, absent/null -> null.
+        // Anything present but not a JSON boolean is a malformed shape, so the form is read-only.
+        val requiredElement = this["required"]
+        val requiredPresent = requiredElement != null && requiredElement !is JsonNull
+        val required = (requiredElement as? JsonPrimitive)
+            ?.takeIf { it !is JsonNull && !it.isString }
+            ?.booleanOrNull
+        val requiredMalformed = requiredPresent && required == null
         val custom = bool("custom")
         val whenElement = this["when"]
         val whenPresent = whenElement != null && whenElement !is JsonNull
@@ -935,7 +943,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             }
             else -> null
         }
-        val supported = key.isNotEmpty() && !whenMalformed && !conditional && !constrained && optionsValid &&
+        val supported = key.isNotEmpty() && !whenMalformed && !conditional && !constrained && !requiredMalformed &&
+            optionsValid &&
             when (type) {
                 // A numeric or external field, or any type not understood: shown, not answered.
                 null -> false
