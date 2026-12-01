@@ -55,7 +55,11 @@ fun SessionsBoard(
         Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(
+                    WindowInsetsSides.Top + WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                ),
+            )
             .semantics { paneTitle = "The pass" },
     ) {
         Row(
@@ -79,7 +83,9 @@ fun SessionsBoard(
             )
         }
         LazyColumn(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {

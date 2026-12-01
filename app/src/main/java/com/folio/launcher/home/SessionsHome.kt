@@ -606,9 +606,9 @@ private fun FinishedAgo(clock: State<Long>, readAtMs: Long, finishedMs: Long, co
 }
 
 /**
- * A text whose words come from the ticker, read in the layout phase (brief sh-2a, as the pull is
- * read in draw): a tick re-lays this leaf out and repaints it, and the rows, the header and the
- * board around it are never recomposed. The layout it measures is the layout it draws.
+ * A text whose words come from the ticker, read in the layout and draw phases, never in
+ * composition (brief sh-2a, the rule the sheet's pull follows): a tick re-lays this leaf out and
+ * repaints it, and the rows, the header and the board around it are never recomposed.
  */
 @Composable
 private fun TickedText(
