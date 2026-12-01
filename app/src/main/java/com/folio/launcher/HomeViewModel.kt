@@ -157,6 +157,14 @@ class HomeViewModel(
     /** When the last board landed (elapsedRealtime): an unreachable link keeps that board 60 s. */
     private var openCodeOkAt: Long? = null
 
+    /**
+     * True while home is the sessions pass (brief sh-2a): the last board and the moment it was read
+     * are then kept for as long as OpenCode stays configured, however long the link is down, so the
+     * pass can say "last seen 34s ago" instead of going blank. Print style keeps today's 60 s rule.
+     */
+    @Volatile
+    private var sessionsHome = false
+
     /** The client for the saved address and password, so its parent cache outlives one read. */
     private var openCodeClient: OpenCodeClient? = null
 
@@ -1380,8 +1388,9 @@ class HomeViewModel(
         if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
         // A board outlives a stop only inside the 60 s hold: older than that, it goes before the
         // first read, so home doesn't show yesterday's sessions while the link is being re-read.
+        // The sessions pass keeps it across a stop instead (brief sh-2a): it says how old it is.
         val okAt = openCodeOkAt
-        if (okAt == null || SystemClock.elapsedRealtime() - okAt > OPENCODE_HOLD_MS) {
+        if (!sessionsHome && (okAt == null || SystemClock.elapsedRealtime() - okAt > OPENCODE_HOLD_MS)) {
             openCodeOkAt = null
             extra.update { it.copy(openCode = null, openCodeReadAtMs = 0L) }
         }
@@ -1422,12 +1431,15 @@ class HomeViewModel(
 
     /**
      * A read that failed, however it failed: the link is [OpenCodeLink.Unreachable] and the last
-     * board is held 60 s after the last Ok one, then let go (contract §3). One function on purpose:
-     * a tick that throws must not leave its board on home forever.
+     * board is held 60 s after the last Ok one, then let go (contract §3). In the sessions style it
+     * is never let go while OpenCode stays configured (brief sh-2a): the pass keeps its rows and
+     * their read time and dims them. One function on purpose: a tick that throws must not leave its
+     * board on home forever.
      */
     private fun openCodeFailed() {
         val okAt = openCodeOkAt
-        val held = okAt != null && SystemClock.elapsedRealtime() - okAt <= OPENCODE_HOLD_MS
+        val keep = sessionsHome
+        val held = keep || (okAt != null && SystemClock.elapsedRealtime() - okAt <= OPENCODE_HOLD_MS)
         extra.update {
             it.copy(
                 openCodeLink = OpenCodeLink.Unreachable,
@@ -1658,6 +1670,7 @@ class HomeViewModel(
         } else {
             HomeStyle.Print
         }
+        sessionsHome = homeStyle == HomeStyle.Sessions
 
         return HomeUiState(
             apps = apps,
