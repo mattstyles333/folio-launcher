@@ -767,7 +767,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     when (val status = conn.responseCode) {
                         in 200..299 -> readBody(conn, label, boardTick)
                         401 -> Reply.Unauthorized
-                        404 -> Reply.Gone
+                        404 -> {
+                            // A connect check must say which status it got, as any other gives
+                            // (brief folio-13): 404 is a status the server answered, not silence.
+                            if (boardTick) lastFail = mapOf("call" to label, "http_status" to "404")
+                            Reply.Gone
+                        }
                         else -> {
                             // Kept for the one event [noteLink] may send, never sent from here: a
                             // 5 s poll would report a dead server every few seconds.
