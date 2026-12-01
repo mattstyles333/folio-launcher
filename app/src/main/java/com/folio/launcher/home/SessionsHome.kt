@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -36,12 +37,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -205,12 +210,11 @@ private fun PassHeader(
  */
 @Composable
 private fun LastSeenText(clock: State<Long>, readAtMs: Long) {
-    Text(
-        text = if (readAtMs > 0L) passSeen(clock.value - readAtMs) else "OpenCode unreachable",
-        style = PassCapsStyle,
-        color = PrintMute,
-        maxLines = 1,
-    )
+    // TalkBack gets a still label, not a number that changes every second.
+    val spoken = if (readAtMs > 0L) "OpenCode hasn't answered for a while" else "OpenCode is unreachable"
+    TickedText(clock, PassCapsStyle, PrintMute, spoken) { now ->
+        if (readAtMs > 0L) passSeen(now - readAtMs) else "OpenCode unreachable"
+    }
 }
 
 /** "2 NEED YOU · 3 RUNNING · 4 DONE": a zero group is left out, digits in Monospace. */
@@ -590,24 +594,51 @@ internal fun MoreRow(label: String, spoken: String, onTap: () -> Unit) {
     }
 }
 
-/** The ticking wait or run: only this text recomposes on a tick, never the list around it. */
+/** The ticking wait or run. */
 @Composable
 private fun PassTimerText(clock: State<Long>, readAtMs: Long, sinceMs: Long, color: Color) {
-    Text(
-        text = passTimer(passAgeMs(clock.value, readAtMs, sinceMs)),
-        style = PassTimerStyle,
-        color = color,
-        maxLines = 1,
-    )
+    TickedText(clock, PassTimerStyle, color) { now -> passTimer(passAgeMs(now, readAtMs, sinceMs)) }
 }
 
 @Composable
 private fun FinishedAgo(clock: State<Long>, readAtMs: Long, finishedMs: Long, color: Color) {
-    Text(
-        text = passAgo(passAgeMs(clock.value, readAtMs, finishedMs)),
-        style = PassTimerStyle,
-        color = color,
-        maxLines = 1,
+    TickedText(clock, PassTimerStyle, color) { now -> passAgo(passAgeMs(now, readAtMs, finishedMs)) }
+}
+
+/**
+ * A text whose words come from the ticker, read in the layout phase (brief sh-2a, as the pull is
+ * read in draw): a tick re-lays this leaf out and repaints it, and the rows, the header and the
+ * board around it are never recomposed. The layout it measures is the layout it draws.
+ */
+@Composable
+private fun TickedText(
+    clock: State<Long>,
+    style: TextStyle,
+    color: Color,
+    spoken: String? = null,
+    text: (Long) -> String,
+) {
+    val measurer = rememberTextMeasurer()
+    Box(
+        Modifier
+            .then(
+                if (spoken == null) {
+                    Modifier
+                } else {
+                    Modifier.clearAndSetSemantics { contentDescription = spoken }
+                },
+            )
+            .layout { _, _ ->
+                // The leaf's size follows its words: a wider hour still fits the row.
+                val laid = measurer.measure(text(clock.value), style, maxLines = 1)
+                layout(laid.size.width, laid.size.height) { }
+            }
+            .drawWithCache {
+                // And the paint follows them from the draw phase: a tick that keeps the same width
+                // (Monospace's whole point) still repaints, and nothing upstream recomposes.
+                val laid = measurer.measure(text(clock.value), style, maxLines = 1)
+                onDrawBehind { drawText(laid, color = color) }
+            },
     )
 }
 
