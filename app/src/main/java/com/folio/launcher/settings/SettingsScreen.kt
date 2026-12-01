@@ -115,8 +115,9 @@ fun SettingsScreen(
     Column(
         Modifier
             .fillMaxSize()
-            // Under the Hidden apps picker the rows are out of reach for TalkBack and Switch Access too.
-            .then(if (hiddenOpen) Modifier.clearAndSetSemantics { } else Modifier)
+            // Under the Hidden apps picker or the OpenCode form the rows are out of reach for
+            // TalkBack and Switch Access too (brief folio-13c).
+            .then(if (hiddenOpen || openCodeForm) Modifier.clearAndSetSemantics { } else Modifier)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 28.dp),

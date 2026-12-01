@@ -43,21 +43,45 @@ data class PeekFetch(val link: OpenCodeLink, val data: PeekData?, val gone: Bool
  * the server's; nothing here holds an address, a password or a body.
  */
 sealed interface ConnectCheck {
-    /** The server answered and the board was read: [summary] is the line the row itself shows. */
-    data class Ok(val summary: String) : ConnectCheck
+    /** 200 and a JSON object carrying a `data` object: the address answered as OpenCode. */
+    data object Ok : ConnectCheck
 
     /** 401: the password is wrong or changed. */
     data object Unauthorized : ConnectCheck
 
+    /** 200, but the body isn't an OpenCode active map (a proxy's login page, say). */
+    data object NotOpenCode : ConnectCheck
+
     /** Any other status the server answered with. */
     data class Status(val code: Int) : ConnectCheck
 
-    /** No answer at all (timeout, DNS, TLS), or an answer that isn't a board. */
+    /** No answer at all (timeout, DNS, TLS). */
     data object Unreachable : ConnectCheck
 }
 
 /** What Settings' connect form opens with (brief folio-13): the saved address, and a saved password. */
 data class OpenCodeSaved(val address: String, val passwordSet: Boolean)
+
+/**
+ * The newest Settings connect attempt (brief folio-13c). Connect starts one and keeps its id;
+ * Cancel, Disconnect and closing the form bump the newest synchronously, and
+ * `HomeViewModel.connectOpenCode` checks its own id immediately before it writes anything — so a
+ * slow check that answers after the form moved on saves and restarts nothing.
+ */
+object OpenCodeAttempt {
+    private val newest = java.util.concurrent.atomic.AtomicLong(0)
+
+    /** Starts an attempt and returns its id: only the newest may save. */
+    fun begin(): Long = newest.incrementAndGet()
+
+    /** Makes every attempt begun so far dead (Cancel, Disconnect, dismissal). */
+    fun abort() {
+        newest.incrementAndGet()
+    }
+
+    /** True while [attempt] is still the newest; asked right before the save and the restart. */
+    fun isCurrent(attempt: Long): Boolean = newest.get() == attempt
+}
 
 /**
  * What Settings' connect form shows after one Connect (brief folio-13): always something. Nothing
@@ -76,11 +100,20 @@ sealed interface OpenCodeConnectResult {
     /** 401: nothing was saved, so the saved pair (if any) is untouched. */
     data object RefusedPassword : OpenCodeConnectResult
 
+    /** 200 but not an OpenCode active map (a proxy's page, say): nothing was saved. */
+    data object NotOpenCode : OpenCodeConnectResult
+
     /** No answer at all: [host] is the one to check, never the whole address or the password. */
     data class Unreachable(val host: String) : OpenCodeConnectResult
 
     /** The server answered with another status: nothing was saved. */
     data class Status(val code: Int) : OpenCodeConnectResult
+
+    /** The new pair couldn't be written to the phone: nothing changed and the old poll still runs. */
+    data object SaveFailed : OpenCodeConnectResult
+
+    /** A newer attempt (Cancel, Disconnect, another Connect) made this one dead: nothing to show. */
+    data object Cancelled : OpenCodeConnectResult
 }
 
 /**
@@ -243,32 +276,60 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /**
-     * One check for Settings' connect form (brief folio-13), before anything is saved: the same
-     * first tick [fetch] reads, so a right password gets the row's own summary line back. It writes
-     * no link state and sends no telemetry — the caller builds this client for the check alone and
-     * throws it away — and it says which way it failed: a 401 is [ConnectCheck.Unauthorized], any
-     * other status the server answered is [ConnectCheck.Status], and no answer at all (or an answer
-     * that isn't a board) is [ConnectCheck.Unreachable]. Nothing here holds the password.
+     * One check for Settings' connect form (brief folio-13c): a single `GET /api/session/active`
+     * with the typed values, not a board tick — no `lastFail`, no caches, no telemetry, nothing
+     * shared with the poll. [ConnectCheck.Ok] only for a 200 whose body is a JSON object carrying a
+     * `data` object (empty or not); a 200 that is anything else [ConnectCheck.NotOpenCode]; a 401
+     * [ConnectCheck.Unauthorized]; any other status [ConnectCheck.Status]; no answer at all
+     * [ConnectCheck.Unreachable]. Nothing here holds the password.
      */
-    suspend fun connect(): ConnectCheck = withContext(Dispatchers.IO) {
+    suspend fun connectCheck(): ConnectCheck = withContext(Dispatchers.IO) {
         if (base.isEmpty() || password.isEmpty()) return@withContext ConnectCheck.Unreachable
-        val fetch = try {
-            tick()
+        val conn = try {
+            open(ACTIVE)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: AuthFailure) {
-            return@withContext ConnectCheck.Unauthorized
-        } catch (e: ReadFailure) {
-            // request() kept the last non-2xx status it saw; a parse or a timeout kept none.
-            return@withContext when (val code = lastFail?.get("http_status")?.toIntOrNull()) {
-                null -> ConnectCheck.Unreachable
-                401 -> ConnectCheck.Unauthorized
-                else -> ConnectCheck.Status(code)
-            }
         } catch (e: Exception) {
             return@withContext ConnectCheck.Unreachable
         }
-        ConnectCheck.Ok(fetch.board?.summary.orEmpty())
+        try {
+            when (val status = conn.responseCode) {
+                401 -> ConnectCheck.Unauthorized
+                200 -> when (val body = readBody(conn, "active", boardTick = false)) {
+                    is Reply.Body -> if (isActiveMap(body.text)) ConnectCheck.Ok else ConnectCheck.NotOpenCode
+                    else -> ConnectCheck.NotOpenCode
+                }
+                else -> ConnectCheck.Status(status)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ConnectCheck.Unreachable
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * One best-effort normal board fetch for the form's success line, after [connectCheck] said Ok
+     * (brief folio-13c): the row's own summary, or null when it couldn't read (the form then says
+     * only "Connected."). No link state and no telemetry: the caller throws this client away.
+     */
+    suspend fun summaryOnce(): String? = withContext(Dispatchers.IO) {
+        if (base.isEmpty() || password.isEmpty()) return@withContext null
+        try {
+            tick().board?.summary
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** True when [body] is a JSON object with a `data` object: what `/api/session/active` answers. */
+    private fun isActiveMap(body: String): Boolean {
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return false
+        return root["data"] is JsonObject
     }
 
     /**
@@ -767,12 +828,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     when (val status = conn.responseCode) {
                         in 200..299 -> readBody(conn, label, boardTick)
                         401 -> Reply.Unauthorized
-                        404 -> {
-                            // A connect check must say which status it got, as any other gives
-                            // (brief folio-13): 404 is a status the server answered, not silence.
-                            if (boardTick) lastFail = mapOf("call" to label, "http_status" to "404")
-                            Reply.Gone
-                        }
+                        404 -> Reply.Gone
                         else -> {
                             // Kept for the one event [noteLink] may send, never sent from here: a
                             // 5 s poll would report a dead server every few seconds.

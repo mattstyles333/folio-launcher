@@ -34,6 +34,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -42,17 +46,22 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.launcher.data.OpenCodeAttempt
 import com.folio.launcher.data.OpenCodeConnectResult
 import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.ui.PrintInk
+import com.folio.launcher.ui.VoidBlack
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Settings' OpenCode form (brief folio-13): an address and a password, and a Connect that checks
  * both against the server before anything is saved and then says what happened — inside the form,
- * for every outcome, so a tap never does nothing. The fields take the system's long-press paste;
- * nothing here reads the clipboard, and the typed password lives only in this composition.
+ * for every outcome, so a tap never does nothing. It is an opaque sheet over Settings (brief
+ * folio-13c): the rows underneath are out of reach by touch, and Settings clears its semantics
+ * while it is open. The fields take the system's long-press paste; nothing here reads the
+ * clipboard, and the typed password lives only in this composition.
  */
 @Composable
 fun OpenCodeConnectForm(
@@ -67,6 +76,8 @@ fun OpenCodeConnectForm(
     var address by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordSaved by remember { mutableStateOf(false) }
+    // Either value saved: Disconnect goes, even for an address left without a password.
+    var savedAnything by remember { mutableStateOf(false) }
     var revealed by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     // Set on Ok for the 1.5 s the summary line is read: no second check, no second save.
@@ -74,6 +85,9 @@ fun OpenCodeConnectForm(
     var addressError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var noticeOk by remember { mutableStateOf(false) }
+    // The check on its way (brief folio-13c): Cancel and closing cancel it synchronously, and the
+    // attempt is marked dead so an answer that lands afterwards saves nothing.
+    var checkJob by remember { mutableStateOf<Job?>(null) }
     val addressFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
@@ -82,10 +96,14 @@ fun OpenCodeConnectForm(
         val saved = onLoad()
         address = saved.address
         passwordSaved = saved.passwordSet
+        savedAnything = saved.address.isNotEmpty() || saved.passwordSet
     }
 
-    // The typed password dies with this composable: closing the form drops it from the composition.
+    // The typed password dies with this composable, and so does any check still in flight.
     fun close() {
+        checkJob?.cancel()
+        checkJob = null
+        OpenCodeAttempt.abort()
         password = ""
         onDismiss()
     }
@@ -95,7 +113,7 @@ fun OpenCodeConnectForm(
         addressError = null
         notice = null
         checking = true
-        scope.launch {
+        checkJob = scope.launch {
             when (val result = onConnect(address, password)) {
                 is OpenCodeConnectResult.Connected -> {
                     checking = false
@@ -122,6 +140,11 @@ fun OpenCodeConnectForm(
                     notice = "OpenCode refused that password."
                     passwordFocus.requestFocus()
                 }
+                OpenCodeConnectResult.NotOpenCode -> {
+                    checking = false
+                    noticeOk = false
+                    notice = "That address answered, but not as OpenCode. Check the address."
+                }
                 is OpenCodeConnectResult.Unreachable -> {
                     checking = false
                     noticeOk = false
@@ -132,7 +155,14 @@ fun OpenCodeConnectForm(
                     noticeOk = false
                     notice = "OpenCode answered ${result.code}. Check the address."
                 }
+                OpenCodeConnectResult.SaveFailed -> {
+                    checking = false
+                    noticeOk = false
+                    notice = "Couldn't save that on the phone."
+                }
+                OpenCodeConnectResult.Cancelled -> Unit
             }
+            checkJob = null
         }
     }
 
@@ -141,7 +171,8 @@ fun OpenCodeConnectForm(
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.9f))
+            // Opaque: nothing of Settings shows through (brief folio-13c).
+            .background(VoidBlack)
             // Hit-testing stops here, so a tap can't reach the Settings rows underneath.
             .pointerInput(Unit) {}
             .statusBarsPadding()
@@ -166,6 +197,7 @@ fun OpenCodeConnectForm(
 
             FormLabel("Address")
             FormField(
+                label = "Address",
                 value = address,
                 onValueChange = {
                     address = it
@@ -178,12 +210,18 @@ fun OpenCodeConnectForm(
             )
             addressError?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, color = accent, fontSize = 13.sp)
+                Text(
+                    it,
+                    color = accent,
+                    fontSize = 13.sp,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
             Spacer(Modifier.height(20.dp))
 
             FormLabel("Password")
             FormField(
+                label = "Password",
                 value = password,
                 onValueChange = { password = it },
                 placeholder = if (passwordSaved) "Saved" else "Server password",
@@ -233,7 +271,7 @@ fun OpenCodeConnectForm(
                     fontSize = 16.sp,
                     modifier = Modifier.clickable { close() },
                 )
-                if (passwordSaved) {
+                if (savedAnything) {
                     Text(
                         "Disconnect",
                         color = PrintInk.copy(alpha = 0.7f),
@@ -252,6 +290,7 @@ fun OpenCodeConnectForm(
                     it,
                     color = if (noticeOk) accent else PrintInk,
                     fontSize = 15.sp,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
         }
@@ -266,6 +305,7 @@ private fun FormLabel(text: String) {
 
 @Composable
 private fun FormField(
+    label: String,
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -288,7 +328,9 @@ private fun FormField(
             modifier = Modifier
                 .weight(1f)
                 .padding(vertical = 14.dp)
-                .focusRequester(focus),
+                .focusRequester(focus)
+                // The drawn label above is not the field's own name for TalkBack (brief folio-13c).
+                .semantics { contentDescription = label },
             singleLine = true,
             textStyle = TextStyle(color = PrintInk, fontSize = 16.sp),
             cursorBrush = SolidColor(accent),
