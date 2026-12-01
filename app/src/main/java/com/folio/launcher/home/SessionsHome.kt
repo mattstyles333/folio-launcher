@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -865,6 +866,10 @@ private fun FinishedAgo(clock: State<Long>, readAtMs: Long, finishedMs: Long, co
  * A text whose words come from the ticker, read in the layout and draw phases, never in
  * composition (brief sh-2a, the rule the sheet's pull follows): a tick re-lays this leaf out and
  * repaints it, and the rows, the header and the board around it are never recomposed.
+ *
+ * The layout step's own [TextLayoutResult] is kept and the draw paints exactly that (brief sh-2g
+ * note A): the draw modifier is outside the layout modifier, so nothing is ever measured against a
+ * size an unmeasured or zero node reported.
  */
 @Composable
 private fun TickedText(
@@ -875,6 +880,8 @@ private fun TickedText(
     text: (Long) -> String,
 ) {
     val measurer = rememberTextMeasurer()
+    // The result the layout step reported, for the draw step to paint unchanged.
+    val laid = remember { mutableStateOf<TextLayoutResult?>(null) }
     Box(
         Modifier
             .then(
@@ -884,30 +891,30 @@ private fun TickedText(
                     Modifier.clearAndSetSemantics { contentDescription = spoken }
                 },
             )
-            .clipToBounds()
-            .layout { _, constraints ->
+            // A draw modifier outside the layout modifier: its size is the laid-out text's size
+            // (the coordinator it wraps), and it draws the very result that size was reported for.
+            .drawBehind {
+                laid.value?.let { drawText(it, color = color) }
+            }
+            .layout { measurable, constraints ->
                 // The leaf's size follows its words, inside the width the row gives it (brief sh-2f
                 // note 4): an hour wider than its room ellipsises instead of pushing the row apart.
-                val laid = measurer.measure(
+                // Only a finite, non-negative width may bound the measure (brief sh-2g (ii)).
+                val result = measurer.measure(
                     text = text(clock.value),
                     style = style,
                     overflow = TextOverflow.Ellipsis,
                     maxLines = 1,
-                    constraints = Constraints(maxWidth = constraints.maxWidth),
+                    constraints = if (constraints.hasBoundedWidth) {
+                        Constraints(maxWidth = constraints.maxWidth)
+                    } else {
+                        Constraints()
+                    },
                 )
-                layout(laid.size.width, laid.size.height) { }
-            }
-            .drawWithCache {
-                // And the paint follows them from the draw phase: a tick that keeps the same width
-                // (Monospace's whole point) still repaints, and nothing upstream recomposes.
-                val laid = measurer.measure(
-                    text = text(clock.value),
-                    style = style,
-                    overflow = TextOverflow.Ellipsis,
-                    maxLines = 1,
-                    constraints = Constraints(maxWidth = size.width.toInt()),
-                )
-                onDrawBehind { drawText(laid, color = color) }
+                laid.value = result
+                // The box wraps nothing, but it is still measured and placed inside the text's box.
+                val inner = measurable.measure(Constraints())
+                layout(result.size.width, result.size.height) { inner.place(0, 0) }
             },
     )
 }

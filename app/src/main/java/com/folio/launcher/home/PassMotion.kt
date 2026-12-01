@@ -234,15 +234,19 @@ internal class PassTicketMotion {
             stampAt = readAtMs
             return
         }
-        if (readAtMs == readAt) return
+        // What is drawn now is what the next read is ranked against, on every composition (brief
+        // sh-2g note B): a plan that shows fewer tickets between two reads must not leave the old
+        // list behind, or a ticket already hidden would ghost at the next read. Only the departure
+        // detection waits for a new read.
         val before = previous
         val beforeLines = previousLines
+        previous = shown
+        previousLines = lines
+        if (readAtMs == readAt) return
         // A gap this long is stale even when the poll never said so: treat it as a fresh baseline.
         val resumed = readAt > 0L && readAtMs - readAt >= PASS_STALE_MS
         val ids = shown.map { it.rootId }.toSet()
         readAt = readAtMs
-        previous = shown
-        previousLines = lines
 
         // A ticket that came back within the hold cancels its departure.
         departing.removeAll { it.session.rootId in ids }
