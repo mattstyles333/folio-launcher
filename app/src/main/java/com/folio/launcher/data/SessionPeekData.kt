@@ -453,6 +453,13 @@ data class PeekData(
     val project: String,
     /** The newest assistant message's text, shaped for the card. */
     val said: String = "",
+    /**
+     * The same newest assistant text *before* [PeekText.plain] flattened it (brief cb-1b): fences,
+     * headings and all, capped at [PeekText.MAX_SAID_MARKDOWN_CHARS]. Only [said] reaches the peek
+     * card; the car board reads this one because a fenced block is only a block while its fences
+     * are still there. Empty when there is no such message.
+     */
+    val saidMarkdown: String = "",
     /** The message GET didn't land, so the card says so instead of "Nothing said yet." */
     val saidFailed: Boolean = false,
     /** Pending questions and permissions, in the order the card shows them. */
@@ -494,6 +501,11 @@ data class SessionPeek(
     val loading: Boolean = true,
     val failed: Boolean = false,
     val said: String = "",
+    /**
+     * The last message before [PeekText.plain] flattened it (brief cb-1b): the car board's copy,
+     * so a fenced block can still be dropped whole for one "[code]". The card itself reads [said].
+     */
+    val saidMarkdown: String = "",
     val saidFailed: Boolean = false,
     val asks: List<PeekAsk> = emptyList(),
     val asksFailed: Boolean = false,
@@ -536,6 +548,9 @@ object PeekText {
     /** A part is shaped from this much of it at most: enough for a card, and no regex sees more. */
     const val MAX_PART_CHARS = 8000
 
+    /** The pre-[plain] text the car board reads is capped here, with the same ellipsis (brief cb-1b). */
+    const val MAX_SAID_MARKDOWN_CHARS = 4000
+
     /** One ask's block of text is capped here, with [MORE_IN_OPENCODE] saying the rest is in the app. */
     const val MAX_ASK_CHARS = 4000
     const val MORE_IN_OPENCODE = "… more in OpenCode"
@@ -557,6 +572,26 @@ object PeekText {
             .joinToString("\n\n")
             .trim()
         return if (said.isEmpty()) NOTHING_SAID else clip(said)
+    }
+
+    /**
+     * The newest assistant message's text parts as they were written, fences included (brief cb-1b):
+     * the same parts, per-part bound and join as [lastSaid], capped at [MAX_SAID_MARKDOWN_CHARS] in
+     * total with the same ellipsis. [lastSaid] is this after [plain]; a reader that must see a
+     * fenced block as a block (the car board's "[code]") reads this one. Empty when the newest
+     * assistant message has no text part.
+     */
+    fun lastSaidMarkdown(messages: List<PeekMessage>): String {
+        val newest = messages.firstOrNull { it.type.equals("assistant", ignoreCase = true) }
+            ?: return ""
+        return newest.parts
+            .asSequence()
+            .filter { it.type.equals("text", ignoreCase = true) }
+            .map { prefix(it.text, MAX_PART_CHARS) }
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+            .trim()
+            .let { clip(it, MAX_SAID_MARKDOWN_CHARS) }
     }
 
     /** Markdown as plain text: fences lose their marker lines, links keep their words. */

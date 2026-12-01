@@ -203,11 +203,15 @@ fun CarBoard(
     // In memory only, at most [PEEK_CACHE_MAX] entries, and the whole map dies with the board.
     val saidCache = remember { LinkedHashMap<String, String>() }
     val peek = state.peek
-    LaunchedEffect(peek?.openId, peek?.readAtMs, peek?.said) {
+    LaunchedEffect(peek?.openId, peek?.readAtMs, peek?.saidMarkdown, peek?.said) {
         val read = peek ?: return@LaunchedEffect
-        if (read.loading || read.saidFailed || read.said.isEmpty()) return@LaunchedEffect
-        if (saidCache[read.openId] != read.said) {
-            saidCache[read.openId] = read.said
+        if (read.loading || read.saidFailed) return@LaunchedEffect
+        // The board's copy comes from the pre-plain() text (brief cb-1b), so a fence is still a
+        // fence and the whole block can go for one "[code]"; no message text at all keeps the card's.
+        val shaped = CarBoardPlan.lastSaid(read.saidMarkdown).ifEmpty { read.said }
+        if (shaped.isEmpty()) return@LaunchedEffect
+        if (saidCache[read.openId] != shaped) {
+            saidCache[read.openId] = shaped
             while (saidCache.size > PEEK_CACHE_MAX) {
                 val oldest = saidCache.keys.firstOrNull() ?: break
                 saidCache.remove(oldest)
@@ -425,7 +429,8 @@ private fun SessionPage(
     val saidFailed = peek != null && (peek.failed || peek.saidFailed)
     val said = when {
         saidFailed -> CarBoardPlan.NOT_READ
-        peek != null && !peek.loading -> peek.said.ifEmpty { CarBoardPlan.READING }
+        peek != null && !peek.loading ->
+            CarBoardPlan.lastSaid(peek.saidMarkdown).ifEmpty { peek.said.ifEmpty { CarBoardPlan.READING } }
         cachedSaid.isNotEmpty() -> cachedSaid
         else -> CarBoardPlan.READING
     }
