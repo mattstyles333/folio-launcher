@@ -201,6 +201,16 @@ class HomeViewModel(
     /** Every card gets a new token, so an answer can only write back to the card it came from. */
     private var peekSerial = 0L
 
+    /**
+     * The finished run an open card was showing when it opened (brief sh-1f note 8): the card's own
+     * token, the root and that run's finish. A card opened on a live or asking row has none, so a
+     * finish it never showed can never be marked read through it.
+     */
+    private var peekSeen: PeekSeen? = null
+
+    /** One card's finished run: which card, and the pair [markSeen] takes. */
+    private data class PeekSeen(val token: Long, val rootId: String, val finishedMs: Long)
+
     /** Where one answer came from: its card instance, and the server it was built for. */
     private data class AnswerTicket(
         val token: Long,
@@ -899,7 +909,7 @@ class HomeViewModel(
      */
     fun openSession(host: Context, sessionId: String) {
         OpenCodeApp.open(host, sessionId)
-        extra.value.peek?.rootId?.let { markBoardSeen(it) }
+        extra.value.peek?.let { markPeekSeen(it.token) }
     }
 
     /**
@@ -921,10 +931,14 @@ class HomeViewModel(
         }
     }
 
-    /** Marks the board's finished run for [rootId] seen, when this board has one. */
-    private fun markBoardSeen(rootId: String) {
-        val finishedMs = extra.value.openCode?.all?.firstOrNull { it.rootId == rootId }?.finishedMs ?: return
-        markSeen(rootId, finishedMs)
+    /**
+     * Marks the run the open card showed as read (brief sh-1f notes 8 and 9): the pair captured at
+     * the tap, and only for the card that captured it — never the root's latest finish.
+     */
+    private fun markPeekSeen(token: Long) {
+        val seen = peekSeen ?: return
+        if (seen.token != token) return
+        markSeen(seen.rootId, seen.finishedMs)
     }
 
     /**
@@ -938,6 +952,10 @@ class HomeViewModel(
         val installed = runCatching {
             OpenCodeApp.installed(app.packageManager) != null
         }.getOrDefault(false)
+        val token = ++peekSerial
+        // The run this card is about (brief sh-1f note 8): the finish the board showed at the tap,
+        // never whatever finishes while the card is open.
+        peekSeen = session.finishedMs?.let { PeekSeen(token, session.rootId, it) }
         extra.update {
             it.copy(
                 peek = SessionPeek(
@@ -948,7 +966,7 @@ class HomeViewModel(
                     sinceMs = session.sinceMs,
                     openInstalled = installed,
                     readAtMs = System.currentTimeMillis(),
-                    token = ++peekSerial,
+                    token = token,
                 ),
             )
         }
@@ -959,6 +977,7 @@ class HomeViewModel(
     fun closePeek() {
         peekJob?.cancel()
         peekJob = null
+        peekSeen = null
         extra.update { if (it.peek == null) it else it.copy(peek = null) }
     }
 
@@ -1297,8 +1316,8 @@ class HomeViewModel(
                         )
                     }
                 }
-                // Brief sh-1, behaviour 8: a peek read that landed means that session was read.
-                markBoardSeen(opened.rootId)
+                // Brief sh-1f note 9: only a read that shows the run's reply marks it read.
+                if (!data.saidFailed) markPeekSeen(opened.token)
             }
             // As the poll handles it: a refused password stops the reads until it is pasted again.
             OpenCodeLink.Unauthorized -> {
@@ -1458,7 +1477,7 @@ class HomeViewModel(
             forgetOpenCode()
             return@withLock false
         }
-        val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch()
+        val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch(prefs.openCodeAskTimes)
         // A paste while the read was on its way has its own first tick: this one's rows are
         // another server's now.
         val latest = prefsStore.data.first()
@@ -1473,6 +1492,11 @@ class HomeViewModel(
                 // is old news. Written once; a session that finishes after it can be unread.
                 if (latest.openCodeSeenBaseline == 0L) {
                     prefsStore.update { it.copy(openCodeSeenBaseline = System.currentTimeMillis()) }
+                }
+                // Brief sh-1f note 3: an ask's time is settled once and kept, so a restart never
+                // re-reads a newer one; only a changed map is written.
+                if (fetch.askTimes.isNotEmpty()) {
+                    prefsStore.update { it.copy(openCodeAskTimes = fetch.askTimes) }
                 }
                 val pair = prefs.openCodeUrl to prefs.openCodePassword
                 extra.update {

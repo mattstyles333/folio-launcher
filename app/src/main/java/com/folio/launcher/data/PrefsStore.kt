@@ -87,6 +87,11 @@ data class Prefs(
     val openCodeSeen: Map<String, Long> = emptyMap(),
     /** When the board's groups were first computed; a finish before it counts as read (brief sh-1). */
     val openCodeSeenBaseline: Long = 0L,
+    /**
+     * Settled ask timestamps, ask id (form or permission id) → ms (brief sh-1f note 3): the first
+     * resolution is kept so a restart can't re-read a newer time and make an old ask look fresh.
+     */
+    val openCodeAskTimes: Map<String, Long> = emptyMap(),
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */
     val diagnostics: Boolean = true,
 ) {

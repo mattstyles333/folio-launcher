@@ -206,6 +206,18 @@ object SessionRules {
             val known = oldestJob[root]
             if (known == null || started < known) oldestJob[root] = started
         }
+        // Brief sh-1f note 6: the sessions under each root that are actually running — the active
+        // map and the running jobs' children, never a job's parent (an idle subagent that has a
+        // running grandchild is not itself running).
+        val actuallyRunning = LinkedHashSet<String>()
+        actuallyRunning += activeIds
+        for (job in jobs) actuallyRunning += job.childId
+        val runningUnder = HashMap<String, Int>()
+        for (id in actuallyRunning) {
+            val root = rootOf(id, parents) ?: continue
+            if (root == id || root !in rows) continue
+            runningUnder[root] = (runningUnder[root] ?: 0) + 1
+        }
 
         val all = ArrayList<BoardSession>()
         val railRows = ArrayList<BoardSession>()
@@ -233,7 +245,7 @@ object SessionRules {
                     state = state,
                     sinceMs = sinceMs,
                     project = projectOf(row),
-                    runningChildren = asked.count { it != row.id },
+                    runningChildren = runningUnder[row.id] ?: 0,
                     askKind = asker?.second?.kind,
                     askHeadline = asker?.second?.headline,
                     askCount = asker?.second?.count ?: 0,
@@ -317,9 +329,12 @@ object SessionRules {
                     val afterBaseline = baselineMs > 0L && finishedMs >= baselineMs
                     val seenHere = seen[session.rootId] == finishedMs
                     val seenElsewhere = session.viewedMs?.let { it >= finishedMs } == true
-                    val unread = afterBaseline && !seenHere && !seenElsewhere
+                    val seen = seenHere || seenElsewhere
+                    val unread = afterBaseline && !seen
+                    // Brief sh-1f note 7: a failed row keeps its 24 hours until it is actually seen
+                    // (here or elsewhere); the baseline only stops it counting as unread.
                     val window = when {
-                        session.state == SessionState.Failed && unread -> FAILED_WINDOW_MS
+                        session.state == SessionState.Failed -> if (seen) READ_WINDOW_MS else FAILED_WINDOW_MS
                         unread -> UNREAD_WINDOW_MS
                         else -> READ_WINDOW_MS
                     }

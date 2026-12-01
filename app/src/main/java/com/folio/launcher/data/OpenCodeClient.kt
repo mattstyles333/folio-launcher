@@ -30,8 +30,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
-/** What one read of the OpenCode server found: a board, or why there isn't one. */
-data class SessionFetch(val link: OpenCodeLink, val board: SessionBoard?)
+/**
+ * What one read of the OpenCode server found: a board, or why there isn't one — and, when an ask's
+ * timestamp was settled this tick, the map the store should now keep (brief sh-1f note 3).
+ */
+data class SessionFetch(
+    val link: OpenCodeLink,
+    val board: SessionBoard?,
+    val askTimes: Map<String, Long> = emptyMap(),
+)
 
 /**
  * What one peek read found: the text and asks it shows, why there aren't any, or that the session
@@ -188,10 +195,14 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private val pendingAsks = HashMap<String, PendingAsk>()
 
     /**
-     * When a form's ask was raised, by form id (brief sh-1 amendment 1): the tool part's own
-     * `time.created`, read once when the ask is first seen, never paged for, never read twice.
+     * The asks whose better timestamp is still owed (brief sh-1f note 1), by the session the ask
+     * sits on: a question's tool-part `time.created` is looked up on a later tick, in parallel with
+     * the probes, never before the board of the tick that first saw it. One attempt each.
      */
-    private val askCreated = HashMap<String, Long>()
+    private val pendingLookups = HashMap<String, AskLookup>()
+
+    /** Ask ids whose one timestamp lookup has run: a lookup is never repeated (brief sh-1f note 3). */
+    private val attemptedLookups = HashSet<String>()
 
     /**
      * Where the last probe tick stopped in the sorted candidates (brief folio-7d). With more running
@@ -274,16 +285,18 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /**
      * One tick: the active map and the in-flight jobs, the roots list when contract §3's budget
      * calls for it, the GETs rule 1 needs, then the forms and permissions of the working sessions
-     * (on the first tick and every third). Every outcome is a value; nothing throws out of here but
-     * cancellation, and an address or password not set makes no request at all.
+     * (on the first tick and every third). [knownAskTimes] is the store's settled ask timestamps
+     * (ask id → ms, brief sh-1f note 3): an ask found there is never looked up again, and a new
+     * settlement comes back in [SessionFetch.askTimes]. Every outcome is a value; nothing throws
+     * out of here but cancellation, and an address or password not set makes no request at all.
      */
-    suspend fun fetch(): SessionFetch = withContext(Dispatchers.IO) {
+    suspend fun fetch(knownAskTimes: Map<String, Long> = emptyMap()): SessionFetch = withContext(Dispatchers.IO) {
         if (base.isEmpty() || password.isEmpty()) {
             lastLink = OpenCodeLink.NotSet
             return@withContext SessionFetch(OpenCodeLink.NotSet, null)
         }
         val outcome = try {
-            tick()
+            tick(knownAskTimes)
         } catch (e: CancellationException) {
             // Folio stopped, or a new poll replaced this one: not a failure, and nothing to report.
             throw e
@@ -341,7 +354,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     suspend fun summaryOnce(): String? = withContext(Dispatchers.IO) {
         if (base.isEmpty() || password.isEmpty()) return@withContext null
         try {
-            tick().board?.summary
+            tick(emptyMap()).board?.summary
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -693,10 +706,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
     }
 
-    private suspend fun tick(): SessionFetch {
+    private suspend fun tick(knownAskTimes: Map<String, Long>): SessionFetch {
         val index = reads
         reads++
         lastFail = null
+        /** The settled ask timestamps (ask id → ms): the store's, plus this tick's settlements. */
+        val askTimes = HashMap(knownAskTimes)
         /** Rule 1's child → parent edges this tick: null is a root, absent is unresolved. */
         val parents = HashMap<String, String?>()
         val gate = Semaphore(MAX_IN_FLIGHT)
@@ -776,6 +791,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         // stopped, deleted, or its job ended — so it is forgotten before the probe list is built.
         // Every other known-pending id stays pending until a probe OF THAT ID finds no ask.
         pendingAsks.keys.retainAll(ids)
+        // An ask nobody is waiting on any more has no timestamp to look up (brief sh-1f note 1).
+        pendingLookups.keys.retainAll(pendingAsks.keys)
 
         // Contract §3: probe the working sessions and the roots they roll up to, at most 8 sessions,
         // at most 4 requests in flight, on the first and every 3rd tick — and again after a pass
@@ -809,9 +826,11 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             probeCursor = plan.candidateCursor
             // One value per id, collected by awaitAll: the probes run in parallel, so nothing is
             // written into a shared map from inside them (a lost concurrent write here used to drop
-            // a waiting session from the board).
-            val answers = coroutineScope {
-                plan.ids.map { id ->
+            // a waiting session from the board). A timestamp owed from an earlier tick is looked up
+            // here too, beside the probes and under the same gate (brief sh-1f note 1) — never on
+            // the tick that first saw the ask, whose board goes out without it.
+            val (answers, lookedUp) = coroutineScope {
+                val probes = plan.ids.map { id ->
                     async {
                         val form = gate.withPermit { get("/api/session/$id/form", "form") }
                         val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
@@ -819,7 +838,23 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         if (form is Reply.Unauthorized || permission is Reply.Unauthorized) throw AuthFailure()
                         id to askOf(form, permission)
                     }
-                }.awaitAll()
+                }
+                val times = pendingLookups.map { (id, lookup) ->
+                    async { id to toolCreated(id, lookup.tool, gate) }
+                }
+                probes.awaitAll() to times.awaitAll()
+            }
+            // A landed lookup replaces the provisional row time and settles the ask; one that found
+            // nothing settles it on the row time it already shows (brief sh-1f notes 1 and 3).
+            for ((id, created) in lookedUp) {
+                val lookup = pendingLookups.remove(id) ?: continue
+                if (attemptedLookups.size >= PARENT_CACHE_MAX) attemptedLookups.clear()
+                attemptedLookups += lookup.askId
+                val current = pendingAsks[id] ?: continue
+                if (current.askId != lookup.askId) continue
+                val settled = created?.takeIf { it > 0L } ?: current.sinceMs
+                if (settled > 0L) askTimes[lookup.askId] = settled
+                if (settled != current.sinceMs) pendingAsks[id] = current.copy(sinceMs = settled)
             }
             // Only the ids asked this tick are judged: one that had no ask is answered and
             // forgotten, and a known-pending id that didn't fit the pass was not asked, so it
@@ -828,18 +863,36 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 val previous = pendingAsks[id]
                 if (ask == null) {
                     pendingAsks.remove(id)
+                    pendingLookups.remove(id)
                     continue
                 }
-                // Brief sh-1, behaviour 5 and amendment 1: the ask's kind, headline and count are
-                // the probe's own; its timestamp is settled once, at first sight, and kept while
-                // that same ask stays pending.
+                val sameAsk = previous != null && previous.askId == ask.askId
+                // Brief sh-1f note 3: a time the store already settled is never looked up again.
+                val known = askTimes[ask.askId]?.takeIf { it > 0L }
                 val sinceMs = when {
-                    previous == null || previous.askId != ask.askId -> askSince(id, ask, rows, parents, gate)
-                    else -> previous.sinceMs
+                    known != null -> known
+                    sameAsk -> previous.sinceMs
+                    // Brief sh-1f note 2: the asking session's own row, never its root's.
+                    else -> rowUpdated(id, rows)
+                }
+                if (known == null) {
+                    val better = ask.kind == AskKind.Question && ask.tool != null && ask.askId.isNotEmpty()
+                    if (better && ask.askId !in attemptedLookups) {
+                        // Owed: the board goes out with the row time, the tool time lands later.
+                        pendingLookups[id] = AskLookup(ask.askId, ask.tool)
+                    } else if (!better && ask.askId.isNotEmpty() && sinceMs > 0L) {
+                        // Nothing better exists: the row's time is the ask's time, kept for good.
+                        askTimes[ask.askId] = sinceMs
+                    }
                 }
                 pendingAsks[id] = PendingAsk(
                     kind = ask.kind,
-                    headline = ask.headline ?: previous?.headline,
+                    headline = if (sameAsk && previous?.kind == ask.kind) {
+                        ask.headline ?: previous?.headline
+                    } else {
+                        // Brief sh-1f note 5b: a headline never carries to another ask or kind.
+                        ask.headline
+                    },
                     sinceMs = sinceMs,
                     askId = ask.askId,
                     count = ask.count,
@@ -850,7 +903,14 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         // Every known-pending id, probed this tick or not: skipping a probe keeps a waiting
         // question on the board rather than dropping it for a tick.
         val pending = HashMap(pendingAsks)
-
+        val nowMs = System.currentTimeMillis()
+        // Brief sh-1f note 3: the settled times are kept by the store, pruned to asks still pending
+        // or younger than a day, and handed back only when they differ from what it already has.
+        val pendingAskIds = pendingAsks.values.mapTo(HashSet()) { it.askId }
+        val stored = askTimes.filter { (askId, ms) ->
+            askId.isNotEmpty() && ms > 0L &&
+                (askId in pendingAskIds || SessionRules.ageMs(nowMs, ms) < SessionRules.SEEN_KEEP_MS)
+        }
         return SessionFetch(
             OpenCodeLink.Ok,
             SessionRules.board(
@@ -859,10 +919,11 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 jobs = jobs,
                 parents = parents,
                 pending = pending,
-                nowMs = System.currentTimeMillis(),
+                nowMs = nowMs,
                 fetchedAtElapsedMs = SystemClock.elapsedRealtime(),
                 rootsFull = rootsFull,
             ),
+            askTimes = if (stored == knownAskTimes) emptyMap() else stored,
         )
     }
 
@@ -1347,9 +1408,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         val fields = (form["fields"] as? JsonArray).orEmpty()
             .mapNotNull { it as? JsonObject }
             .filterNot { it.bool("hidden") }
-        val header = fields.firstOrNull()?.let { field ->
-            field.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: field.strictString("key")
-        }
+        // Brief sh-1f note 5a: the first question's own header, else the form's title. A field with
+        // only a key (`q0`) is not a headline.
+        val header = fields.firstOrNull()?.string("title")?.trim()?.takeIf { it.isNotEmpty() }
         val headline = header ?: form.string("title")
         val toolPart = (form["metadata"] as? JsonObject)
             ?.get("tool")
@@ -1378,37 +1439,17 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /**
-     * When a newly seen ask was raised (brief sh-1 amendment 1), never "now": a question form whose
-     * metadata names its tool part takes that part's `time.created`, read once per ask with one GET
-     * of the session's newest assistant message and cached by form id; anything else — a permission,
-     * a part not in that one message (never paged for), a read that failed — falls back to the
-     * session row's updatedMs as read now, and a row nobody knows is 0 (the board shows no time).
+     * The tool part's `time.created` from the session's newest assistant message, or null (brief
+     * sh-1 amendment 1, sh-1f notes 1 and 4): one GET, never a page, beside the probes and under
+     * the same gate. A 401 here is a 401 like any other, so the read stops as it does elsewhere.
      */
-    private suspend fun askSince(
-        id: String,
-        ask: AskSummary,
-        rows: Map<String, SessionRow>,
-        parents: Map<String, String?>,
-        gate: Semaphore,
-    ): Long {
-        val tool = ask.tool
-        if (ask.kind == AskKind.Question && tool != null && ask.askId.isNotEmpty()) {
-            askCreated[ask.askId]?.let { return it }
-            val created = toolCreated(id, tool, gate)
-            if (created != null && created > 0L) {
-                if (askCreated.size >= PARENT_CACHE_MAX) askCreated.clear()
-                askCreated[ask.askId] = created
-                return created
-            }
-        }
-        return rowUpdated(id, rows, parents)
-    }
-
-    /** The tool part's `time.created` from the session's newest assistant message, or null. */
     private suspend fun toolCreated(sessionId: String, tool: ToolRef, gate: Semaphore): Long? {
         val reply = gate.withPermit { get("/api/session/$sessionId/message?$LAST_ASSISTANT", "message") }
-        if (reply !is Reply.Body) return null
-        return runCatching { toolPartCreated(reply.text, tool) }.getOrNull()
+        return when (reply) {
+            is Reply.Body -> runCatching { toolPartCreated(reply.text, tool) }.getOrNull()
+            Reply.Unauthorized -> throw AuthFailure()
+            else -> null
+        }
     }
 
     private fun toolPartCreated(body: String, tool: ToolRef): Long? {
@@ -1428,12 +1469,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         return null
     }
 
-    /** The session row's updatedMs, else the row of the root it rolls up to, else 0. */
-    private fun rowUpdated(id: String, rows: Map<String, SessionRow>, parents: Map<String, String?>): Long {
-        rows[id]?.updatedMs?.takeIf { it > 0L }?.let { return it }
-        val root = SessionRules.rootOf(id, parents) ?: return 0L
-        return rows[root]?.updatedMs?.takeIf { it > 0L } ?: 0L
-    }
+    /**
+     * The asking session's own updatedMs as this read saw it (brief sh-1f note 2): the id the ask
+     * sits on, never the root's — the root's is only the ask's when the ask is on the root. 0 when
+     * that row isn't in this read, and then the board shows no waiting time.
+     */
+    private fun rowUpdated(id: String, rows: Map<String, SessionRow>): Long =
+        rows[id]?.updatedMs?.takeIf { it > 0L } ?: 0L
 
     /** A headline is one line of at most [SessionRules.ASK_HEADLINE_MAX] characters. */
     private fun capHeadline(text: String?): String? {
@@ -1454,6 +1496,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
     /** The tool part a question form's metadata names: its message, and the part itself. */
     private data class ToolRef(val messageId: String, val partId: String)
+
+    /** An ask whose better timestamp a later tick still owes (brief sh-1f note 1). */
+    private data class AskLookup(val askId: String, val tool: ToolRef)
 
     companion object {
         private const val AUTH_USER = "opencode"
