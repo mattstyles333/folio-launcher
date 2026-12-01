@@ -44,8 +44,9 @@ import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
-import com.folio.launcher.data.OpenCodeClient
+import com.folio.launcher.data.OpenCodeConnectResult
 import com.folio.launcher.data.OpenCodeLink
+import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.Ranking
 import com.folio.launcher.search.AppPicker
@@ -71,11 +72,11 @@ fun SettingsScreen(
     onClearOpenRouterKey: () -> Unit,
     /** Out of credit, tapped with no new key on the clipboard (topped up since): try the saved key again. */
     onRetryOpenRouterKey: () -> Unit = {},
-    /** Settings' OpenCode row: an https address, false if the clipboard text isn't one. */
-    onSetOpenCodeAddress: (String) -> Boolean = { false },
-    onSetOpenCodePassword: (String) -> Unit = {},
-    /** Both set and not refused: a tap asks again with the saved password. */
-    onRetryOpenCode: () -> Unit = {},
+    /** Settings' OpenCode form: what it opens with — the saved address, and whether a password is saved. */
+    onOpenCodeSaved: suspend () -> OpenCodeSaved,
+    /** Settings' OpenCode form: one check before anything is saved; its result is what the form shows. */
+    onConnectOpenCode: suspend (address: String, password: String) -> OpenCodeConnectResult,
+    /** Settings' OpenCode form, Disconnect: both go, and so does the poll. */
     onClearOpenCode: () -> Unit = {},
     /** The Updates row's status text (the update package's UpdateRules.row). */
     updateText: String = "",
@@ -88,27 +89,8 @@ fun SettingsScreen(
     // A pasted key leaves the clipboard once it's saved, not before: one OpenRouter refuses, or a
     // check cut short, stays there to paste again (OpenRouter shows a key only once).
     var pendingKey by remember { mutableStateOf<String?>(null) }
-    // OpenCode: a clipboard that wasn't an https address, and an address just saved (the prefs
-    // state catches up a frame later; until then the row would ask for the address again).
-    var openCodeBadAddress by remember { mutableStateOf(false) }
-    var openCodeAddressPasted by remember { mutableStateOf(false) }
-    // The password just pasted: it leaves the clipboard once OpenCode has read it, as Jev's key
-    // does above, and stays there when the check is refused so it can be pasted again.
-    var openCodePasswordPasted by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.openCodeLink) {
-        val password = openCodePasswordPasted ?: return@LaunchedEffect
-        when (state.openCodeLink) {
-            OpenCodeLink.Ok -> {
-                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                val clip = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-                // Only while the clip is still that password: anything copied since stays.
-                if (clip != null && clip.trim() == password) clipboard.clearPrimaryClip()
-                openCodePasswordPasted = null
-            }
-            OpenCodeLink.Checking -> Unit
-            else -> openCodePasswordPasted = null
-        }
-    }
+    // The OpenCode form (brief folio-13): an address and a password, checked before they're saved.
+    var openCodeForm by remember { mutableStateOf(false) }
     LaunchedEffect(state.brain) {
         val key = pendingKey ?: return@LaunchedEffect
         when (state.brain) {
@@ -128,13 +110,14 @@ fun SettingsScreen(
             .distinctBy { it.packageName }
             .sortedWith(compareBy(Ranking.labelOrder()) { it.label })
     }
-    BackHandler(enabled = !hiddenOpen, onBack = onBack)
+    BackHandler(enabled = !hiddenOpen && !openCodeForm, onBack = onBack)
     Box(Modifier.fillMaxSize().background(VoidBlack)) {
     Column(
         Modifier
             .fillMaxSize()
-            // Under the Hidden apps picker the rows are out of reach for TalkBack and Switch Access too.
-            .then(if (hiddenOpen) Modifier.clearAndSetSemantics { } else Modifier)
+            // Under the Hidden apps picker or the OpenCode form the rows are out of reach for
+            // TalkBack and Switch Access too (brief folio-13c).
+            .then(if (hiddenOpen || openCodeForm) Modifier.clearAndSetSemantics { } else Modifier)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 28.dp),
@@ -243,52 +226,17 @@ fun SettingsScreen(
                 // Cleared from the clipboard once the check has saved it (above): the key lives only in Prefs then.
                 if (pasted) pendingKey = text.trim()
             }
-            // Own server, own password: the address is read from the clipboard first, then the
-            // password; a hold forgets both. Same tap as Jev's row above.
+            // Own server, own password: a tap opens the form, which checks both before saving them.
             SettingsRow(
                 "OpenCode",
-                when {
-                    openCodeBadAddress -> "That isn't an https address"
-                    !openCodeAddressPasted && !state.openCodeAddressSet ->
-                        "Copy your OpenCode address (https://...), then tap."
-                    state.openCodeLink == OpenCodeLink.NotSet ->
-                        "Address saved. Copy the server password, then tap."
-                    state.openCodeLink == OpenCodeLink.Checking -> "Checking..."
-                    state.openCodeLink == OpenCodeLink.Ok -> state.openCodeSummary
-                    state.openCodeLink == OpenCodeLink.Unauthorized ->
-                        "OpenCode refused that password. Copy it again, then tap."
-                    else -> "Your OpenCode isn't answering."
+                when (state.openCodeLink) {
+                    OpenCodeLink.NotSet -> "Not set up. Tap to connect."
+                    OpenCodeLink.Checking -> "Checking..."
+                    OpenCodeLink.Ok -> state.openCodeSummary
+                    OpenCodeLink.Unauthorized -> "Password refused. Tap to fix."
+                    OpenCodeLink.Unreachable -> "Not answering. Tap to check."
                 },
-                onLongClick = {
-                    openCodeBadAddress = false
-                    openCodeAddressPasted = false
-                    onClearOpenCode()
-                },
-            ) {
-                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                // The clip's own text only, as the Jev row above: never a URI clip's stream.
-                val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)?.text?.toString().orEmpty()
-                if (OpenCodeClient.parseAddress(text) != null) {
-                    // An https address is always the address, whatever the row was asking for;
-                    // a different one takes the saved password with the old host.
-                    openCodeAddressPasted = onSetOpenCodeAddress(text)
-                    openCodeBadAddress = !openCodeAddressPasted
-                } else if (text.contains("://")) {
-                    // A scheme that isn't https, or a URL with a path: never a password.
-                    openCodeBadAddress = true
-                } else if (text.isNotBlank()) {
-                    onSetOpenCodePassword(text)
-                    openCodePasswordPasted = text.trim()
-                    openCodeBadAddress = false
-                } else if (
-                    state.openCodeLink != OpenCodeLink.NotSet &&
-                    state.openCodeLink != OpenCodeLink.Unauthorized
-                ) {
-                    // Nothing to paste and both saved: ask again with the password already kept.
-                    onRetryOpenCode()
-                }
-            }
+            ) { openCodeForm = true }
             SettingsRow(
                 "Hidden apps",
                 if (hiddenApps.isEmpty()) {
@@ -356,6 +304,15 @@ fun SettingsScreen(
                 if (hiddenApps.size <= 1) hiddenOpen = false
             },
             onDismiss = { hiddenOpen = false },
+        )
+    }
+    if (openCodeForm) {
+        OpenCodeConnectForm(
+            accent = state.accent,
+            onLoad = onOpenCodeSaved,
+            onConnect = onConnectOpenCode,
+            onDisconnect = onClearOpenCode,
+            onDismiss = { openCodeForm = false },
         )
     }
     }

@@ -247,9 +247,8 @@ class MainActivity : ComponentActivity() {
                             onSetOpenRouterKey = viewModel::setOpenRouterKey,
                             onClearOpenRouterKey = { viewModel.clearOpenRouterKey() },
                             onRetryOpenRouterKey = { viewModel.retryOpenRouterKey() },
-                            onSetOpenCodeAddress = viewModel::setOpenCodeAddress,
-                            onSetOpenCodePassword = viewModel::setOpenCodePassword,
-                            onRetryOpenCode = { viewModel.retryOpenCode() },
+                            onConnectOpenCode = viewModel::connectOpenCode,
+                            onOpenCodeSaved = viewModel::savedOpenCode,
                             onClearOpenCode = { viewModel.clearOpenCode() },
                             updateText = updateRow.text,
                             onUpdateTap = {

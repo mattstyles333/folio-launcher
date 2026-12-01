@@ -14,6 +14,7 @@ import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AnswerOutcome
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
+import com.folio.launcher.data.ConnectCheck
 import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.FolioBuzz
@@ -22,8 +23,11 @@ import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OnboardingStep
 import com.folio.launcher.data.OpenCodeApp
+import com.folio.launcher.data.OpenCodeAttempt
 import com.folio.launcher.data.OpenCodeClient
+import com.folio.launcher.data.OpenCodeConnectResult
 import com.folio.launcher.data.OpenCodeLink
+import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.data.OpenRouter
 import com.folio.launcher.data.PeekAnswer
 import com.folio.launcher.data.PeekAnswerResult
@@ -677,42 +681,71 @@ class HomeViewModel(
         viewModelScope.launch { prefsStore.update { it.copy(openRouterKey = "") } }
     }
 
-    /** Settings' OpenCode row: an https address (scheme, host and optional port). False if it isn't one. */
-    fun setOpenCodeAddress(text: String): Boolean {
-        val url = OpenCodeClient.parseAddress(text) ?: return false
-        viewModelScope.launch {
-            val saved = prefsStore.data.first().openCodeUrl
-            // A new host can't be read with the old password: forget it, and its board, and ask again.
-            val moved = saved.isNotEmpty() && saved != url
-            prefsStore.update { prefs ->
-                if (moved) prefs.copy(openCodeUrl = url, openCodePassword = "") else prefs.copy(openCodeUrl = url)
-            }
-            if (moved) {
+    /**
+     * Settings' OpenCode form, on Connect (brief folio-13c): trims the address and the password,
+     * then one check against that server with the typed values BEFORE anything is saved. An empty
+     * password keeps the saved one only for the address it was saved with; a check that answers
+     * Ok has its pair written first, and only then does the old poll go and the new one start, so
+     * a failed write leaves the old connection as it was. Every call starts an attempt
+     * ([OpenCodeAttempt]) and writes only while it is still the newest: Cancel, Disconnect or
+     * closing the form make it dead, so a slow check that answers afterwards returns
+     * [OpenCodeConnectResult.Cancelled] and touches nothing. The password is never logged,
+     * returned or put in an exception.
+     */
+    suspend fun connectOpenCode(address: String, password: String): OpenCodeConnectResult {
+        val attempt = OpenCodeAttempt.begin()
+        val url = OpenCodeClient.parseAddress(address) ?: return OpenCodeConnectResult.BadAddress
+        val saved = prefsStore.data.first()
+        val typed = password.trim()
+        // "Leave it empty to keep the saved one" only for the address that password was saved with.
+        val secret = when {
+            typed.isNotEmpty() -> typed
+            url == saved.openCodeUrl -> saved.openCodePassword
+            else -> ""
+        }
+        if (secret.isEmpty()) return OpenCodeConnectResult.MissingPassword
+        if (!OpenCodeAttempt.isCurrent(attempt)) return OpenCodeConnectResult.Cancelled
+        val client = OpenCodeClient(url, secret)
+        return when (val check = client.connectCheck()) {
+            ConnectCheck.Ok -> {
+                if (!OpenCodeAttempt.isCurrent(attempt)) return OpenCodeConnectResult.Cancelled
+                val written = try {
+                    prefsStore.update { it.copy(openCodeUrl = url, openCodePassword = secret) }
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
+                if (!written) return OpenCodeConnectResult.SaveFailed
+                if (!OpenCodeAttempt.isCurrent(attempt)) return OpenCodeConnectResult.Cancelled
+                // The new pair is on disk now: only here does the old server's poll go.
                 stopOpenCodePoll()
                 openCodeClient = null
                 forgetOpenCode()
-            } else {
                 restartOpenCodePoll()
+                OpenCodeConnectResult.Connected(client.summaryOnce().orEmpty())
             }
-        }
-        return true
-    }
-
-    /** Settings' OpenCode row: the server password, then a read now. */
-    fun setOpenCodePassword(text: String) {
-        val password = text.trim()
-        if (password.isEmpty()) return
-        viewModelScope.launch {
-            prefsStore.update { it.copy(openCodePassword = password) }
-            restartOpenCodePoll()
+            ConnectCheck.Unauthorized -> OpenCodeConnectResult.RefusedPassword
+            ConnectCheck.NotOpenCode -> OpenCodeConnectResult.NotOpenCode
+            ConnectCheck.Unreachable -> OpenCodeConnectResult.Unreachable(hostOf(url))
+            is ConnectCheck.Status -> OpenCodeConnectResult.Status(check.code)
         }
     }
 
-    /** Settings' OpenCode row tapped with both saved: ask again now, refused password or not. */
-    fun retryOpenCode() = restartOpenCodePoll()
+    /** The host the form names when nothing answered: URI's own, port and IPv6 brackets included. */
+    private fun hostOf(url: String): String =
+        runCatching { java.net.URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url
 
-    /** Hold on Settings' OpenCode row: both go, and so does the poll. */
+    /** Settings' OpenCode form: what it opens with — the saved address, and whether a password is saved. */
+    suspend fun savedOpenCode(): OpenCodeSaved = prefsStore.data.first().let {
+        OpenCodeSaved(it.openCodeUrl, it.openCodePassword.isNotEmpty())
+    }
+
+    /** Settings' OpenCode form, Disconnect: both go, and so does the poll. */
     fun clearOpenCode() {
+        // Any check still in flight is dead: it must not save the pair being disconnected.
+        OpenCodeAttempt.abort()
         stopOpenCodePoll()
         openCodeClient = null
         forgetOpenCode()
