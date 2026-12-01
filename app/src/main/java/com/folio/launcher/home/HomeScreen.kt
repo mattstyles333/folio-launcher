@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AppShortcut
+import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
@@ -127,6 +128,10 @@ fun HomeScreen(
     onApprovePeekPermission: (String, String) -> Unit = { _, _ -> },
     /** The peek card's drag down, a tap outside it, Back or Home. */
     onClosePeek: () -> Unit = {},
+    /** Ask's Send with OpenCode chosen: the typed text, and the picked project's directory (brief folio-9). */
+    onAskOpenCode: (String, String) -> Unit = { _, _ -> },
+    /** The overlay has shown the last Send's line, or closed: it is forgotten. */
+    onAskResultShown: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -282,6 +287,8 @@ fun HomeScreen(
             searchOpen = false
             query = ""
             askQuery = ""
+            // A fresh overlay: the last Send's line (and anything typed) is gone.
+            onAskResultShown()
             askOpen = true
             if (pull.px > 8f) collapse()
         }
@@ -300,6 +307,7 @@ fun HomeScreen(
                 askOpen -> {
                     askOpen = false
                     askQuery = ""
+                    onAskResultShown()
                 }
                 searchOpen -> {
                     searchOpen = false
@@ -647,12 +655,30 @@ fun HomeScreen(
                 onAskAi(prompt)
                 askOpen = false
                 askQuery = ""
+                onAskResultShown()
             },
             onDismiss = {
                 askOpen = false
                 askQuery = ""
+                onAskResultShown()
             },
+            openCode = state.askOpenCode,
+            projects = state.askProjects,
+            sending = state.askSending,
+            note = state.askStart?.line.orEmpty(),
+            onSend = onAskOpenCode,
         )
+
+        // Ask with OpenCode: "Started in <project>." holds for a moment, then the overlay closes
+        // itself and the board's next read puts the new row on the rail (brief folio-9).
+        val askStart = state.askStart
+        LaunchedEffect(askStart) {
+            if (askStart !is AskStart.Started) return@LaunchedEffect
+            delay(1200)
+            askOpen = false
+            askQuery = ""
+            onAskResultShown()
+        }
 
         // The peek card (brief folio-7): over home like the Ask overlay, dismissed by its scrim or a drag down.
         val peek = state.peek

@@ -29,6 +29,44 @@ data class RailSlot(
     val pinned: Boolean = false,
 )
 
+/**
+ * What one Ask-with-OpenCode press did (brief folio-9). Nothing is ever retried by itself: a lost
+ * reply is one GET by id, and the rail's next read shows the truth. No case holds the typed text.
+ */
+sealed interface AskStart {
+    /** The session exists and the message went: the overlay says so, then closes. */
+    data class Started(val project: String) : AskStart
+
+    /** The session exists but the message didn't go. */
+    data class EmptyStarted(val project: String) : AskStart
+
+    /** The server answered with a status that isn't success. */
+    data class Refused(val status: Int) : AskStart
+
+    /** No answer at all, and no way to tell whether it landed. */
+    data object Unknown : AskStart
+
+    /** 401: the poll stops as it does for any refused password. */
+    data object Unauthorized : AskStart
+
+    /** No address, password, project or text: nothing was sent. */
+    data object NotSet : AskStart
+
+    /** The one line the overlay shows; empty for the cases that keep the overlay as it is. */
+    val line: String
+        get() = when (this) {
+            is Started -> "Started in ${projectName(project)}."
+            is EmptyStarted -> "Started an empty session in ${projectName(project)}; the message didn't go. Check OpenCode."
+            is Refused -> "OpenCode refused that ($status)."
+            Unknown -> "Couldn't tell if it started. Check the rail."
+            Unauthorized, NotSet -> ""
+        }
+}
+
+/** A project's name as Ask shows it: the directory's last segment ("/home/me/code/folio" → "folio"). */
+fun projectName(directory: String): String =
+    directory.trim().trimEnd('/').substringAfterLast('/')
+
 data class HomeUiState(
     val apps: List<LaunchableApp> = emptyList(),
     val rail: List<RailSlot> = List(Ranking.RAIL_SLOTS) { RailSlot() },
@@ -80,4 +118,15 @@ data class HomeUiState(
     val openCodeReadAtMs: Long = 0L,
     /** The peek card's session and what was last read of it; null = the card is closed. */
     val peek: SessionPeek? = null,
+    /**
+     * Ask with OpenCode (brief folio-9): true only while OpenCode is the chosen Ask app, an address
+     * and password are saved, and the last board read was Ok. False = the overlay as it was.
+     */
+    val askOpenCode: Boolean = false,
+    /** The projects Ask can start in, newest first (directories); empty = none known. */
+    val askProjects: List<String> = emptyList(),
+    /** A Send is on its way: the button is disabled and a second press does nothing. */
+    val askSending: Boolean = false,
+    /** What the last press did, until it is shown (or the overlay closes). */
+    val askStart: AskStart? = null,
 )

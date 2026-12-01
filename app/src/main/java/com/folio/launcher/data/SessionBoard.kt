@@ -23,6 +23,11 @@ data class BoardSession(
 data class SessionBoard(
     val sessions: List<BoardSession>,
     val fetchedAtElapsedMs: Long,
+    /**
+     * Up to [SessionRules.MAX_PROJECTS] distinct project directories, newest first: the rows on the
+     * board, then the other roots the read landed. Ask's chips start a session in one (brief folio-9).
+     */
+    val projects: List<String> = emptyList(),
 ) {
     /** "1 needs you · 3 working · 1 finished", or "Nothing running". */
     val summary: String get() = summaryOf(sessions)
@@ -53,6 +58,7 @@ data class RunningJob(val parentId: String, val childId: String)
 object SessionRules {
     const val MAX_ROWS = 8
     const val MAX_HOPS = 6
+    const val MAX_PROJECTS = 4
     const val FAILED_WINDOW_MS = 24L * 60 * 60 * 1000
     const val DONE_WINDOW_MS = 30L * 60 * 1000
     const val NOTHING_RUNNING = "Nothing running"
@@ -135,7 +141,26 @@ object SessionRules {
         val ordered = out
             .sortedWith(compareBy<BoardSession> { it.state.ordinal }.thenByDescending { it.sinceMs })
             .take(MAX_ROWS)
-        return SessionBoard(ordered, fetchedAtElapsedMs)
+        return SessionBoard(ordered, fetchedAtElapsedMs, projectsOf(ordered, rows))
+    }
+
+    /**
+     * The projects Ask can start in (brief folio-9): the board rows' own directories first, in
+     * board order, then every other root this read landed, newest first. Distinct by directory,
+     * empty directories dropped, at most [MAX_PROJECTS]. Pure.
+     */
+    private fun projectsOf(ordered: List<BoardSession>, rows: Map<String, SessionRow>): List<String> {
+        val out = ArrayList<String>(MAX_PROJECTS)
+        fun add(directory: String?) {
+            val path = directory?.trim().orEmpty()
+            if (path.isEmpty() || path in out || out.size >= MAX_PROJECTS) return
+            out += path
+        }
+        for (row in ordered) add(rows[row.rootId]?.directory)
+        for (row in rows.values.filter { it.parentId == null }.sortedByDescending { it.updatedMs }) {
+            add(row.directory)
+        }
+        return out
     }
 
     /** Rule 8: an age never runs negative (the server's clock can be ahead of the phone's). */

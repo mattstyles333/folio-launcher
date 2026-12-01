@@ -154,10 +154,11 @@ sealed interface AnswerOutcome {
 
 /**
  * The user's own OpenCode server, over the https address and password pasted in Settings (contract
- * folio-opencode-sessions §1, §3): plain GETs for the board and the peek, and exactly two POSTs —
- * a form's answer and a permission's decision — each reachable only from the peek card's Send,
- * Deny or approve hold (brief folio-8). The password goes only into the Authorization header:
- * never a log, an event attribute, an exception message or [toString].
+ * folio-opencode-sessions §1, §3): plain GETs for the board and the peek, and exactly four POSTs —
+ * a form's answer and a permission's decision, each reachable only from the peek card's Send,
+ * Deny or approve hold (brief folio-8), and Ask's create-session and first-prompt pair, reachable
+ * only from the Ask overlay's Send (brief folio-9), each sent once. The password goes only into the
+ * Authorization header: never a log, an event attribute, an exception message or [toString].
  *
  * Holds the parents it has already looked up, so it is meant to outlive one read: the ViewModel
  * keeps the instance for as long as the address and password stay the same, and runs one read at
@@ -245,6 +246,15 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * starts, so a tick already running can't overwrite the request (folio-8-fix note 8).
      */
     fun reprobeNextTick() {
+        reprobe.set(true)
+    }
+
+    /**
+     * A session has just been started from Ask (brief folio-9): the next tick re-reads the roots
+     * list too, so the new row is on the board without waiting for the every-6th-tick budget.
+     */
+    fun refreshBoard() {
+        rootsDue = true
         reprobe.set(true)
     }
 
@@ -514,6 +524,61 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             AnswerOutcome.Unknown
         }
     }
+
+    /**
+     * One Ask press (brief folio-9): a new session in [project] (a directory from the board), then
+     * the typed text as its first message — two POSTs, each sent once, never retried here. Both ids
+     * are Folio's own and idempotent by the server's spec, so a lost create reply is settled by one
+     * `GET /api/session/<id>`, never a second POST. The default agent and model are the server's.
+     * Nothing typed goes anywhere but the prompt body.
+     */
+    suspend fun ask(project: String, text: String): AskStart = withContext(Dispatchers.IO) {
+        val directory = project.trim()
+        val prompt = text.trim()
+        if (base.isEmpty() || password.isEmpty() || directory.isEmpty() || prompt.isEmpty()) {
+            return@withContext AskStart.NotSet
+        }
+        val sessionId = newId("ses")
+        val created = when (val reply = post(SESSION, createBody(sessionId, directory))) {
+            is Post.Status -> when {
+                reply.code in 200..299 -> true
+                reply.code == 401 -> return@withContext AskStart.Unauthorized
+                else -> return@withContext AskStart.Refused(reply.code)
+            }
+            // No status: the id says whether the session landed. One GET, never another POST.
+            Post.NoResponse -> when (val check = getQuiet("/api/session/$sessionId", "session")) {
+                is Reply.Body -> parseSession(check.text)?.id == sessionId
+                Reply.Unauthorized -> return@withContext AskStart.Unauthorized
+                else -> false
+            }
+        }
+        if (!created) return@withContext AskStart.Unknown
+        val messageId = newId("msg")
+        when (val reply = post("/api/session/$sessionId/prompt", promptBody(messageId, prompt))) {
+            is Post.Status -> when {
+                reply.code in 200..299 -> AskStart.Started(directory)
+                reply.code == 401 -> AskStart.Unauthorized
+                else -> AskStart.EmptyStarted(directory)
+            }
+            Post.NoResponse -> AskStart.EmptyStarted(directory)
+        }
+    }
+
+    /** `Session.create`: only the client's id and the project's directory; the agent is the server's. */
+    private fun createBody(id: String, directory: String): String = buildJsonObject {
+        put("id", id)
+        put("location", buildJsonObject { put("directory", directory) })
+    }.toString()
+
+    /** `Session.prompt`: only the client's message id and the typed text. */
+    private fun promptBody(id: String, text: String): String = buildJsonObject {
+        put("id", id)
+        put("text", text)
+    }.toString()
+
+    /** A fresh idempotent id: the server's own prefix and a random suffix, never reused. */
+    private fun newId(prefix: String): String =
+        prefix + "_" + java.util.UUID.randomUUID().toString().replace("-", "")
 
     /**
      * One POST, once: https to the saved address, no redirects, the GETs' timeouts, the password
@@ -1213,6 +1278,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val PROBES_EVERY = 3
 
         private const val ROOTS = "/api/session?parentID=null&order=desc&limit=12"
+        private const val SESSION = "/api/session"
         private const val ACTIVE = "/api/session/active"
         private const val JOBS = "/api/experimental/job"
 

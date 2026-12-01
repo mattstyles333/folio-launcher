@@ -9,9 +9,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.folio.launcher.data.AiApps
+import com.folio.launcher.data.AiKind
 import com.folio.launcher.data.AppIndex
 import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AnswerOutcome
+import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.ConnectCheck
@@ -173,6 +175,13 @@ class HomeViewModel(
      * while it is set is refused instead of queued.
      */
     private var answerInFlight: AnswerTicket? = null
+
+    /**
+     * An Ask press on its way (brief folio-9): set synchronously at the press and cleared in the
+     * launched job's `finally`, so a second fast press is refused instead of queueing a second
+     * session. No lock: the press is on the main thread.
+     */
+    private var askInFlight = false
 
     /** Every card gets a new token, so an answer can only write back to the card it came from. */
     private var peekSerial = 0L
@@ -511,6 +520,76 @@ class HomeViewModel(
         if (AiApps.open(host, kind, prompt, pkg) && !appsRepo.isPaused(pkg)) {
             viewModelScope.launch { usageStore.record(pkg) }
         }
+    }
+
+    /**
+     * Ask's Send with OpenCode chosen (brief folio-9): one new session in [project], then the typed
+     * text as its first message. [text] is passed straight to the client and kept nowhere: it is not
+     * in the state, a log or an event. The press is refused while one is on its way.
+     */
+    fun askOpenCode(text: String, project: String) {
+        val typed = text.trim()
+        if (typed.isEmpty() || project.isEmpty() || askInFlight) return
+        askInFlight = true
+        extra.update { it.copy(askSending = true, askStart = null) }
+        viewModelScope.launch {
+            var outcome: AskStart = AskStart.NotSet
+            try {
+                val prefs = prefsStore.data.first()
+                if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@launch
+                val client = clientFor(prefs.openCodeUrl, prefs.openCodePassword)
+                outcome = client.ask(project, typed)
+                when (outcome) {
+                    // The poll's own 401: the password is wrong or changed, so every read would
+                    // fail the same way. Stop, and Ask goes back to launching the app.
+                    AskStart.Unauthorized -> {
+                        openCodeOkAt = null
+                        stopOpenCodePoll()
+                        extra.update {
+                            it.copy(openCodeLink = OpenCodeLink.Unauthorized, openCode = null, openCodeReadAtMs = 0L)
+                        }
+                    }
+                    // The row is on the rail as soon as one read lands: ask for it now, not in 5 s.
+                    is AskStart.Started -> {
+                        client.refreshBoard()
+                        viewModelScope.launch { openCodeTick() }
+                    }
+                    else -> Unit
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A throw is no answer: never a second POST, and the user is told to check the rail.
+                outcome = AskStart.Unknown
+            } finally {
+                askInFlight = false
+                extra.update { it.copy(askSending = false, askStart = outcome) }
+                noteAsk(outcome)
+            }
+        }
+    }
+
+    /** The overlay has shown (or the user closed it): the last press's line is forgotten. */
+    fun clearAskResult() {
+        extra.update { it.copy(askStart = null) }
+    }
+
+    /** `opencode.ask`: the result and, for a refusal, the status — never the text or a project. */
+    private fun noteAsk(outcome: AskStart) {
+        val result = when (outcome) {
+            is AskStart.Started -> "started"
+            is AskStart.EmptyStarted -> "empty"
+            is AskStart.Refused -> "refused"
+            AskStart.Unknown -> "unknown"
+            AskStart.Unauthorized -> "unauthorized"
+            AskStart.NotSet -> "not_set"
+        }
+        val attrs = buildMap<String, Any> {
+            put("result", result)
+            (outcome as? AskStart.Refused)?.let { put("http_status", it.status) }
+        }
+        if (outcome is AskStart.Started) Telemetry.event("opencode.ask", attrs)
+        else Telemetry.warn("opencode.ask", null, attrs)
     }
 
     fun onStarted(isStarted: Boolean) {
@@ -1492,6 +1571,16 @@ class HomeViewModel(
             // Contract §6: the rail takes the quote's slot only while there is a board to draw.
             openCodeSessions = if (openCode == OpenCodeLink.NotSet) emptyList() else extraState.openCode?.sessions.orEmpty(),
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else extraState.openCodeReadAtMs,
+            // Brief folio-9: only OpenCode chosen, an address and password saved (so a link), and
+            // the last board read Ok. Anything else and Ask is exactly as it was.
+            askOpenCode = aiKind == AiKind.OpenCode && openCode == OpenCodeLink.Ok,
+            askProjects = if (aiKind == AiKind.OpenCode && openCode == OpenCodeLink.Ok) {
+                extraState.openCode?.projects.orEmpty()
+            } else {
+                emptyList()
+            },
+            askSending = extraState.askSending,
+            askStart = extraState.askStart,
             peek = extraState.peek,
         )
     }
@@ -1518,6 +1607,10 @@ class HomeViewModel(
         val openCodeReadAtMs: Long = 0L,
         /** The peek card, or null when it is closed. */
         val peek: SessionPeek? = null,
+        /** An Ask press on its way (brief folio-9): the Send is disabled and a second press does nothing. */
+        val askSending: Boolean = false,
+        /** What the last press did, until the overlay shows it or closes. */
+        val askStart: AskStart? = null,
     )
 
     companion object {
