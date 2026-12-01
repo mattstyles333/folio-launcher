@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -53,12 +54,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
+import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.Ranking
@@ -164,6 +169,13 @@ fun HomeScreen(
     val revealProgress = remember { Animatable(0f) }
     val appMenu = rememberAppMenuState()
 
+    val sessions = state.homeStyle == HomeStyle.Sessions
+    // One ticker for the whole home (brief sh-2a): a second while a waiting or running row is on
+    // show and Folio is started, a minute otherwise. Only the timer texts read it.
+    val started = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    val passLive = sessions && started &&
+        (state.sessionGroups.waiting.isNotEmpty() || state.sessionGroups.running.isNotEmpty())
+    val passClock = rememberPassClock(passLive)
     val look = lookOverride ?: state.mode
     val developing = revealTarget != null
     LaunchedEffect(state.mode) {
@@ -342,23 +354,33 @@ fun HomeScreen(
         }
 
         val parallax = rememberParallax(
-            enabled = gesturesEnabled && !developing,
+            enabled = !sessions && gesturesEnabled && !developing,
         )
         val namedLook = targetLook ?: look
-        WallpaperLayer(
-            photo = state.wallpaper,
-            mode = look,
-            accent = state.accent,
-            parallax = parallax,
-            reveal = targetLook?.let {
-                GradeReveal(
-                    origin = revealOrigin,
-                    progress = revealProgress.value,
-                    target = it,
-                )
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (sessions) {
+            // The pass's ground (brief sh-2a): no photo, VoidBlack lifting a touch at the top,
+            // drawn as one background, never as a layer per frame.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack)),
+            )
+        } else {
+            WallpaperLayer(
+                photo = state.wallpaper,
+                mode = look,
+                accent = state.accent,
+                parallax = parallax,
+                reveal = targetLook?.let {
+                    GradeReveal(
+                        origin = revealOrigin,
+                        progress = revealProgress.value,
+                        target = it,
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // The scrim under the sheet is drawn, not layered: a layer's alpha filled a full-screen
         // offscreen buffer every frame the sheet was open. pull.px is still read only in draw.
@@ -462,10 +484,13 @@ fun HomeScreen(
             else -> null
         }
         // The hint stacks under the clock: on the clock's own top anchor it covered the quote.
+        // In the sessions style this column is the whole screen's trunk (brief sh-2a): the clock,
+        // then the pass in the room the strip and dock leave. Print style keeps it as it was.
         Column(
             Modifier
                 .align(Alignment.TopCenter)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .then(if (sessions) Modifier.fillMaxSize() else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Composed whenever home is idle: with Show clock off, the clock's slot is still the way into Settings.
@@ -480,6 +505,7 @@ fun HomeScreen(
                     quoteAuthor = state.quoteAuthor,
                     sessions = state.openCodeSessions,
                     sessionsReadAtMs = state.openCodeReadAtMs,
+                    sessionSlot = !sessions,
                     accent = state.accent,
                     onOpenSession = onOpenPeek,
                     lookName = if (developing || flashLook) namedLook.label() else null,
@@ -513,6 +539,54 @@ fun HomeScreen(
                         color = PrintInk.copy(alpha = 0.7f),
                         fontSize = 12.sp,
                     )
+                }
+            }
+            if (sessions && !searchOpen && !askOpen && state.onboarding == null) {
+                // The pass's own room: from under the clock down to the strip's top, inside the
+                // safe-drawing insets (never a share of the raw screen). Its rows pull the sheet
+                // exactly as the bare ground does, so a drag that starts on a row still opens it.
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                            ),
+                        ),
+                ) {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val area = (maxHeight - PassMetrics.BOTTOM_RESERVE.dp).coerceAtLeast(0.dp)
+                        SessionsHome(
+                            groups = state.sessionGroups,
+                            link = state.openCodeLink,
+                            readAtMs = state.openCodeReadAtMs,
+                            clock = passClock,
+                            quote = state.quote,
+                            availableDp = area.value,
+                            onOpen = onOpenPeek,
+                            onMore = { },
+                            onOpenSettings = onOpenSettings,
+                            modifier = Modifier
+                                .padding(horizontal = 20.dp)
+                                .graphicsLayer {
+                                    val span = (maxSheetPx - peekSheetPx).coerceAtLeast(1f)
+                                    val pastPeek = ((pull.px - peekSheetPx) / span).coerceIn(0f, 1f)
+                                    alpha = 1f - pastPeek * 0.92f
+                                    translationY = -pastPeek * 18f
+                                }
+                                .folioSheetPull(
+                                    enabled = gesturesEnabled,
+                                    pull = pull,
+                                    maxPx = maxSheetPx,
+                                    onGrab = { grabSheet() },
+                                    onSettle = { settleSheet(it) },
+                                    onSwipeDownShade = {
+                                        if (onExpandShade != null) onExpandShade() else StatusShade.expand(context)
+                                    },
+                                ),
+                        )
+                    }
                 }
             }
         }

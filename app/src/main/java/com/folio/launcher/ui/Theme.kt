@@ -22,6 +22,12 @@ val PrintMute = Color(0xFF8A847C)
 val VoidBlack = Color(0xFF050607)
 val ChargeGreen = Color(0xFF6FBE6A)
 
+/** The pass's one signal colour, and only one meaning: a session is asking you (brief sh-2a). */
+val PassOrange = Color(0xFFFF8A3B)
+
+/** A run that failed: the cross and the struck title, never orange. */
+val PassFail = Color(0xFFE2564E)
+
 /**
  * PrintInk's hard drop, no blur: 1.2 dp down, like the playback glyphs'. A text shadow's offset is
  * drawn in pixels, so it is set from the density; a fixed 1.6 px was about half a dp on the S23.
@@ -91,6 +97,43 @@ val QuoteAuthorStyle = TextStyle(
     fontWeight = FontWeight.Medium,
     fontSize = 12.sp,
     letterSpacing = 0.8.sp,
+    platformStyle = CrispText,
+)
+
+/**
+ * The pass's timers (brief sh-2a): Monospace, so a count's digits change width never and the row
+ * around them never jumps while the seconds run.
+ */
+val PassTimerStyle = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontWeight = FontWeight.Medium,
+    fontSize = 12.sp,
+    letterSpacing = 0.2.sp,
+    platformStyle = CrispText,
+)
+
+/** The counts line under the clock and the board's group labels: small caps, wide tracking. */
+val PassCapsStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 10.sp,
+    letterSpacing = 1.8.sp,
+    platformStyle = CrispText,
+)
+
+/** A ticket's or a row's title: the one line that is a session's name. */
+val PassTitleStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 14.sp,
+    platformStyle = CrispText,
+)
+
+/** The quiet second line: a project label, what a ticket asks, a finished row's age. */
+val PassAskStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Normal,
+    fontSize = 11.sp,
     platformStyle = CrispText,
 )
 
