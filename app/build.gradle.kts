@@ -49,8 +49,8 @@ android {
         applicationId = "com.folio.launcher"
         minSdk = 31
         targetSdk = 35
-        versionCode = 52
-        versionName = "2.5.8"
+        versionCode = 53
+        versionName = "2.5.9"
     }
 
     signingConfigs {
@@ -109,7 +109,6 @@ android {
 }
 
 dependencies {
-    implementation(project(":hermes"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
@@ -124,6 +123,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.palette.ktx)
+    implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.profileinstaller)

@@ -25,7 +25,7 @@ fun Modifier.detectPrintSwipe(
         if (!enabled) return@pointerInput
         val slop = viewConfiguration.touchSlop * 4f
         // A fling counts only when the finger also travelled its way: flicking back out of
-        // a swipe right is not a swipe left (with Hermes, a voice call).
+        // a swipe right is not a swipe left.
         val flingTravel = 48.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)

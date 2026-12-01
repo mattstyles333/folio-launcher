@@ -9,7 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.folio.hermes.telemetry.Telemetry
+import com.folio.launcher.telemetry.Telemetry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -74,10 +74,8 @@ data class Prefs(
     val quoteFit: Int = -1,
     val quotePrevFit: Int = -1,
     val hiddenPackages: List<String> = emptyList(),
-    /** Explicit Ask choice: an AI app package, or Hermes Live's. Empty = never picked (Hermes first). */
+    /** Explicit Ask choice: an AI app package. Empty = never picked (the first installed AI app). */
     val aiPackage: String = "",
-    /** Hermes's stored session id for Folio's Ask (not a credential). Empty = start a new one. */
-    val hermesSessionId: String = "",
     /** Pasted in Settings. Never built into the APK: the repo and its Releases are public. */
     val openRouterKey: String = "",
     /** The user's own OpenCode server: https base URL only, and the server password (Basic auth). */

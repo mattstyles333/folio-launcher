@@ -18,12 +18,6 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
-    <!-- Hermes Live hands Folio the Hermes connection through a provider guarded by this
-         signature permission. Declared here too so install order does not matter. -->
-    <permission
-        android:name="com.folio.permission.HERMES"
-        android:protectionLevel="signature" />
-    <uses-permission android:name="com.folio.permission.HERMES" />
     <uses-feature
         android:name="android.hardware.sensor.accelerometer"
         android:required="false" />
@@ -49,7 +43,6 @@
             <data android:scheme="spotify" />
         </intent>
         <package android:name="com.spotify.music" />
-        <package android:name="com.folio.hermeslive" />
         <package android:name="ai.x.grok" />
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.google.android.apps.gemini" />

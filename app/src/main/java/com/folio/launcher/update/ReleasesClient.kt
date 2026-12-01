@@ -1,6 +1,5 @@
 package com.folio.launcher.update
 
-import com.folio.launcher.hermes.HermesLive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -17,7 +16,7 @@ import kotlinx.serialization.json.Json
 /**
  * The two requests the updater ever makes (contract 2): GitHub's `releases/latest` for the one
  * repository whose release page Folio already knows, and that release's `folio-<version>.apk`.
- * Nothing else is a URL here: the repository is read off [HermesLive.RELEASES_URL] so the owner
+ * Nothing else is a URL here: the repository is read off [RELEASES_URL] so the owner
  * and name have one spelling, and the APK URL comes only from the latest release's own assets.
  * https only; the download's redirects are followed by hand and only to https. Every failure is a
  * value; nothing throws out of here but cancellation.
@@ -166,8 +165,11 @@ internal class ReleasesClient {
         private const val MAX_JSON_BYTES = 1_048_576
         const val MAX_APK_BYTES = 60L * 1024 * 1024
 
+        /** Where the Folio release is published. */
+        private const val RELEASES_URL = "https://github.com/mattstyles333/folio-launcher/releases"
+
         /** "https://github.com/mattstyles333/folio-launcher/releases" -> "mattstyles333/folio-launcher". */
-        private val REPO: String = HermesLive.RELEASES_URL
+        private val REPO: String = RELEASES_URL
             .removePrefix("https://github.com/")
             .removeSuffix("/releases")
 

@@ -3,8 +3,8 @@ package com.folio.launcher
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
-import com.folio.hermes.telemetry.DiagnosticsEndpoint
-import com.folio.hermes.telemetry.Telemetry
+import com.folio.launcher.telemetry.DiagnosticsEndpoint
+import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.data.AppRepository
 import com.folio.launcher.data.PrefsStore
 import com.folio.launcher.data.RingerController

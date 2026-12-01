@@ -1,7 +1,7 @@
 package com.folio.launcher.data
 
 import android.os.SystemClock
-import com.folio.hermes.telemetry.Telemetry
+import com.folio.launcher.telemetry.Telemetry
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
