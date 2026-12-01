@@ -121,6 +121,16 @@ val PassCapsStyle = TextStyle(
     platformStyle = CrispText,
 )
 
+/**
+ * The counts line's digits (brief sh-2b): Monospace, so a flap keeps its cell and the counts after
+ * it never jump while a digit turns over.
+ */
+val PassCountStyle = PassCapsStyle.copy(
+    fontFamily = FontFamily.Monospace,
+    fontWeight = FontWeight.Medium,
+    letterSpacing = 0.6.sp,
+)
+
 /** A ticket's or a row's title: the one line that is a session's name. */
 val PassTitleStyle = TextStyle(
     fontFamily = FontFamily.SansSerif,

@@ -1,5 +1,7 @@
 package com.folio.launcher.home
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -8,8 +10,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,12 +34,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
@@ -43,17 +50,11 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.AskKind
@@ -64,6 +65,7 @@ import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
 import com.folio.launcher.ui.PassAskStyle
 import com.folio.launcher.ui.PassCapsStyle
+import com.folio.launcher.ui.PassCountStyle
 import com.folio.launcher.ui.PassFail
 import com.folio.launcher.ui.PassOrange
 import com.folio.launcher.ui.PassTimerStyle
@@ -77,7 +79,13 @@ import kotlinx.coroutines.delay
 internal val PassGroundTop = Color(0xFF0B0C0E)
 
 /** How long a read may be old before the pass is drawn as yesterday's news. */
-private const val PASS_STALE_MS = 15_000L
+internal const val PASS_STALE_MS = 15_000L
+
+/**
+ * The ticket's perforation. Made once: a two-line ticket's face is redrawn every frame while the
+ * edge breathes, and a dashed effect built in the draw lambda would be an allocation per frame.
+ */
+private val TicketPerforation = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
 
 /**
  * The whole home's one ticker (brief sh-2a): once a second while Folio is started and a waiting or
@@ -102,6 +110,9 @@ fun rememberPassClock(live: Boolean): State<Long> {
  * rows (with their run), and the finished rows (with how long ago). It never scrolls: [passPlan]
  * decides what fits, and a cut group ends in its "+N more" row (the board, `SessionsBoard`, holds
  * the rest). [availableDp] is the whole pass's room; the header's height comes off it first.
+ * [paused] is the sheet pulled open or an overlay over the home: the pass holds still (brief sh-2b
+ * item 6). [onShowAll] is the counts line's way into the full board (item 7): a group that got no
+ * room is one tap away.
  */
 @Composable
 fun SessionsHome(
@@ -115,6 +126,8 @@ fun SessionsHome(
     onMore: (PassGroup) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    paused: Boolean = false,
+    onShowAll: () -> Unit = {},
 ) {
     // A derived read: the pass dims once when the read goes cold, not on every tick.
     val stale by remember(link, readAtMs) {
@@ -129,7 +142,35 @@ fun SessionsHome(
     val rowsDp = (availableDp - if (showHeader) PassMetrics.HEADER else 0f).coerceAtLeast(0f)
     val plan = passPlan(rowsDp, groups.waiting.size, groups.running.size, groups.finished.size)
 
-    Column(modifier.fillMaxWidth()) {
+    // What the system allows, asked again on every resume exactly as Parallax asks it.
+    val allowed = rememberPassMotionAllowed()
+    // Item 6, one condition: the pass's transition exists only while a running row or a waiting
+    // ticket is actually drawn, the read is fresh, nothing covers the home, and the phone allows
+    // motion ("Remove animations" off and no power saving). Otherwise there is no transition at all.
+    val motion = rememberPassMotion(
+        live = (plan.waitingShown > 0 || plan.runningShown > 0) && !stale && !paused && !allowed.still,
+    )
+    // The tickets' one-shots (stamp in, tear off), and the header's flips.
+    val tickets = rememberPassTickets(
+        waiting = groups.waiting,
+        readAtMs = readAtMs,
+        lines = plan.ticketLines,
+        stale = stale || paused,
+        enabled = allowed.oneShots && !paused,
+    )
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                // Burn-in (item 8): the whole pass drifts a dp or two on the minute tick. Drawn, not
+                // laid: the drift moves the pass's ink, never where a row's tap is.
+                val minute = clock.value / 60_000L
+                val dx = ((minute % 5L) - 2L) * 1.dp.toPx()
+                val dy = (((minute / 5L) % 5L) - 2L) * 1.dp.toPx()
+                translate(left = dx, top = dy) { this@drawWithContent.drawContent() }
+            },
+    ) {
         if (showHeader) {
             PassHeader(
                 groups = groups,
@@ -138,6 +179,8 @@ fun SessionsHome(
                 readAtMs = readAtMs,
                 clock = clock,
                 onOpenSettings = onOpenSettings,
+                onShowAll = onShowAll,
+                flip = allowed.oneShots && !paused,
             )
         }
         Column(
@@ -150,7 +193,16 @@ fun SessionsHome(
                 // rather than claim there is nothing (a phone this cramped has its header counts).
                 if (!hasCounts && link == OpenCodeLink.Ok) EmptyPass(quote)
             } else {
-                PlanRows(plan = plan, groups = groups, readAtMs = readAtMs, clock = clock, onOpen = onOpen, onMore = onMore)
+                PlanRows(
+                    plan = plan,
+                    groups = groups,
+                    readAtMs = readAtMs,
+                    clock = clock,
+                    onOpen = onOpen,
+                    onMore = onMore,
+                    motion = motion,
+                    tickets = tickets,
+                )
             }
         }
     }
@@ -165,6 +217,8 @@ private fun PassHeader(
     readAtMs: Long,
     clock: State<Long>,
     onOpenSettings: () -> Unit,
+    onShowAll: () -> Unit,
+    flip: Boolean,
 ) {
     Box(
         Modifier
@@ -194,15 +248,58 @@ private fun PassHeader(
                 )
             }
             stale -> LastSeenText(clock, readAtMs)
-            else -> Text(
-                text = countsLine(groups),
-                style = PassCapsStyle,
-                color = PrintMute,
-                maxLines = 1,
-            )
+            else -> CountsLine(groups, flip, onShowAll)
         }
     }
 }
+
+/**
+ * "2 NEED YOU · 3 RUNNING · 4 DONE": a zero group is left out, the digits split-flap when a count
+ * changes (brief sh-2b item 3). The line is the way into the whole board (item 7): a group that got
+ * no room on the pass is one tap away, labelled "Show all sessions".
+ */
+@Composable
+private fun CountsLine(groups: SessionGroups, flip: Boolean, onShowAll: () -> Unit) {
+    val showAll = rememberUpdatedState(onShowAll)
+    val parts = listOfNotNull(
+        CountPart(groups.waiting.size, "NEED YOU", PassOrange),
+        CountPart(groups.running.size, "RUNNING", PrintInk),
+        CountPart(groups.finished.size, "DONE", PrintMute),
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(PassMetrics.HEADER.dp)
+            .pointerInput(Unit) { detectTapGestures(onTap = { showAll.value() }) }
+            .clearAndSetSemantics {
+                contentDescription = "Show all sessions"
+                role = Role.Button
+                onClick {
+                    showAll.value()
+                    true
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        parts.forEachIndexed { index, part ->
+            if (index > 0) {
+                Text(
+                    text = "·",
+                    style = PassCountStyle,
+                    color = PrintMute,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            FlipCount(count = part.count, colour = part.colour, flip = flip)
+            Spacer(Modifier.width(4.dp))
+            Text(text = part.label, style = PassCapsStyle, color = part.colour, maxLines = 1)
+        }
+    }
+}
+
+/** One live group on the counts line: how many, what it is called, and its ink. */
+private class CountPart(val count: Int, val label: String, val colour: Color)
 
 /**
  * The cold read's one line. Its own composable so a tick recomposes this text and nothing else;
@@ -215,24 +312,6 @@ private fun LastSeenText(clock: State<Long>, readAtMs: Long) {
     TickedText(clock, PassCapsStyle, PrintMute, spoken) { now ->
         if (readAtMs > 0L) passSeen(now - readAtMs) else "OpenCode unreachable"
     }
-}
-
-/** "2 NEED YOU · 3 RUNNING · 4 DONE": a zero group is left out, digits in Monospace. */
-private fun countsLine(groups: SessionGroups): AnnotatedString = buildAnnotatedString {
-    fun part(count: Int, label: String, color: Color) {
-        if (count <= 0) return
-        if (length > 0) {
-            withStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = PrintMute)) { append(" · ") }
-        }
-        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, color = color)) {
-            append(count.toString())
-        }
-        append(" ")
-        withStyle(SpanStyle(color = color, letterSpacing = 1.8.sp)) { append(label) }
-    }
-    part(groups.waiting.size, "NEED YOU", PassOrange)
-    part(groups.running.size, "RUNNING", PrintInk)
-    part(groups.finished.size, "DONE", PrintMute)
 }
 
 /** Nothing waiting, running or finished, and the link is good: a ticket-shaped line and the quote. */
@@ -272,7 +351,11 @@ private fun EmptyPass(quote: String) {
     }
 }
 
-/** The plan's rows, with a gap only between two groups that are actually drawn. */
+/**
+ * The plan's rows, with a gap only between two groups that are actually drawn. [motion] is the
+ * pass's one transition (null when nothing is live); [tickets] carries the read's stamp-in and the
+ * tickets still tearing off, drawn over the stack at the slot they left from.
+ */
 @Composable
 private fun PlanRows(
     plan: PassPlan,
@@ -281,48 +364,58 @@ private fun PlanRows(
     clock: State<Long>,
     onOpen: (BoardSession) -> Unit,
     onMore: (PassGroup) -> Unit,
+    motion: PassMotion?,
+    tickets: PassTicketMotion,
 ) {
     var drawn = false
-    Column(Modifier.fillMaxWidth()) {
-        if (plan.waitingShown > 0) {
-            for (session in groups.waiting.take(plan.waitingShown)) {
-                WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen)
+    Box(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth()) {
+            if (plan.waitingShown > 0) {
+                for (session in groups.waiting.take(plan.waitingShown)) {
+                    // A rootId this read had not shown stamps in once; the rest sit still.
+                    val stampAt = if (session.rootId in tickets.stamps) tickets.stampAt else 0L
+                    WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt)
+                }
+                if (plan.waitingMore > 0) {
+                    MoreRow(
+                        label = "+${plan.waitingMore} more waiting",
+                        spoken = "${plan.waitingMore} more waiting",
+                        onTap = { onMore(PassGroup.Waiting) },
+                    )
+                }
+                drawn = true
             }
-            if (plan.waitingMore > 0) {
-                MoreRow(
-                    label = "+${plan.waitingMore} more waiting",
-                    spoken = "${plan.waitingMore} more waiting",
-                    onTap = { onMore(PassGroup.Waiting) },
-                )
+            if (plan.runningShown > 0) {
+                if (drawn) Spacer(Modifier.height(PassMetrics.GROUP_GAP.dp))
+                groups.running.take(plan.runningShown).forEachIndexed { index, session ->
+                    RunningRow(session, readAtMs, clock, onOpen, motion, index)
+                }
+                if (plan.runningMore > 0) {
+                    MoreRow(
+                        label = "+${plan.runningMore} more running",
+                        spoken = "${plan.runningMore} more running",
+                        onTap = { onMore(PassGroup.Running) },
+                    )
+                }
+                drawn = true
             }
-            drawn = true
+            if (plan.finishedShown > 0) {
+                if (drawn) Spacer(Modifier.height(PassMetrics.GROUP_GAP.dp))
+                for (session in groups.finished.take(plan.finishedShown)) {
+                    FinishedRow(session, readAtMs, clock, onOpen)
+                }
+                if (plan.finishedMore > 0) {
+                    MoreRow(
+                        label = "+${plan.finishedMore} more done",
+                        spoken = "${plan.finishedMore} more finished",
+                        onTap = { onMore(PassGroup.Finished) },
+                    )
+                }
+            }
         }
-        if (plan.runningShown > 0) {
-            if (drawn) Spacer(Modifier.height(PassMetrics.GROUP_GAP.dp))
-            for (session in groups.running.take(plan.runningShown)) {
-                RunningRow(session, readAtMs, clock, onOpen)
-            }
-            if (plan.runningMore > 0) {
-                MoreRow(
-                    label = "+${plan.runningMore} more running",
-                    spoken = "${plan.runningMore} more running",
-                    onTap = { onMore(PassGroup.Running) },
-                )
-            }
-            drawn = true
-        }
-        if (plan.finishedShown > 0) {
-            if (drawn) Spacer(Modifier.height(PassMetrics.GROUP_GAP.dp))
-            for (session in groups.finished.take(plan.finishedShown)) {
-                FinishedRow(session, readAtMs, clock, onOpen)
-            }
-            if (plan.finishedMore > 0) {
-                MoreRow(
-                    label = "+${plan.finishedMore} more done",
-                    spoken = "${plan.finishedMore} more finished",
-                    onTap = { onMore(PassGroup.Finished) },
-                )
-            }
+        // The stack closes at once; what left is still sliding off over it, for 220 ms of 400.
+        for (ghost in tickets.departing) {
+            GhostTicket(ghost, readAtMs, clock)
         }
     }
 }
@@ -331,6 +424,10 @@ private fun PlanRows(
  * A waiting ticket (brief sh-2a): two lines under a 3 dp orange edge and a dashed perforation; the
  * title and its wait on the first, the project and what is asked on the second. One line when the
  * plan had to collapse them. The edge is the only orange on the pass: orange means "answer me".
+ *
+ * The pressable box is the whole row and never moves; the face inside it is what animates (brief
+ * sh-2b): the edge breathes with the pass's one transition, and a new ticket drops in from 12 dp
+ * above. [stampAt] is the clock of the read that first showed this rootId, or 0 for none.
  */
 @Composable
 internal fun WaitingTicket(
@@ -339,10 +436,17 @@ internal fun WaitingTicket(
     clock: State<Long>,
     lines: Int,
     onOpen: (BoardSession) -> Unit,
+    motion: PassMotion? = null,
+    stampAt: Long = 0L,
 ) {
     val open = rememberUpdatedState(onOpen)
-    val twoLines = lines >= 2
-    Row(
+    val stamp = remember { Animatable(1f) }
+    LaunchedEffect(stampAt) {
+        if (stampAt == 0L) return@LaunchedEffect
+        stamp.snapTo(0f)
+        stamp.animateTo(1f, stampSpec)
+    }
+    Box(
         Modifier
             .fillMaxWidth()
             .height(ticketHeight(lines).dp)
@@ -354,24 +458,60 @@ internal fun WaitingTicket(
                     open.value(session)
                     true
                 }
-            }
-            .drawBehind {
-                drawRect(color = PassOrange, size = Size(3.dp.toPx(), size.height))
-                if (twoLines) {
-                    val y = size.height - 0.5.dp.toPx()
-                    drawLine(
-                        color = PrintMute.copy(alpha = 0.45f),
-                        start = Offset(12.dp.toPx(), y),
-                        end = Offset(size.width - 12.dp.toPx(), y),
-                        strokeWidth = 1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)),
+            },
+    ) {
+        TicketFace(session, readAtMs, clock, lines, motion, stamp = stamp)
+    }
+}
+
+/**
+ * A ticket's face: the orange edge, the perforation and the words. It draws itself where it is
+ * (never lays itself elsewhere), so its translation costs no tap: [stamp] drops it in from above,
+ * [tear] slides it right and fades it, and both are read in draw only.
+ */
+@Composable
+private fun TicketFace(
+    session: BoardSession,
+    readAtMs: Long,
+    clock: State<Long>,
+    lines: Int,
+    motion: PassMotion?,
+    stamp: Animatable<Float, AnimationVector1D>? = null,
+    tear: Animatable<Float, AnimationVector1D>? = null,
+) {
+    val twoLines = lines >= 2
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { tear?.let { alpha = 1f - it.value } }
+            .drawWithContent {
+                val slideDp = tear?.let { it.value * TEAR_SLIDE_DP } ?: 0f
+                val dropDp = stamp?.let { -STAMP_DROP_DP * (1f - it.value) } ?: 0f
+                translate(left = slideDp.dp.toPx(), top = dropDp.dp.toPx()) {
+                    // The edge breathes while the pass is alive; nothing else on a ticket moves.
+                    val edge = motion?.let { breatheAlpha(it.breathe.value) } ?: 1f
+                    drawRect(
+                        color = PassOrange.copy(alpha = edge),
+                        size = Size(3.dp.toPx(), size.height),
                     )
+                    if (twoLines) {
+                        val y = size.height - 0.5.dp.toPx()
+                        drawLine(
+                            color = PrintMute.copy(alpha = 0.45f),
+                            start = Offset(12.dp.toPx(), y),
+                            end = Offset(size.width - 12.dp.toPx(), y),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = TicketPerforation,
+                        )
+                    }
+                    this@drawWithContent.drawContent()
                 }
             }
             .padding(start = 12.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.CenterStart,
     ) {
-        val since = session.waitingSinceMs ?: session.sinceMs
+        // A ticket with no waitingSinceMs has no wait to show: no timer at all, not a made-up one.
+        val since = session.waitingSinceMs
         if (twoLines) {
             Column(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -383,8 +523,10 @@ internal fun WaitingTicket(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    PassTimerText(clock, readAtMs, since, PassOrange)
+                    if (since != null) {
+                        Spacer(Modifier.width(8.dp))
+                        PassTimerText(clock, readAtMs, since, PassOrange)
+                    }
                 }
                 Text(
                     text = askLine(session),
@@ -404,20 +546,45 @@ internal fun WaitingTicket(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(8.dp))
-                PassTimerText(clock, readAtMs, since, PassOrange)
+                if (since != null) {
+                    Spacer(Modifier.width(8.dp))
+                    PassTimerText(clock, readAtMs, since, PassOrange)
+                }
             }
         }
     }
 }
 
-/** A running row: title, project, a dot per running subagent, the run's timer, a quiet track. */
+/**
+ * A ticket that has left: drawn over the stack at the slot it left from, sliding right and fading
+ * (brief sh-2b item 5). It takes no input and has no spoken label: it is not there to be pressed.
+ */
+@Composable
+private fun GhostTicket(ghost: PassDeparture, readAtMs: Long, clock: State<Long>) {
+    val height = ticketHeight(ghost.lines)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .offset(y = (ghost.index * height).dp)
+            .height(height.dp),
+    ) {
+        TicketFace(ghost.session, readAtMs, clock, ghost.lines, motion = null, tear = ghost.tear)
+    }
+}
+
+/**
+ * A running row: title, project, a dot per running subagent, the run's timer, a quiet track with a
+ * bright band running along it (brief sh-2b item 1). [index] puts each row's band a beat behind the
+ * one above, so a run of rows does not march in step; [motion] read in draw never recomposes a row.
+ */
 @Composable
 internal fun RunningRow(
     session: BoardSession,
     readAtMs: Long,
     clock: State<Long>,
     onOpen: (BoardSession) -> Unit,
+    motion: PassMotion? = null,
+    index: Int = 0,
 ) {
     val open = rememberUpdatedState(onOpen)
     Row(
@@ -435,11 +602,22 @@ internal fun RunningRow(
             }
             .drawBehind {
                 val y = size.height - 0.5.dp.toPx()
+                val stroke = 1.dp.toPx()
                 drawLine(
                     color = PrintMute.copy(alpha = 0.3f),
                     start = Offset(0f, y),
                     end = Offset(size.width, y),
-                    strokeWidth = 1.dp.toPx(),
+                    strokeWidth = stroke,
+                )
+                val lap = motion?.band?.value ?: return@drawBehind
+                // The band, longer than the gap between laps, so no lap starts with a hole.
+                val length = size.width * BAND_SHARE
+                val x = bandPhase(lap, index) * (size.width + length) - length
+                drawLine(
+                    color = PrintInk.copy(alpha = 0.9f),
+                    start = Offset(x.coerceAtLeast(0f), y),
+                    end = Offset((x + length).coerceAtMost(size.width), y),
+                    strokeWidth = 1.6.dp.toPx(),
                 )
             }
             .padding(horizontal = 4.dp),
@@ -658,12 +836,13 @@ private fun askLine(session: BoardSession): String {
 }
 
 private fun waitingDescription(session: BoardSession, readAtMs: Long): String {
-    val age = SessionRules.ageMs(readAtMs, session.waitingSinceMs ?: session.sinceMs)
+    // No waitingSinceMs, no timer on the ticket: nothing is spoken as a wait either (item 7).
+    val waiting = session.waitingSinceMs?.let { "waiting ${minutesWords(SessionRules.ageMs(readAtMs, it))}" }
     return parts(
         session.title,
         session.project,
         "needs you",
-        "waiting ${minutesWords(age)}",
+        waiting,
     )
 }
 

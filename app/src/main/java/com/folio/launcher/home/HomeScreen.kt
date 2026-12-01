@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -152,6 +153,9 @@ fun HomeScreen(
     val view = LocalView.current
     val context = LocalContext.current
     val pull = remember { SheetPull() }
+    // The sheet pulled off its rest, derived so a drag's frame never recomposes the home itself
+    // (brief sh-2b item 6: the pass holds still while the sheet is open).
+    val sheetOpen by remember { derivedStateOf { pull.px > 8f } }
     var searchOpen by remember { mutableStateOf(false) }
     var askOpen by remember { mutableStateOf(false) }
     /** The full board behind a "+N more" row (brief sh-2a). */
@@ -575,6 +579,11 @@ fun HomeScreen(
                             onOpen = onOpenPeek,
                             onMore = { boardOpen = true },
                             onOpenSettings = onOpenSettings,
+                            // Still while the sheet is open or an overlay covers the home.
+                            paused = sheetOpen || boardOpen || state.peek != null ||
+                                appMenu.shown != null || pinSlot >= 0,
+                            // The counts line opens the whole board: a group with no room is one tap away.
+                            onShowAll = { boardOpen = true },
                             modifier = Modifier
                                 .padding(horizontal = 20.dp)
                                 .graphicsLayer {
