@@ -26,7 +26,6 @@ From source:
 export JAVA_HOME="${JAVA_HOME:-$(mise where java 2>/dev/null)}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 ./gradlew :app:assembleRelease
-adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
 `assembleRelease` needs `keystore.properties` (copy `keystore.properties.example`). Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
