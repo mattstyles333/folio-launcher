@@ -39,6 +39,51 @@ data class SessionFetch(val link: OpenCodeLink, val board: SessionBoard?)
 data class PeekFetch(val link: OpenCodeLink, val data: PeekData?, val gone: Boolean = false)
 
 /**
+ * One connect check's outcome (brief folio-13), with the detail Settings' form shows. The status is
+ * the server's; nothing here holds an address, a password or a body.
+ */
+sealed interface ConnectCheck {
+    /** The server answered and the board was read: [summary] is the line the row itself shows. */
+    data class Ok(val summary: String) : ConnectCheck
+
+    /** 401: the password is wrong or changed. */
+    data object Unauthorized : ConnectCheck
+
+    /** Any other status the server answered with. */
+    data class Status(val code: Int) : ConnectCheck
+
+    /** No answer at all (timeout, DNS, TLS), or an answer that isn't a board. */
+    data object Unreachable : ConnectCheck
+}
+
+/** What Settings' connect form opens with (brief folio-13): the saved address, and a saved password. */
+data class OpenCodeSaved(val address: String, val passwordSet: Boolean)
+
+/**
+ * What Settings' connect form shows after one Connect (brief folio-13): always something. Nothing
+ * is saved on any outcome but [Connected], and no case carries the password or the server's text.
+ */
+sealed interface OpenCodeConnectResult {
+    /** Saved, and the poll restarted: [summary] is the board's own line ("3 working"). */
+    data class Connected(val summary: String) : OpenCodeConnectResult
+
+    /** Not an https address, host and optional port: nothing was sent. */
+    data object BadAddress : OpenCodeConnectResult
+
+    /** The password field was empty and none was saved: nothing was sent. */
+    data object MissingPassword : OpenCodeConnectResult
+
+    /** 401: nothing was saved, so the saved pair (if any) is untouched. */
+    data object RefusedPassword : OpenCodeConnectResult
+
+    /** No answer at all: [host] is the one to check, never the whole address or the password. */
+    data class Unreachable(val host: String) : OpenCodeConnectResult
+
+    /** The server answered with another status: nothing was saved. */
+    data class Status(val code: Int) : OpenCodeConnectResult
+}
+
+/**
  * What one answer attempt did (brief folio-8). Nothing is ever retried by itself: the card says
  * what happened and the board's next read shows the truth.
  */
@@ -195,6 +240,35 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         noteLink(outcome.link)
         outcome
+    }
+
+    /**
+     * One check for Settings' connect form (brief folio-13), before anything is saved: the same
+     * first tick [fetch] reads, so a right password gets the row's own summary line back. It writes
+     * no link state and sends no telemetry — the caller builds this client for the check alone and
+     * throws it away — and it says which way it failed: a 401 is [ConnectCheck.Unauthorized], any
+     * other status the server answered is [ConnectCheck.Status], and no answer at all (or an answer
+     * that isn't a board) is [ConnectCheck.Unreachable]. Nothing here holds the password.
+     */
+    suspend fun connect(): ConnectCheck = withContext(Dispatchers.IO) {
+        if (base.isEmpty() || password.isEmpty()) return@withContext ConnectCheck.Unreachable
+        val fetch = try {
+            tick()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AuthFailure) {
+            return@withContext ConnectCheck.Unauthorized
+        } catch (e: ReadFailure) {
+            // request() kept the last non-2xx status it saw; a parse or a timeout kept none.
+            return@withContext when (val code = lastFail?.get("http_status")?.toIntOrNull()) {
+                null -> ConnectCheck.Unreachable
+                401 -> ConnectCheck.Unauthorized
+                else -> ConnectCheck.Status(code)
+            }
+        } catch (e: Exception) {
+            return@withContext ConnectCheck.Unreachable
+        }
+        ConnectCheck.Ok(fetch.board?.summary.orEmpty())
     }
 
     /**
