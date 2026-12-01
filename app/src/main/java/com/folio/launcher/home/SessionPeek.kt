@@ -85,6 +85,7 @@ import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.FolioBuzz
 import com.folio.launcher.data.PeekAsk
 import com.folio.launcher.data.PeekAskKind
+import com.folio.launcher.data.PeekDisplay
 import com.folio.launcher.data.PeekFieldType
 import com.folio.launcher.data.PeekFieldView
 import com.folio.launcher.data.PeekFingerprint
@@ -94,6 +95,7 @@ import com.folio.launcher.data.PeekTextChunk
 import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
+import com.folio.launcher.data.peekFieldIdentity
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.QuoteStyle
@@ -189,7 +191,11 @@ fun SessionPeekCard(
             val topEdge = window.top + pad
             val bottomEdge = window.top + window.height - pad
             val top = window.top + (content - scroll.value)
+            val fit = bottomEdge - topEdge
+            // A question taller than the card can't be shown whole: its top goes to the top of the
+            // visible area, so its number and title are the part on screen (folio-16f §5).
             val delta = when {
+                height > fit -> topEdge - top
                 top < topEdge -> topEdge - top
                 top + height > bottomEdge -> (top + height) - bottomEdge
                 else -> 0f
@@ -460,24 +466,26 @@ private fun QuestionAsk(
     }
     val fields = shown.fields.map { it.field }
     // A pick is kept by the ask's id (one map per ask, so the card's 5 s refresh keeps it) and by
-    // the field's own key, never its position: a reorder on the server can't move a pick onto
-    // another question (brief folio-16 §5).
+    // each question's own identity — its key, title, type and option values — never its position:
+    // a reorder can't move a pick onto another question, and a question whose words or options
+    // changed starts unanswered (briefs folio-16 §5 and folio-16f §2).
     val inputs = remember(shown.id) { mutableStateMapOf<String, FieldInput>() }
     val need = PeekNeeds.of(fields, inputs)
     // Where each question sits, read at tap time to bring one into view; plain values from layout,
     // so measuring never asks for a recomposition.
     val where = remember(shown.id) { mutableMapOf<Int, Pair<Float, Float>>() }
     shown.fields.forEachIndexed { index, view ->
+        val identity = peekFieldIdentity(view.field)
         QuestionField(
             field = view,
             mark = need.mark(index),
-            input = inputs[view.field.key] ?: FieldInput(),
+            input = inputs[identity] ?: FieldInput(),
             enabled = enabled,
             shadow = shadow,
             onPlace = { top, height -> where[index] = onContent(top) to height },
             onChange = { next, pick ->
                 val was = PeekNeeds.of(fields, inputs).marks.getOrNull(index)?.answered == true
-                inputs[view.field.key] = next
+                inputs[identity] = next
                 // A pick that answers question N walks on to N+1, so the form ends at Send
                 // (brief folio-16 §4); typing never scrolls out from under the keyboard.
                 if (pick && !was && index + 1 < fields.size &&
@@ -492,16 +500,19 @@ private fun QuestionAsk(
     if (sending) {
         Text("Sending…", style = NoteStyle, color = PrintMute)
     } else if (need.ready) {
-        PressChip(PeekNeeds.SEND, enabled, ask, armed) { id, fingerprint ->
-            onSend(id, fingerprint, PeekNeeds.byIndex(fields, inputs))
+        // One snapshot (brief folio-16f §1): the press hands back exactly the display whose id and
+        // fingerprint it captured at touch-down, and the answers are mapped by that display's own
+        // fields — so fingerprint, fields and answers can never come from two reads.
+        PressChip(PeekNeeds.SEND, enabled, ask, armed) { pressed ->
+            val pressedFields = pressed.fields.map { it.field }
+            onSend(pressed.id, PeekFingerprint.of(pressed), PeekNeeds.byIndex(pressedFields, inputs))
         }
     } else {
-        // Not ready: the control says what it is waiting for, stays tappable, and sends nothing —
-        // a tap brings the question holding it up into view, with a short buzz. The question's
-        // place is read at tap time: layout fills it after the first frame.
+        // Not ready: the words say what Send waits for, and the press — the card's own, grace and
+        // all — sends nothing; it brings the question holding Send up into view with a short buzz.
         val context = LocalContext.current
-        NeedChip(need.label, enabled) {
-            where[need.firstIndex]?.let { (top, height) -> onReveal(top, height) }
+        PressChip(need.label, enabled, ask, armed, dim = true) {
+            where[need.targetIndex]?.let { (top, height) -> onReveal(top, height) }
             FolioBuzz.play(context)
         }
     }
@@ -539,7 +550,7 @@ private fun PermissionAsk(
     // Approving is only offered when the whole request is on screen (note 5): a capped or reduced
     // one could hide a line of the command, so it can be denied here and approved nowhere else.
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PressChip("Deny", enabled, ask, armed) { id, fingerprint -> onDeny(id, fingerprint) }
+        PressChip("Deny", enabled, ask, armed) { pressed -> onDeny(pressed.id, PeekFingerprint.of(pressed)) }
         if (shown.approvable) {
             HoldChip("Hold to approve once", enabled, ask, armed) { id, fingerprint -> onApprove(id, fingerprint) }
         }
@@ -735,6 +746,11 @@ private fun Chip(label: String, enabled: Boolean, fill: Color? = null, onClick: 
  * The physical tap is decided from pointer events, so a click delivered late never acts; TalkBack
  * and a keyboard get the same action through semantics. A drag past touch slop or off the chip is
  * not a press, and the movement is left to the card's scroll.
+ *
+ * [onPress] gets the one [PeekDisplay] this press is about — captured at touch-down — so the id,
+ * the fingerprint and the answers built from its fields all come from the same read (folio-16f §1).
+ * [dim] draws the quiet look of a control that isn't ready while the press still acts: Send's words
+ * before the form is complete (folio-16f §6).
  */
 @Composable
 private fun PressChip(
@@ -742,26 +758,24 @@ private fun PressChip(
     enabled: Boolean,
     ask: State<PeekAsk>,
     armed: (Long) -> Boolean,
-    onPress: (String, String) -> Unit,
+    dim: Boolean = !enabled,
+    onPress: (PeekDisplay) -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
     Text(
         text = label,
         style = ButtonStyle.copy(shadow = printShadow()),
-        color = if (enabled) PrintInk else PrintInk.copy(alpha = 0.38f),
+        color = if (dim) PrintInk.copy(alpha = 0.38f) else PrintInk,
         modifier = Modifier
             .clip(shape)
-            .background(if (enabled) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f))
+            .background(if (dim) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.12f))
             .semantics {
                 if (enabled) {
                     role = Role.Button
                     // Accessibility is the same press: the same grace, read at the click's time,
                     // and the same in-flight guard in the ViewModel (folio-8b note 4).
                     onClick(label = label) {
-                        if (armed(SystemClock.uptimeMillis())) {
-                            val shown = ask.value.display()
-                            onPress(shown.id, PeekFingerprint.of(shown))
-                        }
+                        if (armed(SystemClock.uptimeMillis())) onPress(ask.value.display())
                         true
                     }
                 }
@@ -771,7 +785,7 @@ private fun PressChip(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!armed(down.uptimeMillis)) return@awaitEachGesture
-                    val pressed = ask.value.display().let { it.id to PeekFingerprint.of(it) }
+                    val pressed = ask.value.display()
                     val bounds = { position: Offset ->
                         position.x in 0f..size.width.toFloat() && position.y in 0f..size.height.toFloat()
                     }
@@ -790,7 +804,7 @@ private fun PressChip(
                             break
                         }
                         if (!change.pressed) {
-                            if (!cancelled) onPress(pressed.first, pressed.second)
+                            if (!cancelled) onPress(pressed)
                             break
                         }
                     }
@@ -906,31 +920,6 @@ private fun HoldChip(
 
 /** The fill of a chosen chip and of the hold, over the print: white, never a hue of its own. */
 private val ChipOn = Color.White.copy(alpha = 0.24f)
-
-/**
- * Send's words while the form isn't ready (brief folio-16): the inactive look of a disabled press
- * chip, but still a button — a tap brings the question holding Send up into view, and sends
- * nothing. Its words are also its accessibility label.
- */
-@Composable
-private fun NeedChip(label: String, enabled: Boolean, onPress: () -> Unit) {
-    Text(
-        text = label,
-        style = ButtonStyle.copy(shadow = printShadow()),
-        color = PrintInk.copy(alpha = 0.38f),
-        modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color.White.copy(alpha = 0.05f))
-            .then(
-                if (enabled) {
-                    Modifier.clickable(role = Role.Button, onClickLabel = label, onClick = onPress)
-                } else {
-                    Modifier
-                },
-            )
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-    )
-}
 
 /** One ask's block, capped by the pure shaping: a whole diff can't fill the card. */
 @Composable
