@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -49,8 +50,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
@@ -59,6 +62,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -76,28 +82,38 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.FieldInput
-import com.folio.launcher.data.PeekAnswer
-import com.folio.launcher.data.PeekAnswerResult
+import com.folio.launcher.data.FolioBuzz
 import com.folio.launcher.data.PeekAsk
 import com.folio.launcher.data.PeekAskKind
+import com.folio.launcher.data.PeekDisplay
 import com.folio.launcher.data.PeekFieldType
 import com.folio.launcher.data.PeekFieldView
 import com.folio.launcher.data.PeekFingerprint
+import com.folio.launcher.data.PeekNeeds
 import com.folio.launcher.data.PeekText
 import com.folio.launcher.data.PeekTextChunk
 import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
+import com.folio.launcher.data.peekFieldIdentity
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.QuoteStyle
 import com.folio.launcher.ui.printShadow
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /** How far a drag has to travel down, in px, before it counts as a dismiss (the Ask overlay's 80). */
 private const val DismissAtPx = 80f
 
 /** How far the card follows the finger down before it lets go. */
 private val CardDismissHeight = 120.dp
+
+/** How tall the "more below" fade is at the card's bottom edge. */
+private val BottomFade = 32.dp
+
+/** The card's own fill: also what the bottom fade ends at, so the content dissolves into the card. */
+private val CardFill = Color.Black.copy(alpha = 0.62f)
 
 /** A press on the scrim this soon after the card appears is the double tap that opened it, not a dismissal. */
 private const val ScrimTapGraceMs = 350L
@@ -155,6 +171,41 @@ fun SessionPeekCard(
     val scroll = rememberScrollState()
     var pull by remember(peek.openId) { mutableFloatStateOf(0f) }
     val dismissPx = with(LocalDensity.current) { CardDismissHeight.toPx() }
+    // The card's own visible window, written from layout for the reveal below (plain values: a
+    // measurement must never ask composition to run again).
+    val window = remember(peek.openId) { CardWindow() }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    // A question's place worked out for the card's content rather than its window, so it stays
+    // right after the card has been scrolled.
+    val contentAt: (Float) -> Float = { rootY -> scroll.value + (rootY - window.top) }
+    /**
+     * Brings one question into the card's window (brief folio-16): a tap on the words that say Send
+     * isn't ready, and a pick walking down the form. Only scrolls when the question isn't already
+     * fully visible, so a pick never yanks a question that is on screen. [content] is the
+     * question's top in the card's content; [height] is its own.
+     */
+    val reveal: (Float, Float) -> Unit = { content, height ->
+        if (window.height > 0f) {
+            val pad = with(density) { 4.dp.toPx() }
+            val topEdge = window.top + pad
+            val bottomEdge = window.top + window.height - pad
+            val top = window.top + (content - scroll.value)
+            val fit = bottomEdge - topEdge
+            // A question taller than the card can't be shown whole: its top goes to the top of the
+            // visible area, so its number and title are the part on screen (folio-16f §5).
+            val delta = when {
+                height > fit -> topEdge - top
+                top < topEdge -> topEdge - top
+                top + height > bottomEdge -> (top + height) - bottomEdge
+                else -> 0f
+            }
+            if (delta != 0f) {
+                val target = (scroll.value + delta.roundToInt()).coerceIn(0, scroll.maxValue)
+                scope.launch { scroll.animateScrollTo(target) }
+            }
+        }
+    }
     // A press whose own event time is inside the grace can't act: the double tap that opened the
     // card. The time is the event's (`down.uptimeMillis`), never the handling time (note 4).
     val armed = { atMs: Long -> live && atMs - graceAt.longValue >= ScrimTapGraceMs }
@@ -209,8 +260,31 @@ fun SessionPeekCard(
                         translationY = pull
                         alpha = 1f - (pull / (dismissPx * 3f)).coerceIn(0f, 0.35f)
                     }
-                    .background(Color.Black.copy(alpha = 0.62f))
+                    .background(CardFill)
+                    // More below: a fade to the card's own fill at its bottom edge, only while the
+                    // content is taller than the card and hasn't been scrolled to the end
+                    // (brief folio-16). Drawn over the content, read at draw time.
+                    .drawWithContent {
+                        drawContent()
+                        if (scroll.canScrollForward) {
+                            val height = BottomFade.toPx()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, CardFill),
+                                    startY = size.height - height,
+                                    endY = size.height,
+                                ),
+                                topLeft = Offset(0f, size.height - height),
+                                size = Size(size.width, height),
+                            )
+                        }
+                    }
                     .border(1.dp, PrintInk.copy(alpha = 0.14f), CardShape)
+                    // The card's own window, for bringing a question into view.
+                    .onGloballyPositioned { coordinates ->
+                        window.top = coordinates.positionInRoot().y
+                        window.height = coordinates.size.height.toFloat()
+                    }
                     // The card's own press: consumed here, so the scrim's dismiss never fires on it.
                     .pointerInput(Unit) { detectTapGestures { } }
                     .nestedScroll(connection)
@@ -258,6 +332,8 @@ fun SessionPeekCard(
                                     onSend = onSendAnswer,
                                     onDeny = onDenyPermission,
                                     onApprove = onApprovePermission,
+                                    onReveal = reveal,
+                                    contentAt = contentAt,
                                 )
                             }
                             Spacer(Modifier.height(10.dp))
@@ -317,6 +393,12 @@ fun SessionPeekCard(
     }
 }
 
+/** The card's own visible window in the root's coordinates: where a question is brought into. */
+private class CardWindow {
+    var top = 0f
+    var height = 0f
+}
+
 /** "<project> · <state> · <age>", the project segment left out when the directory isn't known yet. */
 private fun metaLine(peek: SessionPeek, ageMs: Long): String {
     val parts = ArrayList<String>(3)
@@ -345,6 +427,8 @@ private fun AskBlock(
     onSend: (String, String, Map<Int, FieldInput>) -> Unit,
     onDeny: (String, String) -> Unit,
     onApprove: (String, String) -> Unit,
+    onReveal: (Float, Float) -> Unit,
+    contentAt: (Float) -> Float,
 ) {
     // The ask this block shows right now: a press reads it at touch-down, never a stale closure.
     val current = rememberUpdatedState(ask)
@@ -354,7 +438,8 @@ private fun AskBlock(
         color = PrintInk,
     )
     when (ask.kind) {
-        PeekAskKind.Question -> QuestionAsk(current, shadow, live && !busy, sending, armed, onSend)
+        PeekAskKind.Question ->
+            QuestionAsk(current, shadow, live && !busy, sending, armed, onSend, onReveal, contentAt)
         PeekAskKind.Permission -> PermissionAsk(current, shadow, live && !busy, sending, armed, onDeny, onApprove)
     }
 }
@@ -367,6 +452,8 @@ private fun QuestionAsk(
     sending: Boolean,
     armed: (Long) -> Boolean,
     onSend: (String, String, Map<Int, FieldInput>) -> Unit,
+    onReveal: (Float, Float) -> Unit,
+    onContent: (Float) -> Float,
 ) {
     val shown = ask.value.display()
     if (!shown.answerable) {
@@ -377,23 +464,56 @@ private fun QuestionAsk(
         Text("Answer this one in OpenCode.", style = NoteStyle, color = PrintMute)
         return
     }
-    val inputs = remember(shown.id) { mutableStateMapOf<Int, FieldInput>() }
+    val fields = shown.fields.map { it.field }
+    // A pick is kept by the ask's id (one map per ask, so the card's 5 s refresh keeps it) and by
+    // each question's own identity — its key, title, type and option values — never its position:
+    // a reorder can't move a pick onto another question, and a question whose words or options
+    // changed starts unanswered (briefs folio-16 §5 and folio-16f §2).
+    val inputs = remember(shown.id) { mutableStateMapOf<String, FieldInput>() }
+    val need = PeekNeeds.of(fields, inputs)
+    // Where each question sits, read at tap time to bring one into view; plain values from layout,
+    // so measuring never asks for a recomposition.
+    val where = remember(shown.id) { mutableMapOf<Int, Pair<Float, Float>>() }
     shown.fields.forEachIndexed { index, view ->
+        val identity = peekFieldIdentity(view.field)
         QuestionField(
             field = view,
-            input = inputs[index] ?: FieldInput(),
+            mark = need.mark(index),
+            input = inputs[identity] ?: FieldInput(),
             enabled = enabled,
             shadow = shadow,
-            onChange = { inputs[index] = it },
+            onPlace = { top, height -> where[index] = onContent(top) to height },
+            onChange = { next, pick ->
+                val was = PeekNeeds.of(fields, inputs).marks.getOrNull(index)?.answered == true
+                inputs[identity] = next
+                // A pick that answers question N walks on to N+1, so the form ends at Send
+                // (brief folio-16 §4); typing never scrolls out from under the keyboard.
+                if (pick && !was && index + 1 < fields.size &&
+                    PeekNeeds.of(fields, inputs).marks.getOrNull(index)?.answered == true
+                ) {
+                    where[index + 1]?.let { (top, height) -> onReveal(top, height) }
+                }
+            },
         )
     }
-    val ready = PeekAnswer.build(shown.fields.map { it.field }, inputs) is PeekAnswerResult.Ready
     Spacer(Modifier.height(10.dp))
     if (sending) {
         Text("Sending…", style = NoteStyle, color = PrintMute)
+    } else if (need.ready) {
+        // One snapshot (brief folio-16f §1): the press hands back exactly the display whose id and
+        // fingerprint it captured at touch-down, and the answers are mapped by that display's own
+        // fields — so fingerprint, fields and answers can never come from two reads.
+        PressChip(PeekNeeds.SEND, enabled, ask, armed) { pressed ->
+            val pressedFields = pressed.fields.map { it.field }
+            onSend(pressed.id, PeekFingerprint.of(pressed), PeekNeeds.byIndex(pressedFields, inputs))
+        }
     } else {
-        PressChip("Send", enabled && ready, ask, armed) { id, fingerprint ->
-            onSend(id, fingerprint, inputs.toMap())
+        // Not ready: the words say what Send waits for, and the press — the card's own, grace and
+        // all — sends nothing; it brings the question holding Send up into view with a short buzz.
+        val context = LocalContext.current
+        PressChip(need.label, enabled, ask, armed, dim = true) {
+            where[need.targetIndex]?.let { (top, height) -> onReveal(top, height) }
+            FolioBuzz.play(context)
         }
     }
 }
@@ -430,7 +550,7 @@ private fun PermissionAsk(
     // Approving is only offered when the whole request is on screen (note 5): a capped or reduced
     // one could hide a line of the command, so it can be denied here and approved nowhere else.
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PressChip("Deny", enabled, ask, armed) { id, fingerprint -> onDeny(id, fingerprint) }
+        PressChip("Deny", enabled, ask, armed) { pressed -> onDeny(pressed.id, PeekFingerprint.of(pressed)) }
         if (shown.approvable) {
             HoldChip("Hold to approve once", enabled, ask, armed) { id, fingerprint -> onApprove(id, fingerprint) }
         }
@@ -441,92 +561,106 @@ private fun PermissionAsk(
     }
 }
 
-/** One field of a question, drawn by its type; the input is the card's, keyed by field index. */
+/**
+ * One field of a question, drawn by its type (brief folio-16): the small mark above its title
+ * ("2 of 3 · ✓", "optional"), then the title and its control. The input is the card's, keyed by
+ * field key; [onChange]'s flag says whether the change was a pick (walk on to the next question).
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuestionField(
     field: PeekFieldView,
+    mark: String?,
     input: FieldInput,
     enabled: Boolean,
     shadow: Shadow,
-    onChange: (FieldInput) -> Unit,
+    onPlace: (Float, Float) -> Unit,
+    onChange: (FieldInput, Boolean) -> Unit,
 ) {
     val model = field.field
-    Spacer(Modifier.height(8.dp))
-    Text(model.title, style = FieldStyle.copy(shadow = shadow), color = PrintInk)
-    if (field.description.text.isNotEmpty()) {
-        Spacer(Modifier.height(2.dp))
-        CappedBlock(field.description, BodyStyle, PrintInk.copy(alpha = 0.72f))
-    }
-    when (model.type) {
-        PeekFieldType.Boolean -> {
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Chip("Yes", enabled = enabled, fill = if (input.flag == true) ChipOn else null) {
-                    onChange(input.copy(flag = true))
-                }
-                Chip("No", enabled = enabled, fill = if (input.flag == false) ChipOn else null) {
-                    onChange(input.copy(flag = false))
-                }
-            }
+    Column(Modifier.onGloballyPositioned { onPlace(it.positionInRoot().y, it.size.height.toFloat()) }) {
+        Spacer(Modifier.height(8.dp))
+        if (mark != null) {
+            // The meta line's small style, in the quiet ink: the card's own words, never the
+            // server's (which stay in the title below it).
+            Text(mark, style = MetaStyle.copy(shadow = shadow), color = PrintMute)
+            Spacer(Modifier.height(2.dp))
         }
-        PeekFieldType.Multiselect -> {
-            if (model.options.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (option in model.options) {
-                        val on = option.value in input.picked
-                        Chip(option.label, enabled = enabled, fill = if (on) ChipOn else null) {
-                            val picked = if (on) input.picked - option.value else input.picked + option.value
-                            onChange(input.copy(picked = picked))
-                        }
-                    }
-                    // A typed custom value is one more chosen answer, shown as its own chip.
-                    if (model.custom && input.text.isNotBlank()) {
-                        Chip(input.text.trim(), enabled = enabled, fill = ChipOn) {
-                            onChange(input.copy(text = ""))
-                        }
-                    }
-                }
-            }
-            if (model.custom) {
-                Spacer(Modifier.height(6.dp))
-                AnswerField(
-                    value = input.text,
-                    enabled = enabled,
-                    placeholder = "Another answer",
-                    onChange = { onChange(input.copy(text = it)) },
-                )
-            }
+        Text(model.title, style = FieldStyle.copy(shadow = shadow), color = PrintInk)
+        if (field.description.text.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            CappedBlock(field.description, BodyStyle, PrintInk.copy(alpha = 0.72f))
         }
-        PeekFieldType.Text -> {
-            if (model.options.isNotEmpty()) {
+        when (model.type) {
+            PeekFieldType.Boolean -> {
                 Spacer(Modifier.height(4.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (option in model.options) {
-                        val on = option.value in input.picked
-                        Chip(option.label, enabled = enabled, fill = if (on) ChipOn else null) {
-                            // One choice: picking clears any typed text, and picking again clears it.
-                            onChange(FieldInput(picked = if (on) emptyList() else listOf(option.value)))
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("Yes", enabled = enabled, fill = if (input.flag == true) ChipOn else null) {
+                        onChange(input.copy(flag = true), true)
+                    }
+                    Chip("No", enabled = enabled, fill = if (input.flag == false) ChipOn else null) {
+                        onChange(input.copy(flag = false), true)
                     }
                 }
             }
-            if (model.options.isEmpty() || model.custom) {
-                Spacer(Modifier.height(6.dp))
-                AnswerField(
-                    value = input.text,
-                    enabled = enabled,
-                    placeholder = if (model.options.isEmpty()) "Your answer" else "Another answer",
-                    // Typing clears the chosen option, so the two can never disagree.
-                    onChange = { onChange(FieldInput(text = it)) },
-                )
+            PeekFieldType.Multiselect -> {
+                if (model.options.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (option in model.options) {
+                            val on = option.value in input.picked
+                            Chip(option.label, enabled = enabled, fill = if (on) ChipOn else null) {
+                                val picked = if (on) input.picked - option.value else input.picked + option.value
+                                onChange(input.copy(picked = picked), true)
+                            }
+                        }
+                        // A typed custom value is one more chosen answer, shown as its own chip.
+                        if (model.custom && input.text.isNotBlank()) {
+                            Chip(input.text.trim(), enabled = enabled, fill = ChipOn) {
+                                onChange(input.copy(text = ""), true)
+                            }
+                        }
+                    }
+                }
+                if (model.custom) {
+                    Spacer(Modifier.height(6.dp))
+                    AnswerField(
+                        value = input.text,
+                        enabled = enabled,
+                        placeholder = "Another answer",
+                        onChange = { onChange(input.copy(text = it), false) },
+                    )
+                }
+            }
+            PeekFieldType.Text -> {
+                if (model.options.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (option in model.options) {
+                            val on = option.value in input.picked
+                            Chip(option.label, enabled = enabled, fill = if (on) ChipOn else null) {
+                                // One choice: picking clears any typed text, and picking again clears it.
+                                onChange(FieldInput(picked = if (on) emptyList() else listOf(option.value)), true)
+                            }
+                        }
+                    }
+                }
+                if (model.options.isEmpty() || model.custom) {
+                    Spacer(Modifier.height(6.dp))
+                    AnswerField(
+                        value = input.text,
+                        enabled = enabled,
+                        placeholder = if (model.options.isEmpty()) "Your answer" else "Another answer",
+                        // Typing clears the chosen option, so the two can never disagree.
+                        onChange = { onChange(FieldInput(text = it), false) },
+                    )
+                }
             }
         }
     }
@@ -612,6 +746,11 @@ private fun Chip(label: String, enabled: Boolean, fill: Color? = null, onClick: 
  * The physical tap is decided from pointer events, so a click delivered late never acts; TalkBack
  * and a keyboard get the same action through semantics. A drag past touch slop or off the chip is
  * not a press, and the movement is left to the card's scroll.
+ *
+ * [onPress] gets the one [PeekDisplay] this press is about — captured at touch-down — so the id,
+ * the fingerprint and the answers built from its fields all come from the same read (folio-16f §1).
+ * [dim] draws the quiet look of a control that isn't ready while the press still acts: Send's words
+ * before the form is complete (folio-16f §6).
  */
 @Composable
 private fun PressChip(
@@ -619,26 +758,24 @@ private fun PressChip(
     enabled: Boolean,
     ask: State<PeekAsk>,
     armed: (Long) -> Boolean,
-    onPress: (String, String) -> Unit,
+    dim: Boolean = !enabled,
+    onPress: (PeekDisplay) -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
     Text(
         text = label,
         style = ButtonStyle.copy(shadow = printShadow()),
-        color = if (enabled) PrintInk else PrintInk.copy(alpha = 0.38f),
+        color = if (dim) PrintInk.copy(alpha = 0.38f) else PrintInk,
         modifier = Modifier
             .clip(shape)
-            .background(if (enabled) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f))
+            .background(if (dim) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.12f))
             .semantics {
                 if (enabled) {
                     role = Role.Button
                     // Accessibility is the same press: the same grace, read at the click's time,
                     // and the same in-flight guard in the ViewModel (folio-8b note 4).
                     onClick(label = label) {
-                        if (armed(SystemClock.uptimeMillis())) {
-                            val shown = ask.value.display()
-                            onPress(shown.id, PeekFingerprint.of(shown))
-                        }
+                        if (armed(SystemClock.uptimeMillis())) onPress(ask.value.display())
                         true
                     }
                 }
@@ -648,7 +785,7 @@ private fun PressChip(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!armed(down.uptimeMillis)) return@awaitEachGesture
-                    val pressed = ask.value.display().let { it.id to PeekFingerprint.of(it) }
+                    val pressed = ask.value.display()
                     val bounds = { position: Offset ->
                         position.x in 0f..size.width.toFloat() && position.y in 0f..size.height.toFloat()
                     }
@@ -667,7 +804,7 @@ private fun PressChip(
                             break
                         }
                         if (!change.pressed) {
-                            if (!cancelled) onPress(pressed.first, pressed.second)
+                            if (!cancelled) onPress(pressed)
                             break
                         }
                     }
