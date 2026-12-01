@@ -50,6 +50,7 @@ import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.Ranking
+import com.folio.launcher.data.carTestLine
 import com.folio.launcher.search.AppPicker
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.VoidBlack
@@ -81,6 +82,8 @@ fun SettingsScreen(
     onConnectOpenCode: suspend (address: String, password: String) -> OpenCodeConnectResult,
     /** Settings' OpenCode form, Disconnect: both go, and so does the poll. */
     onClearOpenCode: () -> Unit = {},
+    /** Settings › Car: one test message in 10 s, for Android Auto (briefs car-0, car-0f). */
+    onCarTest: () -> Unit = {},
     /** The Updates row's status text (the update package's UpdateRules.row). */
     updateText: String = "",
     onUpdateTap: () -> Unit = {},
@@ -257,6 +260,22 @@ fun SettingsScreen(
                     onHomeStyle(if (state.homeStyle == HomeStyle.Sessions) HomeStyle.Print else HomeStyle.Sessions)
                 }
             }
+            // Car (brief car-0): the one Android Auto door a sideloaded app gets is a messaging
+            // notification, and Android Auto only takes it with its developer setting on. Nothing
+            // runs — no notification, no timer — unless this row is tapped. The two settings the
+            // phone can't check for itself are named here (brief car-0f): a blank car screen is as
+            // often Android Auto's own message-notification setting as Unknown sources.
+            Text(
+                "Needs Android Auto > Developer settings > Unknown sources,\n" +
+                    "and message notifications on in Android Auto's settings.",
+                color = PrintInk.copy(alpha = 0.4f),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            SettingsRow(
+                "Send a test message in 10 s",
+                carTestLine(state.carTest, state.carTestPending, state.canPostNotifications),
+            ) { onCarTest() }
             SettingsRow(
                 "Hidden apps",
                 if (hiddenApps.isEmpty()) {

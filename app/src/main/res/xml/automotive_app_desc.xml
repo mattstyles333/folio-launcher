@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    What Android Auto may do with Folio (brief car-0). A sideloaded app cannot show its own car
+    screens, but the messaging-notification door opens with Android Auto's developer setting
+    "Unknown sources" on: this declares the one capability Folio uses — `notification`, so Android
+    Auto may show, read aloud and take a spoken reply for Folio's MessagingStyle notification
+    (developer.android.com/training/cars/communication/notification-messaging).
+    Nothing else is declared: no templates, no media, no calls.
+-->
+<automotiveApp>
+    <uses name="notification" />
+</automotiveApp>

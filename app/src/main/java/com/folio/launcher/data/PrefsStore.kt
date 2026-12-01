@@ -37,6 +37,41 @@ data class SlotPref(
     val pinned: Boolean = false,
 )
 
+/**
+ * The last Settings › Car test (brief car-0), kept across restarts: when the notification was
+ * posted (and how late), what the car (or the phone) heard back, and when it was marked read. The
+ * reply is the owner's own test phrase — it is stored and shown, never logged and never sent
+ * anywhere. A test that posted nothing leaves [failure] instead, so the row can say what stopped it
+ * rather than looking like a car that ignored a message (brief car-0f).
+ */
+@Serializable
+data class CarTest(
+    /** Wall clock of the post; 0 = never posted. */
+    val sentAtMs: Long = 0L,
+    /** How much later than the wait's due time the post landed, ms; 0 = on time. */
+    val lateMs: Long = 0L,
+    /** The tap that began a wait (wall clock). Cleared by its post; left set by a process that died mid-wait. */
+    val pendingAtMs: Long = 0L,
+    /** Why the last attempt posted nothing, one of [CarTestFailure]; empty = nothing failed. */
+    val failure: String = "",
+    /** What came back, verbatim; empty until there is a reply. */
+    val reply: String = "",
+    val replyAtMs: Long = 0L,
+    val readAtMs: Long = 0L,
+)
+
+/** The stored reasons a car test posted nothing (brief car-0f). The row turns each into words. */
+object CarTestFailure {
+    /** No notification permission, or the app's notifications are off. */
+    const val PERMISSION = "permission"
+
+    /** The app may post, but the "Car" channel itself is blocked. */
+    const val CHANNEL = "channel"
+
+    /** Notify went through and the notification still isn't in `activeNotifications`. */
+    const val MISSING = "missing"
+}
+
 const val DEFAULT_ACCENT: Int = 0xFFC4B8A8.toInt()
 
 @Serializable
@@ -94,6 +129,8 @@ data class Prefs(
     val openCodeAskTimes: Map<String, Long> = emptyMap(),
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */
     val diagnostics: Boolean = true,
+    /** Settings › Car's last test message (brief car-0): the one notification Android Auto can take. */
+    val carTest: CarTest = CarTest(),
 ) {
     val isBingPrint: Boolean get() = bingId.isNotEmpty()
 

@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.folio.launcher.car.CarProbe
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AiKind
 import com.folio.launcher.data.AppIndex
@@ -118,6 +119,7 @@ class HomeViewModel(
             isDefaultHome = RingerController.isDefaultHome(app),
             grants = grants(),
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
+            canPostNotifications = canPostNotifications(),
         ),
     )
 
@@ -374,6 +376,7 @@ class HomeViewModel(
             isDefaultHome = RingerController.isDefaultHome(app),
             grants = grants,
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
+            canPostNotifications = canPostNotifications(),
         )
         app.signals.refresh()
         // Each read makes the system parse every day of events it keeps, and Home resumes all day.
@@ -556,6 +559,31 @@ class HomeViewModel(
 
     fun setDiagnostics(on: Boolean) {
         viewModelScope.launch { prefsStore.update { it.copy(diagnostics = on) } }
+    }
+
+    /** True when the app itself may post: the runtime permission and Folio's notifications, not the channel. */
+    fun canPostNotifications(): Boolean = CarProbe.appBlockedReason(app) == null
+
+    /**
+     * Settings › Car (brief car-0f): one test message, ten seconds from now, so there is time to be
+     * parked and looking at the car screen. The wait and its one-at-a-time guard belong to
+     * [CarProbe] (a process-wide timer a re-created ViewModel can't duplicate); a second tap while one
+     * is pending does nothing, and nothing is posted when the permission or the Car channel is off —
+     * the row then says which.
+     */
+    fun startCarTest() {
+        CarProbe.start(app, prefsStore)
+    }
+
+    /** Android 13+'s runtime request came back (the row's first tap): start the test if it was granted. */
+    fun onNotificationPermissionResult(granted: Boolean) {
+        refreshNotificationAllowed()
+        if (granted) startCarTest()
+    }
+
+    /** The resume read behind the row's second line; nothing else here depends on it. */
+    private fun refreshNotificationAllowed() {
+        extra.value = extra.value.copy(canPostNotifications = canPostNotifications())
     }
 
     fun cycleAi() {
@@ -1777,6 +1805,11 @@ class HomeViewModel(
             askSending = extraState.askSending,
             askOutcome = extraState.askOutcome,
             peek = extraState.peek,
+            carTest = prefs.carTest,
+            // The wait's guard lives with its timer in CarProbe (brief car-0f): a re-created
+            // ViewModel can't schedule a second post, and this only renders what that owner says.
+            carTestPending = CarProbe.isWaiting(prefs.carTest.pendingAtMs),
+            canPostNotifications = extraState.canPostNotifications,
         )
     }
 
@@ -1810,6 +1843,8 @@ class HomeViewModel(
         val openCodePair: Pair<String, String>? = null,
         /** Bumped whenever that pair changes: a chip drawn from another pair is refused. */
         val openCodeTicket: Long = 0L,
+        /** A notification would post right now: Android 13+'s permission, checked on resume and at the tap. */
+        val canPostNotifications: Boolean = true,
     )
 
     companion object {

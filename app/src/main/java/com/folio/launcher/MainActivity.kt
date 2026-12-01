@@ -1,5 +1,6 @@
 package com.folio.launcher
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
@@ -143,6 +144,11 @@ class MainActivity : ComponentActivity() {
                 val accessLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult(),
                 ) { viewModel.onAccessReturned() }
+                // Settings › Car (brief car-0): Android 13+ asks once, at the row's first tap. A
+                // refusal leaves the row saying notifications are off, and nothing is scheduled.
+                val notificationsLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission(),
+                ) { granted -> viewModel.onNotificationPermissionResult(granted) }
 
                 LaunchedEffect(Unit) {
                     viewModel.accessRequests.collect { screen ->
@@ -256,6 +262,15 @@ class MainActivity : ComponentActivity() {
                             onConnectOpenCode = viewModel::connectOpenCode,
                             onOpenCodeSaved = viewModel::savedOpenCode,
                             onClearOpenCode = { viewModel.clearOpenCode() },
+                            onCarTest = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !viewModel.canPostNotifications()
+                                ) {
+                                    notificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    viewModel.startCarTest()
+                                }
+                            },
                             updateText = updateRow.text,
                             onUpdateTap = {
                                 when (app.updates.onTap()) {

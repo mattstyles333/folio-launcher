@@ -3,6 +3,10 @@ package com.folio.launcher.data
 import android.os.UserHandle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 enum class RingerVisual { Sound, Vibrate, Silent }
 
@@ -161,4 +165,49 @@ data class HomeUiState(
     val askSending: Boolean = false,
     /** What the last press did, with the overlay instance that sent it; null = nothing to show. */
     val askOutcome: AskOutcome? = null,
+    /** Settings › Car: the last test message's result, kept across restarts (brief car-0). */
+    val carTest: CarTest = CarTest(),
+    /** The test's 10 s wait is running (CarProbe owns it): the row says to look at the car screen. */
+    val carTestPending: Boolean = false,
+    /** Android 13+'s notification permission (or the channel's) is off: a test can't be posted. */
+    val canPostNotifications: Boolean = true,
 )
+
+/**
+ * Settings › Car's one line (brief car-0f): the wait, a wait a dead process left behind, what stopped
+ * a post, or the latest of the test's three moments — sent, heard, marked read. The last result is
+ * always shown; the app's notifications being off is a second line, never a replacement.
+ */
+fun carTestLine(test: CarTest, waiting: Boolean, canPostNotifications: Boolean): String {
+    val line = when {
+        waiting -> "Sending in 10 s: look at the car screen"
+        test.pendingAtMs > 0L -> "The test didn't run: tap again"
+        test.failure.isNotEmpty() -> carTestFailureLine(test.failure)
+        test.readAtMs > 0L && test.readAtMs >= maxOf(test.sentAtMs, test.replyAtMs) ->
+            "Marked read at ${carClock(test.readAtMs)}"
+        test.replyAtMs > 0L -> "Heard \"${test.reply}\" at ${carClock(test.replyAtMs)}"
+        test.sentAtMs > 0L && test.lateMs > CAR_LATE_MS ->
+            "Sent ${carClock(test.sentAtMs)}, ${(test.lateMs + 500) / 1000} s late"
+        test.sentAtMs > 0L ->
+            "Sent ${carClock(test.sentAtMs)}. It is in the phone's notifications; the car should show and read it."
+        else -> "Not run yet"
+    }
+    val warning = "Notifications are off for Folio"
+    return if (!canPostNotifications && !line.startsWith(warning)) "$line\n$warning" else line
+}
+
+/** A post that happens later than this says so: a suspended phone isn't a refusal (brief car-0f). */
+const val CAR_LATE_MS = 5_000L
+
+/** Why the last attempt posted nothing, in the row's own words. */
+private fun carTestFailureLine(failure: String): String = when (failure) {
+    CarTestFailure.PERMISSION -> "Notifications are off for Folio"
+    CarTestFailure.CHANNEL -> "The Car notification channel is off for Folio"
+    CarTestFailure.MISSING -> "Couldn't post: the notification didn't appear"
+    else -> "Couldn't post: $failure"
+}
+
+/** The house's 24-hour clock for one moment ("14:02"). */
+private fun carClock(atMs: Long): String =
+    DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+        .format(Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()))
