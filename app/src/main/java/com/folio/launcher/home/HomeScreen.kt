@@ -355,9 +355,10 @@ fun HomeScreen(
 
         // Home's own gestures on whatever surface the ground is: the print in Print style, the
         // pass's panel in Sessions style (brief sh-3f note 2: the panel sat over them, so inside
-        // its bounds they were dead). None of the three consumes a tap, so a row in the pass still
-        // handles its own tap first and opens the peek at once, with no triple-tap wait.
-        fun groundGestures(): Modifier = Modifier
+        // its bounds they were dead). On the pass a touch a child already took — a row, "+N more",
+        // the counts line — is not the ground's at all (brief sh-3g note B), so holding a ticket
+        // never cycles the ringer and tapping rows never counts toward Ask's triple tap.
+        fun groundGestures(requireUnconsumed: Boolean = false): Modifier = Modifier
             .detectPrintSwipe(
                 enabled = gesturesEnabled,
                 onSwipeLeft = {
@@ -383,10 +384,12 @@ fun HomeScreen(
                     }
                 },
                 onTripleTap = { if (pull.px < 8f) openAsk() },
+                requireUnconsumed = requireUnconsumed,
             )
             .detectPrintHold(
                 enabled = gesturesEnabled,
                 onHold = { origin -> cycleRingerFrom(origin) },
+                requireUnconsumed = requireUnconsumed,
             )
 
         BackHandler(
@@ -605,8 +608,9 @@ fun HomeScreen(
                         )
                         // The pass's ground takes home's gestures itself (brief sh-3f note 2): its
                         // rows and the sheet pull are inside, so they see a touch first and keep
-                        // their own taps and drags.
-                        .then(groundGestures()),
+                        // their own taps and drags — and the tap and hold detectors skip any
+                        // touch a row has already taken (brief sh-3g note B).
+                        .then(groundGestures(requireUnconsumed = true)),
                 ) {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         val area = (maxHeight - PassMetrics.BOTTOM_RESERVE.dp).coerceAtLeast(0.dp)

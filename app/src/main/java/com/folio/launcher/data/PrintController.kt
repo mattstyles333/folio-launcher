@@ -90,26 +90,28 @@ class PrintController(
     private suspend fun photoOn(): Boolean = prefsStore.data.first().resolvedHomeStyle() == HomeStyle.Print
 
     /**
-     * A claimed section: whatever happens inside — a failure, or this job cancelled when the pass
-     * takes over — the claim is given back (brief sh-3f note 1). Without this a cancel mid-fetch
-     * left `busy` set for good, and Print style could not refresh, advance or pick a photo again.
+     * A claimed section, released exactly once (brief sh-3g note A): on success with the caption
+     * [block] returns, on a failure or a cancel with none. Main (2.5.12) released once per claim; a
+     * second release after a waiter had claimed would clear *its* busy flag mid-change.
      */
-    private suspend fun withClaim(caption: String? = null, block: suspend () -> Unit) {
+    private suspend fun withClaim(caption: String? = null, block: suspend () -> String?) {
         if (!claim(caption)) return
+        var done: String? = null
         try {
-            block()
+            done = block()
         } finally {
-            release()
+            release(done)
         }
     }
 
     /** The same, waiting out a print change already on its way. */
-    private suspend fun withClaimWhenFree(block: suspend () -> Unit) {
+    private suspend fun withClaimWhenFree(block: suspend () -> String?) {
         claimWhenFree()
+        var done: String? = null
         try {
-            block()
+            done = block()
         } finally {
-            release()
+            release(done)
         }
     }
 
@@ -149,16 +151,15 @@ class PrintController(
                 if (at != null) {
                     // Nothing is on its way: the photo is already on the phone.
                     _state.update { it.copy(caption = "") }
-                    release(if (showRoll(prefs, at)) null else PHOTO_FAILED)
-                    return@withClaim
+                    return@withClaim if (showRoll(prefs, at)) null else PHOTO_FAILED
                 }
                 // No print yet (onboarding's button, after the first fetch failed): today's, as the first print is.
                 val shot = repo.importBing(avoid = if (repo.exists()) prefs.recentBing() else emptySet())
                 if (shot != null) {
                     commitBing(shot)
-                    release(shot.caption)
+                    shot.caption
                 } else {
-                    release("Couldn't reach Bing")
+                    "Couldn't reach Bing"
                 }
             }
         }
@@ -195,6 +196,7 @@ class PrintController(
                         }
                         load()
                     }
+                    null
                 }
             } finally {
                 previousPending = false
@@ -230,6 +232,7 @@ class PrintController(
             withClaimWhenFree {
                 // The system picker stops at ROLL_MAX; the document picker it falls back to doesn't.
                 rollLock.withLock { importRoll(uris.take(ROLL_MAX)) }
+                null
             }
         }
     }
@@ -285,7 +288,7 @@ class PrintController(
                     tidyRoll()
                     load()
                 }
-                release(if (ok) null else PHOTO_FAILED)
+                if (ok) null else PHOTO_FAILED
             }
         }
     }
@@ -309,9 +312,9 @@ class PrintController(
         if (prefs.bingDay == day) return
         withClaim {
             val shot = repo.importBing(avoid = prefs.recentBing())
-            if (shot != null) {
-                commitBing(shot)
-                release(shot.caption)
+            shot?.let {
+                commitBing(it)
+                it.caption
             }
         }
     }
@@ -325,6 +328,7 @@ class PrintController(
             val now = prefsStore.data.first()
             val at = rollNext(now.rollAt, now.rollFiles.size)
             if (now.rollDay != day && at != null) showRoll(now, at)
+            null
         }
     }
 
@@ -367,6 +371,7 @@ class PrintController(
                 tidyRoll()
                 load()
             }
+            null
         }
     }
 
