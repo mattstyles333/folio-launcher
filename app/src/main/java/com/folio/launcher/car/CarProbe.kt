@@ -69,6 +69,10 @@ object CarProbe {
     private const val REQ_REPLY = 1
     private const val REQ_MARK_AS_READ = 2
 
+    /** How [postChecked] waits for the system to show the notification it was just handed (2 s at most). */
+    private const val POST_POLL_TRIES = 10
+    private const val POST_POLL_MS = 200L
+
     /**
      * The wait runs on a process-wide scope rather than the ViewModel's: the screen going off or the
      * activity stopping must not cancel it. No foreground service (out of scope) and no alarm — an
@@ -250,24 +254,41 @@ object CarProbe {
 
     /**
      * Posts and proves it: "Sent" is only ever recorded when this returns null — the notify didn't
-     * throw and the notification is actually in [NotificationManager.getActiveNotifications]. Any
-     * other answer is the reason the row will say (brief car-0f).
+     * throw and this run's notification is in [NotificationManager.getActiveNotifications]. Any
+     * other answer is the reason the row will say (briefs car-0f, car-0g).
+     *
+     * The system is handed the notification asynchronously, so it is looked for up to ten times,
+     * 200 ms apart (a suspend delay, off the main thread), and only ever taken as this run's: the
+     * previous test's notification is cancelled first so the search starts from "absent", and the
+     * notification's own `when` — this run's send time — must match [test]'s, so an older test that
+     * somehow survived can't pass for a post that failed.
      */
-    private fun postChecked(context: Context, test: CarTest): String? {
+    private suspend fun postChecked(context: Context, test: CarTest): String? {
         blockedReason(context)?.let { return it }
         channel(context)
+        // Only this path cancels. The reply's re-post goes through [post] below, which never does:
+        // it belongs to the same run, later, and must leave the conversation (and its "Folio
+        // heard: …" line) in place.
+        cancel(context)
         try {
             notifyNow(context, test)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             return t.javaClass.simpleName
         }
-        val active = context.getSystemService(NotificationManager::class.java)
-            ?.activeNotifications
-            ?.any { it.id == NOTIFICATION_ID }
-            ?: false
-        return if (active) null else CarTestFailure.MISSING
+        repeat(POST_POLL_TRIES) {
+            if (posted(context, test)) return null
+            delay(POST_POLL_MS)
+        }
+        return if (posted(context, test)) null else CarTestFailure.MISSING
     }
+
+    /** Present, and this run's: the `when` [build] set from [CarTest.sentAtMs], never an older test's. */
+    private fun posted(context: Context, test: CarTest): Boolean =
+        context.getSystemService(NotificationManager::class.java)
+            ?.activeNotifications
+            ?.any { it.id == NOTIFICATION_ID && it.notification.`when` >= test.sentAtMs }
+            ?: false
 
     /** Best effort, for the conversation re-post after a reply: the reply itself is already recorded. */
     fun post(context: Context, test: CarTest) {
