@@ -49,6 +49,7 @@ import com.folio.launcher.data.RailSlot
 import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.RingerVisual
+import com.folio.launcher.data.resolvedHomeStyle
 import com.folio.launcher.data.SearchBrain
 import com.folio.launcher.data.SearchCache
 import com.folio.launcher.data.SearchHint
@@ -168,6 +169,9 @@ class HomeViewModel(
     /** The client for the saved address and password, so its parent cache outlives one read. */
     private var openCodeClient: OpenCodeClient? = null
 
+    /** The home style the last prefs read resolved to; null until the first (start() covers that one). */
+    private var styleSeen: HomeStyle? = null
+
     /** One board read at a time: the client's parent cache isn't safe to share between ticks. */
     private val openCodeLock = Mutex()
 
@@ -256,6 +260,19 @@ class HomeViewModel(
 
     init {
         print.start()
+        viewModelScope.launch {
+            // The home style is the one switch (brief sh-3), and the photo follows it wherever it
+            // changes: Settings › Home, OpenCode connected or disconnected. Print starts the print
+            // (the stored photo at once, then today's check); Sessions stops what it had on its way.
+            // The first read is start()'s: only a later change acts here.
+            prefsStore.data.collect { prefs ->
+                val style = prefs.resolvedHomeStyle()
+                val was = styleSeen
+                styleSeen = style
+                if (was == null || was == style) return@collect
+                if (style == HomeStyle.Sessions) print.stop() else print.ensureToday()
+            }
+        }
         viewModelScope.launch {
             combine(prefsStore.data, usageStore.data, appsRepo.apps) { p, u, a -> Triple(p, u, a) }
                 .collect { (prefs, usage, apps) ->
@@ -521,6 +538,20 @@ class HomeViewModel(
 
     fun setShowClock(show: Boolean) {
         viewModelScope.launch { prefsStore.update { it.copy(showClock = show) } }
+    }
+
+    /**
+     * Settings › Home (brief sh-3): store the choice. The photo starts or stops with the style it
+     * resolves to — the collector in `init` does that, for this row and for an OpenCode
+     * Disconnect alike, so nothing waits for a resume. While OpenCode isn't configured there is
+     * nothing to switch: the row says so and a tap stores nothing.
+     */
+    fun setHomeStyle(style: HomeStyle) {
+        viewModelScope.launch {
+            val prefs = prefsStore.data.first()
+            if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@launch
+            prefsStore.update { it.copy(homeStyle = style) }
+        }
     }
 
     fun setDiagnostics(on: Boolean) {
@@ -1689,11 +1720,7 @@ class HomeViewModel(
                 more = board.more,
             )
         }
-        val homeStyle = prefs.homeStyle ?: if (prefs.openCodeUrl.isNotEmpty() && prefs.openCodePassword.isNotEmpty()) {
-            HomeStyle.Sessions
-        } else {
-            HomeStyle.Print
-        }
+        val homeStyle = prefs.resolvedHomeStyle()
         sessionsHome = homeStyle == HomeStyle.Sessions
 
         return HomeUiState(

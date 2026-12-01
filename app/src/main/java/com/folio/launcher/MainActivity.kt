@@ -249,6 +249,7 @@ class MainActivity : ComponentActivity() {
                             onSetDefault = { openHomeRole() },
                             onUnhideApp = { viewModel.unhideApp(it) },
                             onCycleAi = { viewModel.cycleAi() },
+                            onHomeStyle = { viewModel.setHomeStyle(it) },
                             onSetOpenRouterKey = viewModel::setOpenRouterKey,
                             onClearOpenRouterKey = { viewModel.clearOpenRouterKey() },
                             onRetryOpenRouterKey = { viewModel.retryOpenRouterKey() },

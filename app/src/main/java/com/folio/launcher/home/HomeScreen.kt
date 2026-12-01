@@ -406,30 +406,41 @@ fun HomeScreen(
         )
 
         // The print's gestures are pointer input only. Assistive tech gets the everyday ones as
-        // actions, on the gestures' own guards, while the print is home's to touch.
+        // actions, on the gestures' own guards, while the print is home's to touch. The pass has no
+        // print to advance, so "Next print" isn't offered there (brief sh-3).
         val printActions = if (gesturesEnabled && !pull.showing) {
             val center = Offset(constraints.maxWidth / 2f, constraints.maxHeight / 2f)
-            listOf(
-                CustomAccessibilityAction("Next print") {
-                    if (pull.px < 8f) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                        onNextBing()
-                    }
-                    true
-                },
-                CustomAccessibilityAction("Set ringer to ${look.nextRinger().label()}") {
-                    cycleRingerFrom(center)
-                    true
-                },
-                CustomAccessibilityAction(if (state.aiLabel.isEmpty()) "Ask" else "Ask ${state.aiLabel}") {
-                    if (pull.px < 8f) openAsk()
-                    true
-                },
-                CustomAccessibilityAction("Open Settings") {
-                    onOpenSettings()
-                    true
-                },
-            )
+            buildList {
+                if (!sessions) {
+                    add(
+                        CustomAccessibilityAction("Next print") {
+                            if (pull.px < 8f) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                onNextBing()
+                            }
+                            true
+                        },
+                    )
+                }
+                add(
+                    CustomAccessibilityAction("Set ringer to ${look.nextRinger().label()}") {
+                        cycleRingerFrom(center)
+                        true
+                    },
+                )
+                add(
+                    CustomAccessibilityAction(if (state.aiLabel.isEmpty()) "Ask" else "Ask ${state.aiLabel}") {
+                        if (pull.px < 8f) openAsk()
+                        true
+                    },
+                )
+                add(
+                    CustomAccessibilityAction("Open Settings") {
+                        onOpenSettings()
+                        true
+                    },
+                )
+            }
         } else {
             emptyList()
         }
@@ -442,7 +453,7 @@ fun HomeScreen(
                         Modifier
                     } else {
                         Modifier.semantics {
-                            contentDescription = "Print"
+                            contentDescription = if (sessions) "Home" else "Print"
                             customActions = printActions
                         }
                     },
@@ -466,7 +477,8 @@ fun HomeScreen(
                 .detectPrintTaps(
                     enabled = gesturesEnabled,
                     onDoubleTap = {
-                        if (pull.px < 8f) {
+                        // The pass has no print to turn (brief sh-3): a double tap does nothing there.
+                        if (!sessions && pull.px < 8f) {
                             view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                             onNextBing()
                         }
@@ -521,8 +533,8 @@ fun HomeScreen(
                     accent = state.accent,
                     onOpenSession = onOpenPeek,
                     lookName = if (developing || flashLook) namedLook.label() else null,
-                    caption = state.wallpaperCaption,
-                    captionBusy = state.wallpaperBusy,
+                    caption = if (sessions) "" else state.wallpaperCaption,
+                    captionBusy = if (sessions) false else state.wallpaperBusy,
                     onClockTap = { },
                     onClockLongPress = onOpenSettings,
                     onPrintLongPress = { cycleRingerFrom(it) },

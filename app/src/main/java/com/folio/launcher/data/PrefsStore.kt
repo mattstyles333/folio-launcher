@@ -115,6 +115,18 @@ data class Prefs(
     }
 }
 
+/**
+ * The home style this store resolves to (brief sh-3): the stored choice, but only while OpenCode is
+ * configured — there is no pass to show and nothing in Settings to switch while it isn't, so a
+ * disconnected server is always Print. Untouched, it is Sessions once OpenCode is configured.
+ */
+fun Prefs.resolvedHomeStyle(): HomeStyle =
+    if (openCodeUrl.isEmpty() || openCodePassword.isEmpty()) {
+        HomeStyle.Print
+    } else {
+        homeStyle ?: HomeStyle.Sessions
+    }
+
 /** Prefs as one JSON blob. */
 class PrefsStore private constructor(private val ds: DataStore<Preferences>) {
     constructor(context: Context) : this(context.applicationContext.folioPrefs)

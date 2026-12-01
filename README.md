@@ -1,6 +1,6 @@
 # Folio
 
-An Android home screen. Idle is a photograph. Apps are four icons, a Search pill, and a pull-up grid. The ringer is the theme: **Sound** is full colour, **Vibrate** is half the saturation, **Silent** is black and white.
+An Android home screen. Idle is a photograph — or, with your own OpenCode server connected, the pass of its sessions (Settings → Home switches back). Apps are four icons, a Search pill, and a pull-up grid. The ringer is the theme: **Sound** is full colour, **Vibrate** is half the saturation, **Silent** is black and white.
 
 No ads, no feed, no account. Sideload only.
 
@@ -43,6 +43,7 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 | Swipe down on the print | Notification shade |
 | Double-tap the print | Next Bing photograph + next quote; on your own photos (Settings → Your photos), the next of them |
 | Tap a session | With an OpenCode server set up (Settings → OpenCode), the quote's place shows your sessions while there are any: one line for the first (`title · working · 4m`), a capsule for each (up to eight). A tap peeks at that session — what it last said, and what it is asking when it needs you — without leaving home; when it asks a question, answer it on the card (choose the options or type the text) and press Send; when it asks for permission, press Deny or hold **Hold to approve once** (a tap does nothing, and Folio never sends "always" — if the request is too long to show in full, it can only be denied here). A press answers exactly what was on screen: if the request changed on the server in between, nothing is sent and the card says so. The peek's **Open in OpenCode** button opens it in the OpenCode app. The line peeks at the first. Tap outside the peek, drag it down or press Back to close it. |
+| Settings → Home | **Print** (the photograph) or **Sessions** (the pass): under the clock, waiting tickets, then running rows, then finished ones, in that order — home never scrolls, and a "+N more" row opens the board that does. Tap the row to switch; it says "Print · connect OpenCode for Sessions" and does nothing until an OpenCode address and password are saved. Left alone, Sessions comes on by itself once OpenCode is connected. |
 | Long-press the print, the quote or the session rail | Cycle Sound → Vibrate → Silent (sets the real ringer; media stays on). Next grade develops from your finger. |
 | Long-press the clock | Settings — pick your own photo here too, or up to 30 that take turns, one a day (Your photos). With Show clock off, long-press where it sat. |
 | Plug in | Hairline oval around the clock fills with charge. Green on Sound. Closed at 100%. Same oval when the battery is at 15% or below, even unplugged. |

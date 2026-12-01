@@ -80,14 +80,31 @@ class PrintController(
     /** The roll's files change under this: an import, and the tidy that drops what the roll no longer names. */
     private val rollLock = Mutex()
 
+    /**
+     * The start and the resume check's own work (brief sh-3): cancelled when the pass takes over, so
+     * a daily fetch on its way stops with it.
+     */
+    private var photoJob: Job? = null
+
+    /** The home style is the one switch (brief sh-3): the photo runs in Print style only. */
+    private suspend fun photoOn(): Boolean = prefsStore.data.first().resolvedHomeStyle() == HomeStyle.Print
+
     fun start() {
-        scope.launch {
+        photoJob = scope.launch {
+            // Sessions style: no print file, no Bing, no roll, no tidy (brief sh-3).
+            if (!photoOn()) return@launch
             load()
             ensureFirst()
             ensureTodayNow()
             // An import a kill cut short leaves photos the roll doesn't name.
             tidyRoll()
         }
+    }
+
+    /** The pass took over (brief sh-3): whatever the photo had on its way stops here. */
+    fun stop() {
+        photoJob?.cancel()
+        photoJob = null
     }
 
     /**
@@ -100,8 +117,8 @@ class PrintController(
     fun nextBing() = nextPrint(fromRoll = false)
 
     private fun nextPrint(fromRoll: Boolean) {
-        if (!claim(caption = "New print…")) return
         scope.launch {
+            if (!photoOn() || !claim(caption = "New print…")) return@launch
             val prefs = prefsStore.data.first()
             val at = if (fromRoll) rollNext(prefs.rollAt, prefs.rollFiles.size) else null
             if (at != null) {
@@ -128,6 +145,10 @@ class PrintController(
         if (previousPending) return
         previousPending = true
         scope.launch {
+            if (!photoOn()) {
+                previousPending = false
+                return@launch
+            }
             claimWhenFree()
             if (repo.swapWithPrev()) {
                 val day = today()
@@ -154,7 +175,13 @@ class PrintController(
 
     /** First unlock after midnight: a new Bing if today's print is a Bing, the next of your photos if it's one. */
     fun ensureToday() {
-        scope.launch { ensureTodayNow() }
+        photoJob = scope.launch {
+            if (!photoOn()) return@launch
+            // Nothing loaded a print while the pass was on: the stored one comes back at once
+            // (brief sh-3), before today's check has had its say.
+            if (_state.value.photo == null) load()
+            ensureTodayNow()
+        }
     }
 
     fun setFromUri(uri: Uri) = importLocal { repo.importFromUri(uri) }
@@ -170,6 +197,7 @@ class PrintController(
     fun setRoll(uris: List<Uri>) {
         if (uris.isEmpty()) return
         scope.launch {
+            if (!photoOn()) return@launch
             claimWhenFree()
             // The system picker stops at ROLL_MAX; the document picker it falls back to doesn't.
             rollLock.withLock { importRoll(uris.take(ROLL_MAX)) }
@@ -208,6 +236,7 @@ class PrintController(
 
     private fun importLocal(import: suspend () -> Boolean) {
         scope.launch {
+            if (!photoOn()) return@launch
             claimWhenFree()
             val ok = import()
             if (ok) {
