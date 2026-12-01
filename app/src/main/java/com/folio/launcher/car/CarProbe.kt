@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -16,9 +17,11 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.folio.launcher.R
 import com.folio.launcher.data.CarTest
+import com.folio.launcher.data.CarTestFailure
+import com.folio.launcher.data.PrefsStore
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,14 +32,15 @@ import kotlinx.coroutines.launch
  * Android Auto shows it, reads it aloud and puts the driver's spoken reply into its reply Action.
  *
  * Settings › Car's row is the only thing that ever calls this: nothing here runs — no channel, no
- * notification, no timer — for someone who never taps it.
+ * notification, no timer — for someone who never taps it. It owns the wait and its one-at-a-time
+ * guard too (brief car-0f), so a re-created ViewModel can't schedule a second post.
  */
 object CarProbe {
     /** The channel's name as the system shows it; high importance, so Android Auto takes the post. */
     const val CHANNEL_ID = "car"
     const val CHANNEL_NAME = "Car"
 
-    /** One conversation: one notification id, so a reply replaces the message Audio Auto is showing. */
+    /** One conversation: one notification id, so a reply replaces the message Android Auto is showing. */
     const val NOTIFICATION_ID = 1001
     const val CONVERSATION_ID = 1
 
@@ -52,8 +56,12 @@ object CarProbe {
     const val SENDER_NAME = "Folio test"
     const val FIRST_TEXT = "This is Folio's car test. Reply with any short phrase."
 
-    /** How long the row waits, so there is time to be parked and looking at the car screen. */
-    const val DELAY_MS = 30_000L
+    /**
+     * How long the row waits, so there is time to be parked and looking at the car screen. Ten
+     * seconds, not thirty (brief car-0f): a plain coroutine delay cannot wake a phone that suspended
+     * of its own accord, so a long wait invites a late post that reads as a refusal.
+     */
+    const val DELAY_MS = 10_000L
 
     /** A spoken phrase is short; the stored one is capped rather than trusted. */
     const val MAX_REPLY = 200
@@ -62,17 +70,93 @@ object CarProbe {
     private const val REQ_MARK_AS_READ = 2
 
     /**
-     * The 30 s wait, on a process-wide scope rather than the ViewModel's: the screen going off or the
+     * The wait runs on a process-wide scope rather than the ViewModel's: the screen going off or the
      * activity stopping must not cancel it. No foreground service (out of scope) and no alarm — an
      * exact alarm on Android 14+ needs SCHEDULE_EXACT_ALARM and a separate user grant, which is more
-     * than a five-minute probe is worth; a process death inside 30 s loses the post (the row then
-     * still reads "Not run yet", so nothing claims a test that never happened).
+     * than a five-minute probe is worth; a process death during the wait leaves [CarTest.pendingAtMs]
+     * on disk, and the row then says the test didn't run rather than pretending it did.
      */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    fun schedule(onReady: suspend () -> Unit): Job = scope.launch {
-        delay(DELAY_MS)
-        onReady()
+    /** The wait in flight, as its [CarTest.pendingAtMs]; 0 = nothing pending. The one guard. */
+    private val running = AtomicLong(0L)
+
+    /** True while [pendingAtMs] is the wait this process is actually running. */
+    fun isWaiting(pendingAtMs: Long): Boolean = pendingAtMs > 0L && running.get() == pendingAtMs
+
+    /**
+     * Checks what would stop a post right now: the app's notification permission (Android 13+), the
+     * app's notifications themselves, and the "Car" channel — a blocked channel posts nothing while
+     * every app-level check still reads fine (brief car-0f). Null = a notification would post.
+     */
+    fun blockedReason(context: Context): String? {
+        appBlockedReason(context)?.let { return it }
+        val channel = context.getSystemService(NotificationManager::class.java)
+            ?.getNotificationChannel(CHANNEL_ID)
+        if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+            return CarTestFailure.CHANNEL
+        }
+        return null
+    }
+
+    /** The app-level half only ([blockedReason]'s first two checks): the row's "notifications are off". */
+    fun appBlockedReason(context: Context): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return CarTestFailure.PERMISSION
+        }
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return CarTestFailure.PERMISSION
+        }
+        return null
+    }
+
+    /**
+     * The row's tap: one wait, ten seconds from now. A second tap while one is pending does nothing
+     * (the guard is the token itself, so it survives a re-created ViewModel); false = nothing started.
+     */
+    fun start(context: Context, store: PrefsStore): Boolean {
+        val pendingAt = System.currentTimeMillis()
+        if (!running.compareAndSet(0L, pendingAt)) return false
+        val app = context.applicationContext
+        scope.launch { runTest(app, store, pendingAt) }
+        return true
+    }
+
+    private suspend fun runTest(app: Context, store: PrefsStore, pendingAt: Long) {
+        try {
+            // Before the wait is scheduled at all: a blocked post is said now, not in ten seconds.
+            blockedReason(app)?.let { failure ->
+                record(store, failure)
+                return
+            }
+            val due = SystemClock.elapsedRealtime() + DELAY_MS
+            // On disk before the wait: a process that dies here leaves a marker the row explains.
+            store.update { it.copy(carTest = CarTest(pendingAtMs = pendingAt)) }
+            delay(DELAY_MS)
+            // Checked again, at post time: the permission or the channel can go off during the wait.
+            blockedReason(app)?.let { failure ->
+                record(store, failure)
+                return
+            }
+            val lateMs = (SystemClock.elapsedRealtime() - due).coerceAtLeast(0L)
+            val test = CarTest(sentAtMs = System.currentTimeMillis(), lateMs = lateMs)
+            val failure = postChecked(app, test)
+            if (failure == null) {
+                store.update { it.copy(carTest = test) }
+            } else {
+                record(store, failure)
+            }
+        } finally {
+            running.set(0L)
+        }
+    }
+
+    /** Records why nothing was posted, for the row to say. */
+    private suspend fun record(store: PrefsStore, failure: String) {
+        store.update { it.copy(carTest = CarTest(failure = failure)) }
     }
 
     /** High-importance, created on the first post (and the guide's own channel setup). */
@@ -164,19 +248,46 @@ object CarProbe {
             .build()
     }
 
-    /** Posts (or updates) the conversation. Does nothing without the notification permission. */
+    /**
+     * Posts and proves it: "Sent" is only ever recorded when this returns null — the notify didn't
+     * throw and the notification is actually in [NotificationManager.getActiveNotifications]. Any
+     * other answer is the reason the row will say (brief car-0f).
+     */
+    private fun postChecked(context: Context, test: CarTest): String? {
+        blockedReason(context)?.let { return it }
+        channel(context)
+        try {
+            notifyNow(context, test)
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            return t.javaClass.simpleName
+        }
+        val active = context.getSystemService(NotificationManager::class.java)
+            ?.activeNotifications
+            ?.any { it.id == NOTIFICATION_ID }
+            ?: false
+        return if (active) null else CarTestFailure.MISSING
+    }
+
+    /** Best effort, for the conversation re-post after a reply: the reply itself is already recorded. */
     fun post(context: Context, test: CarTest) {
         channel(context)
-        // Android 13+ only: before that POST_NOTIFICATIONS isn't a runtime permission at all.
+        if (blockedReason(context) != null) return
+        runCatching { notifyNow(context, test) }
+    }
+
+    /**
+     * The one notify call. The platform's permission is checked here in so many words (as well as in
+     * [blockedReason], which says why): lint and a reader both need to see the check beside the call.
+     */
+    private fun notifyNow(context: Context, test: CarTest) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
-        val manager = NotificationManagerCompat.from(context)
-        if (!manager.areNotificationsEnabled()) return
-        runCatching { manager.notify(NOTIFICATION_ID, build(context, test)) }
+        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, build(context, test))
     }
 
     fun cancel(context: Context) {

@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Rect
 import android.net.Uri
 import android.os.SystemClock
-import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -19,7 +18,6 @@ import com.folio.launcher.data.AskOutcome
 import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
-import com.folio.launcher.data.CarTest
 import com.folio.launcher.data.ConnectCheck
 import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FieldInput
@@ -121,7 +119,7 @@ class HomeViewModel(
             isDefaultHome = RingerController.isDefaultHome(app),
             grants = grants(),
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
-            canPostNotifications = NotificationManagerCompat.from(app).areNotificationsEnabled(),
+            canPostNotifications = canPostNotifications(),
         ),
     )
 
@@ -158,9 +156,6 @@ class HomeViewModel(
 
     /** The OpenCode poll (contract §3): runs only between [onStarted] true and false. */
     private var openCodeJob: Job? = null
-
-    /** Settings › Car's 30 s wait (brief car-0); the job itself lives on CarProbe's process-wide scope. */
-    private var carTestJob: Job? = null
 
     /** When the last board landed (elapsedRealtime): an unreachable link keeps that board 60 s. */
     private var openCodeOkAt: Long? = null
@@ -566,39 +561,29 @@ class HomeViewModel(
         viewModelScope.launch { prefsStore.update { it.copy(diagnostics = on) } }
     }
 
-    /** True when a notification would post now: Android 13+ needs POST_NOTIFICATIONS, and the channel too. */
-    fun canPostNotifications(): Boolean = NotificationManagerCompat.from(app).areNotificationsEnabled()
+    /** True when the app itself may post: the runtime permission and Folio's notifications, not the channel. */
+    fun canPostNotifications(): Boolean = CarProbe.appBlockedReason(app) == null
 
     /**
-     * Settings › Car (brief car-0): one test message, 30 s from now, so there is time to be parked and
-     * looking at the car screen. The wait runs on [CarProbe]'s process-wide scope, so the screen going
-     * off or the activity stopping doesn't cancel it; nothing is posted if notifications can't post.
+     * Settings › Car (brief car-0f): one test message, ten seconds from now, so there is time to be
+     * parked and looking at the car screen. The wait and its one-at-a-time guard belong to
+     * [CarProbe] (a process-wide timer a re-created ViewModel can't duplicate); a second tap while one
+     * is pending does nothing, and nothing is posted when the permission or the Car channel is off —
+     * the row then says which.
      */
     fun startCarTest() {
-        if (carTestJob?.isActive == true) return
-        if (!canPostNotifications()) {
-            extra.value = extra.value.copy(canPostNotifications = false)
-            return
-        }
-        extra.value = extra.value.copy(carTestPending = true, canPostNotifications = true)
-        carTestJob = CarProbe.schedule {
-            // Refused in the 30 s since the tap: say so rather than claim a test that never posted.
-            if (!canPostNotifications()) {
-                extra.value = extra.value.copy(carTestPending = false, canPostNotifications = false)
-                return@schedule
-            }
-            // A new test starts the thread over: no old reply is read back with it.
-            val test = CarTest(sentAtMs = System.currentTimeMillis())
-            prefsStore.update { it.copy(carTest = test) }
-            CarProbe.post(app, test)
-            extra.value = extra.value.copy(carTestPending = false)
-        }
+        CarProbe.start(app, prefsStore)
     }
 
     /** Android 13+'s runtime request came back (the row's first tap): start the test if it was granted. */
     fun onNotificationPermissionResult(granted: Boolean) {
-        extra.value = extra.value.copy(canPostNotifications = granted && canPostNotifications())
+        refreshNotificationAllowed()
         if (granted) startCarTest()
+    }
+
+    /** The resume read behind the row's second line; nothing else here depends on it. */
+    private fun refreshNotificationAllowed() {
+        extra.value = extra.value.copy(canPostNotifications = canPostNotifications())
     }
 
     fun cycleAi() {
@@ -1821,7 +1806,9 @@ class HomeViewModel(
             askOutcome = extraState.askOutcome,
             peek = extraState.peek,
             carTest = prefs.carTest,
-            carTestPending = extraState.carTestPending,
+            // The wait's guard lives with its timer in CarProbe (brief car-0f): a re-created
+            // ViewModel can't schedule a second post, and this only renders what that owner says.
+            carTestPending = CarProbe.isWaiting(prefs.carTest.pendingAtMs),
             canPostNotifications = extraState.canPostNotifications,
         )
     }
@@ -1856,8 +1843,6 @@ class HomeViewModel(
         val openCodePair: Pair<String, String>? = null,
         /** Bumped whenever that pair changes: a chip drawn from another pair is refused. */
         val openCodeTicket: Long = 0L,
-        /** Settings › Car's 30 s wait is running (brief car-0). */
-        val carTestPending: Boolean = false,
         /** A notification would post right now: Android 13+'s permission, checked on resume and at the tap. */
         val canPostNotifications: Boolean = true,
     )
