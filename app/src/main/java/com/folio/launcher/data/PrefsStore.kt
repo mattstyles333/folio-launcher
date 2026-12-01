@@ -37,6 +37,21 @@ data class SlotPref(
     val pinned: Boolean = false,
 )
 
+/**
+ * The last Settings › Car test (brief car-0), kept across restarts: when the notification was
+ * posted, what the car (or the phone) heard back, and when it was marked read. The reply is the
+ * owner's own test phrase — it is stored and shown, never logged and never sent anywhere.
+ */
+@Serializable
+data class CarTest(
+    /** Wall clock of the post; 0 = never posted. */
+    val sentAtMs: Long = 0L,
+    /** What came back, verbatim; empty until there is a reply. */
+    val reply: String = "",
+    val replyAtMs: Long = 0L,
+    val readAtMs: Long = 0L,
+)
+
 const val DEFAULT_ACCENT: Int = 0xFFC4B8A8.toInt()
 
 @Serializable
@@ -94,6 +109,8 @@ data class Prefs(
     val openCodeAskTimes: Map<String, Long> = emptyMap(),
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */
     val diagnostics: Boolean = true,
+    /** Settings › Car's last test message (brief car-0): the one notification Android Auto can take. */
+    val carTest: CarTest = CarTest(),
 ) {
     val isBingPrint: Boolean get() = bingId.isNotEmpty()
 

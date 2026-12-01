@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <!-- Settings › Car's one test message: posted on demand from that row, never by itself
+         (Android 13+ asks for it at the row's first tap). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Folio updates itself from its own GitHub Release (Settings › Updates): the one-time
          "install unknown apps" allow, and silent installs for an app updating itself. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -90,6 +93,11 @@
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="35">
 
+        <!-- Android Auto: the one door a sideloaded app gets (Settings › Car). -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".MainActivity"
             android:clearTaskOnLaunch="true"
@@ -127,6 +135,11 @@
              Found by class, so no intent filter. -->
         <receiver
             android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />        <!-- Android Auto's reply and mark-as-read Actions, handled in the background as the
+             messaging-notification guide requires: never an Activity, and never exported — only the
+             notification's own PendingIntent starts it. Found by class, so no intent filter. -->
+        <service
+            android:name=".car.CarReplyService"
             android:exported="false" />
 
         <!-- An update installed with the screen off leaves no Home task behind: the system's own

@@ -49,6 +49,7 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 | Plug in | Hairline oval around the clock fills with charge. Green on Sound. Closed at 100%. Same oval when the battery is at 15% or below, even unplugged. |
 | Music | Previous / play / next above the four icons, always there. Tap play to pause, or to start Spotify if nothing is playing; long-press play opens the player (Spotify if there is none). |
 | Settings → Hidden apps | Unhide. |
+| Settings → Car | **Send a test message in 30 s**: the one Android Auto surface a sideloaded app gets — a messaging notification the car shows, reads aloud and takes a spoken reply for (Android Auto → Developer settings → **Unknown sources** on). The row then says what the car heard, or that it was marked read. Nothing is posted, and no timer runs, unless you tap it. |
 
 A session that starts needing you while Folio is showing buzzes once; it won't buzz again for the same session until the session stops needing you and asks again later.
 
@@ -72,6 +73,7 @@ First launch: **Set as Home**. Today's Bing print loads itself. Then one **Allow
 | Do Not Disturb | Optional. Asked once at onboarding. Silent still *looks* silent if you deny, until the ringer changes. |
 | Usage access | Optional. Asked once at onboarding, or Settings → Better ranking. Recent opens (Android keeps about ten days), including before Folio. |
 | Notification access | Optional. Settings → Now playing. Needed for Spotify controls on the print. Folio's switch greyed out? Android 13+ restricts it for APKs installed from a browser or file manager: Settings → Apps → Folio → ⋮ → Allow restricted settings first. |
+| Notifications | Optional, and only Settings → Car's test message posts anything. Android 13+ asks once, at that row's first tap; a refusal leaves the row saying "Notifications are off for Folio" and nothing is scheduled. The reply you speak is the words Folio shows you back — kept in Folio's own settings for that row, never logged, never sent anywhere. There is no background work and no notification for anyone who never taps the row. |
 
 ## Build
 

@@ -3,6 +3,10 @@ package com.folio.launcher.data
 import android.os.UserHandle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 enum class RingerVisual { Sound, Vibrate, Silent }
 
@@ -161,4 +165,29 @@ data class HomeUiState(
     val askSending: Boolean = false,
     /** What the last press did, with the overlay instance that sent it; null = nothing to show. */
     val askOutcome: AskOutcome? = null,
+    /** Settings › Car: the last test message's result, kept across restarts (brief car-0). */
+    val carTest: CarTest = CarTest(),
+    /** The test's 30 s wait is running: the row says to look at the car screen. */
+    val carTestPending: Boolean = false,
+    /** Android 13+'s notification permission (or the channel's) is off: a test can't be posted. */
+    val canPostNotifications: Boolean = true,
 )
+
+/**
+ * Settings › Car's one line (brief car-0): why nothing can be posted, else the wait, else the
+ * latest of the test's three moments — sent, heard, marked read.
+ */
+fun carTestLine(test: CarTest, pending: Boolean, canPostNotifications: Boolean): String = when {
+    !canPostNotifications -> "Notifications are off for Folio"
+    pending -> "Sending in 30 s: look at the car screen"
+    test.readAtMs > 0L && test.readAtMs >= maxOf(test.sentAtMs, test.replyAtMs) ->
+        "Marked read at ${carClock(test.readAtMs)}"
+    test.replyAtMs > 0L -> "Heard \"${test.reply}\" at ${carClock(test.replyAtMs)}"
+    test.sentAtMs > 0L -> "Sent ${carClock(test.sentAtMs)}, waiting for a reply"
+    else -> "Not run yet"
+}
+
+/** The house's 24-hour clock for one moment ("14:02"). */
+private fun carClock(atMs: Long): String =
+    DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+        .format(Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()))
