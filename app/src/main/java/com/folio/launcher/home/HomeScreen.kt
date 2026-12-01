@@ -154,6 +154,8 @@ fun HomeScreen(
     val pull = remember { SheetPull() }
     var searchOpen by remember { mutableStateOf(false) }
     var askOpen by remember { mutableStateOf(false) }
+    /** The full board behind a "+N more" row (brief sh-2a). */
+    var boardOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var askQuery by remember { mutableStateOf("") }
     /** This overlay instance (brief folio-9b): a result from another instance is dropped. */
@@ -197,6 +199,7 @@ fun HomeScreen(
         query = ""
         askQuery = ""
         pinSlot = -1
+        boardOpen = false
         appMenu.close()
         // snapTo cancels a develop mid-way, before it lets go of the look and its name.
         lookOverride = null
@@ -262,7 +265,8 @@ fun HomeScreen(
             )
         }
 
-        val gesturesEnabled = state.onboarding == null && !searchOpen && !askOpen && pinSlot < 0 && appMenu.shown == null
+        val gesturesEnabled = state.onboarding == null && !searchOpen && !askOpen && !boardOpen &&
+            pinSlot < 0 && appMenu.shown == null
         fun sheetDrag(): Modifier = Modifier.folioSheetPull(
             enabled = gesturesEnabled,
             pull = pull,
@@ -327,9 +331,13 @@ fun HomeScreen(
             appMenu.open(app, anchor, shortcuts)
         }
 
-        BackHandler(enabled = state.peek != null || searchOpen || askOpen || pull.showing || pinSlot >= 0) {
+        BackHandler(
+            enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing || pinSlot >= 0,
+        ) {
             when {
-                // The peek card is above the rest: Back closes it first.
+                // The board is the topmost thing home can show (brief sh-2a): Back closes it first.
+                boardOpen -> boardOpen = false
+                // The peek card is next: Back closes it.
                 state.peek != null -> onClosePeek()
                 pinSlot >= 0 -> pinSlot = -1
                 askOpen -> {
@@ -565,7 +573,7 @@ fun HomeScreen(
                             quote = state.quote,
                             availableDp = area.value,
                             onOpen = onOpenPeek,
-                            onMore = { },
+                            onMore = { boardOpen = true },
                             onOpenSettings = onOpenSettings,
                             modifier = Modifier
                                 .padding(horizontal = 20.dp)
@@ -774,6 +782,21 @@ fun HomeScreen(
             askOpen = false
             askQuery = ""
             onAskResultShown()
+        }
+
+        // The full board behind a "+N more" (brief sh-2a): an opaque full-screen overlay, above
+        // the pass and the dock; a row here closes it and opens that session's peek card.
+        if (boardOpen) {
+            SessionsBoard(
+                groups = state.sessionGroups,
+                readAtMs = state.openCodeReadAtMs,
+                clock = passClock,
+                onOpen = { session ->
+                    boardOpen = false
+                    onOpenPeek(session)
+                },
+                onClose = { boardOpen = false },
+            )
         }
 
         // The peek card (brief folio-7): over home like the Ask overlay, dismissed by its scrim or a drag down.
