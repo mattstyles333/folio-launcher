@@ -22,11 +22,17 @@ fun Modifier.detectPrintTaps(
     enabled: Boolean,
     onDoubleTap: () -> Unit,
     onTripleTap: () -> Unit,
+    /**
+     * True where a child may take the touch itself: a gesture whose down a child already consumed
+     * (a row in the pass, its "+N more" or its counts line) is not the ground's tap at all, so it is
+     * neither counted toward the triple nor waited out (brief sh-3g note B). The print keeps false.
+     */
+    requireUnconsumed: Boolean = false,
 ): Modifier = composed {
     val doubleTap = rememberUpdatedState(onDoubleTap)
     val tripleTap = rememberUpdatedState(onTripleTap)
     val scope = rememberCoroutineScope()
-    pointerInput(enabled) {
+    pointerInput(enabled, requireUnconsumed) {
         if (!enabled) return@pointerInput
         val timeout = viewConfiguration.doubleTapTimeoutMillis
         val longPress = viewConfiguration.longPressTimeoutMillis
@@ -35,7 +41,7 @@ fun Modifier.detectPrintTaps(
         var lastUp = 0L
         var pending: Job? = null
         awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val down = awaitFirstDown(requireUnconsumed = requireUnconsumed)
             // The window runs from the last lift to this touch, as the platform's does.
             if (down.uptimeMillis - lastUp > timeout) {
                 taps = 0
@@ -94,14 +100,16 @@ fun Modifier.detectPrintTaps(
 fun Modifier.detectPrintHold(
     enabled: Boolean,
     onHold: (Offset) -> Unit,
+    /** As [detectPrintTaps]: a hold on a child's own touch (a row) never cycles the ringer. */
+    requireUnconsumed: Boolean = false,
 ): Modifier = composed {
     val hold = rememberUpdatedState(onHold)
-    pointerInput(enabled) {
+    pointerInput(enabled, requireUnconsumed) {
         if (!enabled) return@pointerInput
         // The same give PrintSwipe and the sheet's pull allow.
         val holdSlop = viewConfiguration.touchSlop * 4f
         awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val down = awaitFirstDown(requireUnconsumed = requireUnconsumed)
             // Null: the timeout ran out with the finger still down, near where it landed, and no one else's.
             val letGo = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                 var gone = false

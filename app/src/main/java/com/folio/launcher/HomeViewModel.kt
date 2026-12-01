@@ -22,6 +22,7 @@ import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.FolioBuzz
 import com.folio.launcher.data.GoogleSearch
+import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OnboardingStep
@@ -48,12 +49,15 @@ import com.folio.launcher.data.RailSlot
 import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.RingerVisual
+import com.folio.launcher.data.resolvedHomeStyle
 import com.folio.launcher.data.SearchBrain
 import com.folio.launcher.data.SearchCache
 import com.folio.launcher.data.SearchHint
 import com.folio.launcher.data.SearchRoute
 import com.folio.launcher.data.SessionBoard
+import com.folio.launcher.data.SessionGroups
 import com.folio.launcher.data.SessionPeek
+import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
 import com.folio.launcher.data.SlotPref
 import com.folio.launcher.data.Spotify
@@ -154,8 +158,19 @@ class HomeViewModel(
     /** When the last board landed (elapsedRealtime): an unreachable link keeps that board 60 s. */
     private var openCodeOkAt: Long? = null
 
+    /**
+     * True while home is the sessions pass (brief sh-2a): the last board and the moment it was read
+     * are then kept for as long as OpenCode stays configured, however long the link is down, so the
+     * pass can say "last seen 34s ago" instead of going blank. Print style keeps today's 60 s rule.
+     */
+    @Volatile
+    private var sessionsHome = false
+
     /** The client for the saved address and password, so its parent cache outlives one read. */
     private var openCodeClient: OpenCodeClient? = null
+
+    /** The home style the last prefs read resolved to; null until the first (start() covers that one). */
+    private var styleSeen: HomeStyle? = null
 
     /** One board read at a time: the client's parent cache isn't safe to share between ticks. */
     private val openCodeLock = Mutex()
@@ -189,6 +204,16 @@ class HomeViewModel(
 
     /** Every card gets a new token, so an answer can only write back to the card it came from. */
     private var peekSerial = 0L
+
+    /**
+     * The finished run an open card was showing when it opened (brief sh-1f note 8): the card's own
+     * token, the root and that run's finish. A card opened on a live or asking row has none, so a
+     * finish it never showed can never be marked read through it.
+     */
+    private var peekSeen: PeekSeen? = null
+
+    /** One card's finished run: which card, and the pair [markSeen] takes. */
+    private data class PeekSeen(val token: Long, val rootId: String, val finishedMs: Long)
 
     /** Where one answer came from: its card instance, and the server it was built for. */
     private data class AnswerTicket(
@@ -235,6 +260,19 @@ class HomeViewModel(
 
     init {
         print.start()
+        viewModelScope.launch {
+            // The home style is the one switch (brief sh-3), and the photo follows it wherever it
+            // changes: Settings › Home, OpenCode connected or disconnected. Print starts the print
+            // (the stored photo at once, then today's check); Sessions stops what it had on its way.
+            // The first read is start()'s: only a later change acts here.
+            prefsStore.data.collect { prefs ->
+                val style = prefs.resolvedHomeStyle()
+                val was = styleSeen
+                styleSeen = style
+                if (was == null || was == style) return@collect
+                if (style == HomeStyle.Sessions) print.stop() else print.ensureToday()
+            }
+        }
         viewModelScope.launch {
             combine(prefsStore.data, usageStore.data, appsRepo.apps) { p, u, a -> Triple(p, u, a) }
                 .collect { (prefs, usage, apps) ->
@@ -500,6 +538,20 @@ class HomeViewModel(
 
     fun setShowClock(show: Boolean) {
         viewModelScope.launch { prefsStore.update { it.copy(showClock = show) } }
+    }
+
+    /**
+     * Settings › Home (brief sh-3): store the choice. The photo starts or stops with the style it
+     * resolves to — the collector in `init` does that, for this row and for an OpenCode
+     * Disconnect alike, so nothing waits for a resume. While OpenCode isn't configured there is
+     * nothing to switch: the row says so and a tap stores nothing.
+     */
+    fun setHomeStyle(style: HomeStyle) {
+        viewModelScope.launch {
+            val prefs = prefsStore.data.first()
+            if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@launch
+            prefsStore.update { it.copy(homeStyle = style) }
+        }
     }
 
     fun setDiagnostics(on: Boolean) {
@@ -883,10 +935,41 @@ class HomeViewModel(
 
     /**
      * The peek card's button: that session in the OpenCode app, or nothing when it isn't installed
-     * (contract §4). Nothing here can throw into Home.
+     * (contract §4). Nothing here can throw into Home. Opening the session is reading it, so its
+     * finished run is marked seen (brief sh-1, behaviour 8).
      */
     fun openSession(host: Context, sessionId: String) {
         OpenCodeApp.open(host, sessionId)
+        extra.value.peek?.let { markPeekSeen(it.token) }
+    }
+
+    /**
+     * Marks one finished run read (brief sh-1, behaviour 8): the pair rootId + finishedMs, kept for
+     * [SessionRules.SEEN_KEEP_MS] so the store can't grow, and a re-run that finishes again has a
+     * new finishedMs and is unread again. Only ever a local note: nothing is sent to the server.
+     */
+    fun markSeen(rootId: String, finishedMs: Long) {
+        if (rootId.isEmpty() || finishedMs <= 0L) return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            prefsStore.update { prefs ->
+                // Already seen: the card re-reads every 5 s, and an unchanged blob isn't rewritten.
+                if (prefs.openCodeSeen[rootId] == finishedMs) return@update prefs
+                val kept = prefs.openCodeSeen
+                    .filterValues { SessionRules.ageMs(now, it) < SessionRules.SEEN_KEEP_MS }
+                prefs.copy(openCodeSeen = kept + (rootId to finishedMs))
+            }
+        }
+    }
+
+    /**
+     * Marks the run the open card showed as read (brief sh-1f notes 8 and 9): the pair captured at
+     * the tap, and only for the card that captured it — never the root's latest finish.
+     */
+    private fun markPeekSeen(token: Long) {
+        val seen = peekSeen ?: return
+        if (seen.token != token) return
+        markSeen(seen.rootId, seen.finishedMs)
     }
 
     /**
@@ -900,6 +983,10 @@ class HomeViewModel(
         val installed = runCatching {
             OpenCodeApp.installed(app.packageManager) != null
         }.getOrDefault(false)
+        val token = ++peekSerial
+        // The run this card is about (brief sh-1f note 8): the finish the board showed at the tap,
+        // never whatever finishes while the card is open.
+        peekSeen = session.finishedMs?.let { PeekSeen(token, session.rootId, it) }
         extra.update {
             it.copy(
                 peek = SessionPeek(
@@ -910,7 +997,7 @@ class HomeViewModel(
                     sinceMs = session.sinceMs,
                     openInstalled = installed,
                     readAtMs = System.currentTimeMillis(),
-                    token = ++peekSerial,
+                    token = token,
                 ),
             )
         }
@@ -921,6 +1008,7 @@ class HomeViewModel(
     fun closePeek() {
         peekJob?.cancel()
         peekJob = null
+        peekSeen = null
         extra.update { if (it.peek == null) it else it.copy(peek = null) }
     }
 
@@ -1259,6 +1347,8 @@ class HomeViewModel(
                         )
                     }
                 }
+                // Brief sh-1f note 9: only a read that shows the run's reply marks it read.
+                if (!data.saidFailed) markPeekSeen(opened.token)
             }
             // As the poll handles it: a refused password stops the reads until it is pasted again.
             OpenCodeLink.Unauthorized -> {
@@ -1348,8 +1438,9 @@ class HomeViewModel(
         if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
         // A board outlives a stop only inside the 60 s hold: older than that, it goes before the
         // first read, so home doesn't show yesterday's sessions while the link is being re-read.
+        // The sessions pass keeps it across a stop instead (brief sh-2a): it says how old it is.
         val okAt = openCodeOkAt
-        if (okAt == null || SystemClock.elapsedRealtime() - okAt > OPENCODE_HOLD_MS) {
+        if (!sessionsHome && (okAt == null || SystemClock.elapsedRealtime() - okAt > OPENCODE_HOLD_MS)) {
             openCodeOkAt = null
             extra.update { it.copy(openCode = null, openCodeReadAtMs = 0L) }
         }
@@ -1390,12 +1481,15 @@ class HomeViewModel(
 
     /**
      * A read that failed, however it failed: the link is [OpenCodeLink.Unreachable] and the last
-     * board is held 60 s after the last Ok one, then let go (contract §3). One function on purpose:
-     * a tick that throws must not leave its board on home forever.
+     * board is held 60 s after the last Ok one, then let go (contract §3). In the sessions style it
+     * is never let go while OpenCode stays configured (brief sh-2a): the pass keeps its rows and
+     * their read time and dims them. One function on purpose: a tick that throws must not leave its
+     * board on home forever.
      */
     private fun openCodeFailed() {
         val okAt = openCodeOkAt
-        val held = okAt != null && SystemClock.elapsedRealtime() - okAt <= OPENCODE_HOLD_MS
+        val keep = sessionsHome
+        val held = keep || (okAt != null && SystemClock.elapsedRealtime() - okAt <= OPENCODE_HOLD_MS)
         extra.update {
             it.copy(
                 openCodeLink = OpenCodeLink.Unreachable,
@@ -1414,7 +1508,7 @@ class HomeViewModel(
             forgetOpenCode()
             return@withLock false
         }
-        val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch()
+        val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch(prefs.openCodeAskTimes)
         // A paste while the read was on its way has its own first tick: this one's rows are
         // another server's now.
         val latest = prefsStore.data.first()
@@ -1425,6 +1519,15 @@ class HomeViewModel(
         when (fetch.link) {
             OpenCodeLink.Ok -> {
                 openCodeOkAt = now
+                // Brief sh-1, behaviour 8: the first board fixes the moment before which a finish
+                // is old news. Written once; a session that finishes after it can be unread.
+                if (latest.openCodeSeenBaseline == 0L) {
+                    prefsStore.update { it.copy(openCodeSeenBaseline = System.currentTimeMillis()) }
+                }
+                // Brief sh-1f note 3: an ask's time is settled once and kept, so a restart never
+                // re-reads a newer one; only a changed map is written. Brief sh-3f note 4: null is
+                // "unchanged", and an empty map is written like any other change.
+                fetch.askTimes?.let { times -> prefsStore.update { it.copy(openCodeAskTimes = times) } }
                 val pair = prefs.openCodeUrl to prefs.openCodePassword
                 extra.update {
                     it.copy(
@@ -1602,6 +1705,23 @@ class HomeViewModel(
             else -> null
         }
 
+        // Brief sh-1: the same board grouped for the sessions home, and the home style resolved
+        // only as a value (nothing reads it yet). Timers and windows are clamped by SessionRules.
+        val board = extraState.openCode
+        val sessionGroups = if (openCode == OpenCodeLink.NotSet || board == null) {
+            SessionGroups()
+        } else {
+            SessionRules.groups(
+                sessions = board.all,
+                nowMs = System.currentTimeMillis(),
+                seen = prefs.openCodeSeen,
+                baselineMs = prefs.openCodeSeenBaseline,
+                more = board.more,
+            )
+        }
+        val homeStyle = prefs.resolvedHomeStyle()
+        sessionsHome = homeStyle == HomeStyle.Sessions
+
         return HomeUiState(
             apps = apps,
             rail = rail,
@@ -1643,6 +1763,8 @@ class HomeViewModel(
             // Contract §6: the rail takes the quote's slot only while there is a board to draw.
             openCodeSessions = if (openCode == OpenCodeLink.NotSet) emptyList() else extraState.openCode?.sessions.orEmpty(),
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else extraState.openCodeReadAtMs,
+            sessionGroups = sessionGroups,
+            homeStyle = homeStyle,
             // Brief folio-9: only OpenCode chosen, an address and password saved (so a link), and
             // the last board read Ok. Anything else and Ask is exactly as it was.
             askOpenCode = aiKind == AiKind.OpenCode && openCode == OpenCodeLink.Ok,

@@ -1,0 +1,127 @@
+package com.folio.launcher.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.SessionGroups
+import com.folio.launcher.ui.PassCapsStyle
+import com.folio.launcher.ui.PrintMute
+import com.folio.launcher.ui.VoidBlack
+
+/**
+ * The full board behind a "+N more" (brief sh-2a): every waiting ticket, every running row and
+ * every finished row, in the same shapes as the pass, scrollable where the pass never is. It is an
+ * overlay of its own: Back, its Close line or Home close it; while it is open the home's own
+ * gestures are off. A row here closes the board and opens that session's peek card, exactly as the
+ * row on the pass would.
+ */
+@Composable
+fun SessionsBoard(
+    groups: SessionGroups,
+    readAtMs: Long,
+    clock: State<Long>,
+    onOpen: (BoardSession) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack))
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(
+                    WindowInsetsSides.Top + WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                ),
+            )
+            .semantics { paneTitle = "The pass" },
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("THE PASS", style = PassCapsStyle, color = PrintMute)
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "Close",
+                style = PassCapsStyle,
+                color = PrintMute,
+                modifier = Modifier
+                    .clickable(onClick = onClose)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Close the pass"
+                    },
+            )
+        }
+        LazyColumn(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            if (groups.waiting.isNotEmpty()) {
+                item { BoardLabel("WAITING", groups.waiting.size) }
+                items(groups.waiting, key = { "w-${it.openId}" }) { session ->
+                    WaitingTicket(session, readAtMs, clock, lines = 2, onOpen = onOpen)
+                }
+            }
+            if (groups.running.isNotEmpty()) {
+                item { BoardLabel("RUNNING", groups.running.size) }
+                items(groups.running, key = { "r-${it.openId}" }) { session ->
+                    RunningRow(session, readAtMs, clock, onOpen)
+                }
+            }
+            if (groups.finished.isNotEmpty()) {
+                item { BoardLabel("DONE", groups.finished.size) }
+                items(groups.finished, key = { "f-${it.openId}" }) { session ->
+                    FinishedRow(session, readAtMs, clock, onOpen)
+                }
+            }
+        }
+    }
+}
+
+/** One group's small-caps label on the board, with its count. */
+@Composable
+private fun BoardLabel(label: String, count: Int) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = PassCapsStyle, color = PrintMute)
+        Spacer(Modifier.width(8.dp))
+        Text("$count", style = PassCapsStyle, color = PrintMute)
+    }
+}

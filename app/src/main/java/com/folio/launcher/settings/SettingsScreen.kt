@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BrainStatus
+import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OpenCodeConnectResult
@@ -68,6 +69,8 @@ fun SettingsScreen(
     onSetDefault: () -> Unit,
     onUnhideApp: (LaunchableApp) -> Unit,
     onCycleAi: () -> Unit,
+    /** Settings › Home: the other style (brief sh-3); the row itself decides whether there is one. */
+    onHomeStyle: (HomeStyle) -> Unit = {},
     onSetOpenRouterKey: (String) -> Boolean,
     onClearOpenRouterKey: () -> Unit,
     /** Out of credit, tapped with no new key on the clipboard (topped up since): try the saved key again. */
@@ -135,26 +138,29 @@ fun SettingsScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
         ) {
-            // The picker comes back here, not to the clock, so a photo that can't be read says so here.
-            SettingsRow(
-                "Choose photo",
-                state.wallpaperCaption.takeIf { it == PrintController.PHOTO_FAILED } ?: "Replace the print",
-            ) { onPickPhoto() }
-            // The picker comes back here too: how many made it in, and how many couldn't be read.
-            SettingsRow(
-                "Your photos",
-                when {
-                    state.rollNote.isNotEmpty() -> state.rollNote
-                    state.rollSize > 0 -> "${state.rollSize} photos, one a day. Double-tap for the next."
-                    else -> "Up to ${PrintController.ROLL_MAX}, one a day"
-                },
-            ) { onPickPhotos() }
-            SettingsRow(
-                "Bing print",
-                if (state.rollSize > 0) "Back to Bing's prints" else "Double-tap the print for the next one",
-            ) { onNextBing() }
-            if (state.hasPreviousPrint) {
-                SettingsRow("Previous print", "The one before this") { onPreviousPrint() }
+            // The photo's rows only exist in Print style (brief sh-3): the pass has no print to change.
+            if (state.homeStyle == HomeStyle.Print) {
+                // The picker comes back here, not to the clock, so a photo that can't be read says so here.
+                SettingsRow(
+                    "Choose photo",
+                    state.wallpaperCaption.takeIf { it == PrintController.PHOTO_FAILED } ?: "Replace the print",
+                ) { onPickPhoto() }
+                // The picker comes back here too: how many made it in, and how many couldn't be read.
+                SettingsRow(
+                    "Your photos",
+                    when {
+                        state.rollNote.isNotEmpty() -> state.rollNote
+                        state.rollSize > 0 -> "${state.rollSize} photos, one a day. Double-tap for the next."
+                        else -> "Up to ${PrintController.ROLL_MAX}, one a day"
+                    },
+                ) { onPickPhotos() }
+                SettingsRow(
+                    "Bing print",
+                    if (state.rollSize > 0) "Back to Bing's prints" else "Double-tap the print for the next one",
+                ) { onNextBing() }
+                if (state.hasPreviousPrint) {
+                    SettingsRow("Previous print", "The one before this") { onPreviousPrint() }
+                }
             }
             // Hidden, the clock's invisible slot is the way into Settings: say so where it's switched off.
             SwitchRow(
@@ -237,6 +243,20 @@ fun SettingsScreen(
                     OpenCodeLink.Unreachable -> "Not answering. Tap to check."
                 },
             ) { openCodeForm = true }
+            // The one way between the pass and the print (brief sh-3). Without OpenCode there is no
+            // pass to show, so the row says what would turn it on and a tap changes nothing.
+            SettingsRow(
+                "Home",
+                when {
+                    state.openCodeLink == OpenCodeLink.NotSet -> "Print · connect OpenCode for Sessions"
+                    state.homeStyle == HomeStyle.Sessions -> "Sessions · the pass. Tap for the print."
+                    else -> "Print · the photo. Tap for the pass."
+                },
+            ) {
+                if (state.openCodeLink != OpenCodeLink.NotSet) {
+                    onHomeStyle(if (state.homeStyle == HomeStyle.Sessions) HomeStyle.Print else HomeStyle.Sessions)
+                }
+            }
             SettingsRow(
                 "Hidden apps",
                 if (hiddenApps.isEmpty()) {

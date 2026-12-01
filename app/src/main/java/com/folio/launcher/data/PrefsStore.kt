@@ -81,6 +81,17 @@ data class Prefs(
     /** The user's own OpenCode server: https base URL only, and the server password (Basic auth). */
     val openCodeUrl: String = "",
     val openCodePassword: String = "",
+    /** Home style (brief sh-1): null = automatic — Sessions when OpenCode is configured, else Print. */
+    val homeStyle: HomeStyle? = null,
+    /** Finished runs already seen on this phone: rootId → the finishedMs that was read (brief sh-1). */
+    val openCodeSeen: Map<String, Long> = emptyMap(),
+    /** When the board's groups were first computed; a finish before it counts as read (brief sh-1). */
+    val openCodeSeenBaseline: Long = 0L,
+    /**
+     * Settled ask timestamps, ask id (form or permission id) → ms (brief sh-1f note 3): the first
+     * resolution is kept so a restart can't re-read a newer time and make an old ask look fresh.
+     */
+    val openCodeAskTimes: Map<String, Long> = emptyMap(),
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */
     val diagnostics: Boolean = true,
 ) {
@@ -103,6 +114,18 @@ data class Prefs(
         const val LEGACY_BING_ID = "legacy"
     }
 }
+
+/**
+ * The home style this store resolves to (brief sh-3): the stored choice, but only while OpenCode is
+ * configured — there is no pass to show and nothing in Settings to switch while it isn't, so a
+ * disconnected server is always Print. Untouched, it is Sessions once OpenCode is configured.
+ */
+fun Prefs.resolvedHomeStyle(): HomeStyle =
+    if (openCodeUrl.isEmpty() || openCodePassword.isEmpty()) {
+        HomeStyle.Print
+    } else {
+        homeStyle ?: HomeStyle.Sessions
+    }
 
 /** Prefs as one JSON blob. */
 class PrefsStore private constructor(private val ds: DataStore<Preferences>) {

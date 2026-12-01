@@ -75,6 +75,11 @@ fun ClockCluster(
     accent: Color = PrintInk,
     /** A tap on the rail: the peek card for that row (the card's button opens the app). */
     onOpenSession: (BoardSession) -> Unit = {},
+    /**
+     * Whether the quote's slot is this cluster's at all (brief sh-2a): the sessions home draws no
+     * quote and no rail above the clock — its own header and rows sit below it instead.
+     */
+    sessionSlot: Boolean = true,
     lookName: String?,
     caption: String,
     captionBusy: Boolean,
@@ -91,7 +96,7 @@ fun ClockCluster(
     ) {
         // Contract §6: a board is live, so it takes the quote's slot — but only where the quote
         // would show: a ringer look hides both (the label sits under the clock).
-        if (lookName == null && sessions.isNotEmpty()) {
+        if (lookName == null && sessionSlot && sessions.isNotEmpty()) {
             // Contract §6: the rail takes the quote's slot, and its long press is the print's hold,
             // reported at the cluster's origin, exactly as the quote's own hold is below.
             SessionRail(
@@ -103,7 +108,7 @@ fun ClockCluster(
                 onHold = { local -> onPrintLongPress(originInParent + local) },
             )
             Spacer(Modifier.height(10.dp))
-        } else if (lookName == null && quote.isNotEmpty()) {
+        } else if (lookName == null && sessionSlot && quote.isNotEmpty()) {
             Text(
                 text = "“$quote”",
                 style = QuoteStyle.copy(shadow = shadow),

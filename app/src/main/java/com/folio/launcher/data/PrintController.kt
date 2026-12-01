@@ -80,14 +80,57 @@ class PrintController(
     /** The roll's files change under this: an import, and the tidy that drops what the roll no longer names. */
     private val rollLock = Mutex()
 
+    /**
+     * The start and the resume check's own work (brief sh-3): cancelled when the pass takes over, so
+     * a daily fetch on its way stops with it.
+     */
+    private var photoJob: Job? = null
+
+    /** The home style is the one switch (brief sh-3): the photo runs in Print style only. */
+    private suspend fun photoOn(): Boolean = prefsStore.data.first().resolvedHomeStyle() == HomeStyle.Print
+
+    /**
+     * A claimed section, released exactly once (brief sh-3g note A): on success with the caption
+     * [block] returns, on a failure or a cancel with none. Main (2.5.12) released once per claim; a
+     * second release after a waiter had claimed would clear *its* busy flag mid-change.
+     */
+    private suspend fun withClaim(caption: String? = null, block: suspend () -> String?) {
+        if (!claim(caption)) return
+        var done: String? = null
+        try {
+            done = block()
+        } finally {
+            release(done)
+        }
+    }
+
+    /** The same, waiting out a print change already on its way. */
+    private suspend fun withClaimWhenFree(block: suspend () -> String?) {
+        claimWhenFree()
+        var done: String? = null
+        try {
+            done = block()
+        } finally {
+            release(done)
+        }
+    }
+
     fun start() {
-        scope.launch {
+        photoJob = scope.launch {
+            // Sessions style: no print file, no Bing, no roll, no tidy (brief sh-3).
+            if (!photoOn()) return@launch
             load()
             ensureFirst()
             ensureTodayNow()
             // An import a kill cut short leaves photos the roll doesn't name.
             tidyRoll()
         }
+    }
+
+    /** The pass took over (brief sh-3): whatever the photo had on its way stops here. */
+    fun stop() {
+        photoJob?.cancel()
+        photoJob = null
     }
 
     /**
@@ -100,23 +143,24 @@ class PrintController(
     fun nextBing() = nextPrint(fromRoll = false)
 
     private fun nextPrint(fromRoll: Boolean) {
-        if (!claim(caption = "New print…")) return
         scope.launch {
-            val prefs = prefsStore.data.first()
-            val at = if (fromRoll) rollNext(prefs.rollAt, prefs.rollFiles.size) else null
-            if (at != null) {
-                // Nothing is on its way: the photo is already on the phone.
-                _state.update { it.copy(caption = "") }
-                release(if (showRoll(prefs, at)) null else PHOTO_FAILED)
-                return@launch
-            }
-            // No print yet (onboarding's button, after the first fetch failed): today's, as the first print is.
-            val shot = repo.importBing(avoid = if (repo.exists()) prefs.recentBing() else emptySet())
-            if (shot != null) {
-                commitBing(shot)
-                release(shot.caption)
-            } else {
-                release("Couldn't reach Bing")
+            if (!photoOn()) return@launch
+            withClaim("New print…") {
+                val prefs = prefsStore.data.first()
+                val at = if (fromRoll) rollNext(prefs.rollAt, prefs.rollFiles.size) else null
+                if (at != null) {
+                    // Nothing is on its way: the photo is already on the phone.
+                    _state.update { it.copy(caption = "") }
+                    return@withClaim if (showRoll(prefs, at)) null else PHOTO_FAILED
+                }
+                // No print yet (onboarding's button, after the first fetch failed): today's, as the first print is.
+                val shot = repo.importBing(avoid = if (repo.exists()) prefs.recentBing() else emptySet())
+                if (shot != null) {
+                    commitBing(shot)
+                    shot.caption
+                } else {
+                    "Couldn't reach Bing"
+                }
             }
         }
     }
@@ -128,33 +172,47 @@ class PrintController(
         if (previousPending) return
         previousPending = true
         scope.launch {
-            claimWhenFree()
-            if (repo.swapWithPrev()) {
-                val day = today()
-                prefsStore.update {
-                    it.copy(
-                        bingId = it.bingPrevId,
-                        bingPrevId = it.bingId,
-                        // A Bing brought back is today's print: the daily fetch mustn't replace it.
-                        bingDay = if (it.bingPrevId.isNotEmpty()) day else it.bingDay,
-                        quoteFit = it.quotePrevFit,
-                        quotePrevFit = it.quoteFit,
-                        // So is one of your photos, and the roll goes on from it.
-                        rollAt = it.rollPrevAt,
-                        rollPrevAt = it.rollAt,
-                        rollDay = if (it.rollPrevAt >= 0) day else it.rollDay,
-                    )
-                }
-                load()
+            if (!photoOn()) {
+                previousPending = false
+                return@launch
             }
-            release()
-            previousPending = false
+            try {
+                withClaimWhenFree {
+                    if (repo.swapWithPrev()) {
+                        val day = today()
+                        prefsStore.update {
+                            it.copy(
+                                bingId = it.bingPrevId,
+                                bingPrevId = it.bingId,
+                                // A Bing brought back is today's print: the daily fetch mustn't replace it.
+                                bingDay = if (it.bingPrevId.isNotEmpty()) day else it.bingDay,
+                                quoteFit = it.quotePrevFit,
+                                quotePrevFit = it.quoteFit,
+                                // So is one of your photos, and the roll goes on from it.
+                                rollAt = it.rollPrevAt,
+                                rollPrevAt = it.rollAt,
+                                rollDay = if (it.rollPrevAt >= 0) day else it.rollDay,
+                            )
+                        }
+                        load()
+                    }
+                    null
+                }
+            } finally {
+                previousPending = false
+            }
         }
     }
 
     /** First unlock after midnight: a new Bing if today's print is a Bing, the next of your photos if it's one. */
     fun ensureToday() {
-        scope.launch { ensureTodayNow() }
+        photoJob = scope.launch {
+            if (!photoOn()) return@launch
+            // Nothing loaded a print while the pass was on: the stored one comes back at once
+            // (brief sh-3), before today's check has had its say.
+            if (_state.value.photo == null) load()
+            ensureTodayNow()
+        }
     }
 
     fun setFromUri(uri: Uri) = importLocal { repo.importFromUri(uri) }
@@ -170,10 +228,12 @@ class PrintController(
     fun setRoll(uris: List<Uri>) {
         if (uris.isEmpty()) return
         scope.launch {
-            claimWhenFree()
-            // The system picker stops at ROLL_MAX; the document picker it falls back to doesn't.
-            rollLock.withLock { importRoll(uris.take(ROLL_MAX)) }
-            release()
+            if (!photoOn()) return@launch
+            withClaimWhenFree {
+                // The system picker stops at ROLL_MAX; the document picker it falls back to doesn't.
+                rollLock.withLock { importRoll(uris.take(ROLL_MAX)) }
+                null
+            }
         }
     }
 
@@ -208,26 +268,28 @@ class PrintController(
 
     private fun importLocal(import: suspend () -> Boolean) {
         scope.launch {
-            claimWhenFree()
-            val ok = import()
-            if (ok) {
-                prefsStore.update {
-                    it.copy(
-                        wallpaperSet = true,
-                        bingPrevId = it.bingId,
-                        bingId = "",
-                        quotePrevFit = it.quoteFit,
-                        quoteFit = -1,
-                        // A photo of its own replaces your photos.
-                        rollFiles = emptyList(),
-                        rollAt = -1,
-                        rollPrevAt = -1,
-                    )
+            if (!photoOn()) return@launch
+            withClaimWhenFree {
+                val ok = import()
+                if (ok) {
+                    prefsStore.update {
+                        it.copy(
+                            wallpaperSet = true,
+                            bingPrevId = it.bingId,
+                            bingId = "",
+                            quotePrevFit = it.quoteFit,
+                            quoteFit = -1,
+                            // A photo of its own replaces your photos.
+                            rollFiles = emptyList(),
+                            rollAt = -1,
+                            rollPrevAt = -1,
+                        )
+                    }
+                    tidyRoll()
+                    load()
                 }
-                tidyRoll()
-                load()
+                if (ok) null else PHOTO_FAILED
             }
-            release(if (ok) null else PHOTO_FAILED)
         }
     }
 
@@ -247,25 +309,27 @@ class PrintController(
             prefsStore.update { it.copy(bingDay = day) }
             return
         }
-        if (prefs.bingDay == day || !claim()) return
-        val shot = repo.importBing(avoid = prefs.recentBing())
-        if (shot != null) {
-            commitBing(shot)
-            release(shot.caption)
-        } else {
-            release()
+        if (prefs.bingDay == day) return
+        withClaim {
+            val shot = repo.importBing(avoid = prefs.recentBing())
+            shot?.let {
+                commitBing(it)
+                it.caption
+            }
         }
     }
 
     /** The daily change on your photos: the next of them, offline. */
     private suspend fun rollOn(prefs: Prefs) {
         val day = today()
-        if (prefs.rollDay == day || !claim()) return
-        // Read again under the claim: a double-tap may have moved the roll on meanwhile.
-        val now = prefsStore.data.first()
-        val at = rollNext(now.rollAt, now.rollFiles.size)
-        if (now.rollDay != day && at != null) showRoll(now, at)
-        release()
+        if (prefs.rollDay == day) return
+        withClaim {
+            // Read again under the claim: a double-tap may have moved the roll on meanwhile.
+            val now = prefsStore.data.first()
+            val at = rollNext(now.rollAt, now.rollFiles.size)
+            if (now.rollDay != day && at != null) showRoll(now, at)
+            null
+        }
     }
 
     /** The roll's photo [at], now the print. Its quote is the plain daily pick: Jev fits only Bing's. */
@@ -288,25 +352,27 @@ class PrintController(
     }
 
     private suspend fun ensureFirst() {
-        if (repo.exists() || !claim()) return
-        // Nothing to avoid: the first print is today's, not a random one from the archive.
-        val shot = repo.importBing(avoid = emptySet())
-        if (shot != null) {
-            val day = today()
-            val fit = fitQuote(shot, prefsStore.data.first().quoteSalt) ?: -1
-            prefsStore.update {
-                it.copy(
-                    wallpaperSet = true,
-                    bingId = shot.id,
-                    bingDay = day,
-                    quoteFit = fit,
-                    recentBingIds = it.recentWith(shot.id),
-                ).offRoll(prevAt = it.rollPrevAt)
+        if (repo.exists()) return
+        withClaim {
+            // Nothing to avoid: the first print is today's, not a random one from the archive.
+            val shot = repo.importBing(avoid = emptySet())
+            if (shot != null) {
+                val day = today()
+                val fit = fitQuote(shot, prefsStore.data.first().quoteSalt) ?: -1
+                prefsStore.update {
+                    it.copy(
+                        wallpaperSet = true,
+                        bingId = shot.id,
+                        bingDay = day,
+                        quoteFit = fit,
+                        recentBingIds = it.recentWith(shot.id),
+                    ).offRoll(prevAt = it.rollPrevAt)
+                }
+                tidyRoll()
+                load()
             }
-            tidyRoll()
-            load()
+            null
         }
-        release()
     }
 
     /** The quote is fitted before the print is committed, so the two change together. */

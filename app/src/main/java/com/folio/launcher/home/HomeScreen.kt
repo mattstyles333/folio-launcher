@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -41,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -53,14 +55,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
+import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
+import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.data.SearchHint
@@ -147,8 +154,13 @@ fun HomeScreen(
     val view = LocalView.current
     val context = LocalContext.current
     val pull = remember { SheetPull() }
+    // The sheet pulled off its rest, derived so a drag's frame never recomposes the home itself
+    // (brief sh-2b item 6: the pass holds still while the sheet is open).
+    val sheetOpen by remember { derivedStateOf { pull.px > 8f } }
     var searchOpen by remember { mutableStateOf(false) }
     var askOpen by remember { mutableStateOf(false) }
+    /** The full board behind a "+N more" row (brief sh-2a). */
+    var boardOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var askQuery by remember { mutableStateOf("") }
     /** This overlay instance (brief folio-9b): a result from another instance is dropped. */
@@ -164,6 +176,30 @@ fun HomeScreen(
     val revealProgress = remember { Animatable(0f) }
     val appMenu = rememberAppMenuState()
 
+    val sessions = state.homeStyle == HomeStyle.Sessions
+    // The pass is on screen and nothing covers it. These are the same conditions SessionsHome's own
+    // paused input uses, so the ticker and the pass always agree on whether the pass is live.
+    val passStill = sheetOpen || state.peek != null || appMenu.shown != null || pinSlot >= 0
+    val passOnScreen = sessions && state.onboarding == null && !searchOpen && !askOpen &&
+        (boardOpen || !passStill)
+    // The board behind "+N more" belongs to the pass's rows: a refused password, a disconnect, a
+    // switch to Print or a board that emptied closes it. An empty opaque screen is never a place to
+    // leave someone (brief sh-3f note 3). An outage keeps it: the rows are still there, dimmed.
+    val boardHasRows = state.sessionGroups.let {
+        it.waiting.isNotEmpty() || it.running.isNotEmpty() || it.finished.isNotEmpty()
+    }
+    val boardLive = sessions && boardHasRows && state.openCodeLink != OpenCodeLink.NotSet &&
+        state.openCodeLink != OpenCodeLink.Unauthorized
+    LaunchedEffect(boardOpen, boardLive) {
+        if (boardOpen && !boardLive) boardOpen = false
+    }
+    // One ticker for the whole home (brief sh-2a): a second only while a waiting or running row is
+    // on the pass or the board and that surface is on screen, a minute otherwise (brief sh-2f
+    // note 9: it used to tick every second under the Ask overlay too). Only timer texts read it.
+    val started = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    val rowsLive = state.sessionGroups.waiting.isNotEmpty() || state.sessionGroups.running.isNotEmpty()
+    val passLive = started && rowsLive && passOnScreen
+    val passClock = rememberPassClock(passLive)
     val look = lookOverride ?: state.mode
     val developing = revealTarget != null
     LaunchedEffect(state.mode) {
@@ -185,6 +221,7 @@ fun HomeScreen(
         query = ""
         askQuery = ""
         pinSlot = -1
+        boardOpen = false
         appMenu.close()
         // snapTo cancels a develop mid-way, before it lets go of the look and its name.
         lookOverride = null
@@ -250,7 +287,8 @@ fun HomeScreen(
             )
         }
 
-        val gesturesEnabled = state.onboarding == null && !searchOpen && !askOpen && pinSlot < 0 && appMenu.shown == null
+        val gesturesEnabled = state.onboarding == null && !searchOpen && !askOpen && !boardOpen &&
+            pinSlot < 0 && appMenu.shown == null
         fun sheetDrag(): Modifier = Modifier.folioSheetPull(
             enabled = gesturesEnabled,
             pull = pull,
@@ -315,9 +353,52 @@ fun HomeScreen(
             appMenu.open(app, anchor, shortcuts)
         }
 
-        BackHandler(enabled = state.peek != null || searchOpen || askOpen || pull.showing || pinSlot >= 0) {
+        // Home's own gestures on whatever surface the ground is: the print in Print style, the
+        // pass's panel in Sessions style (brief sh-3f note 2: the panel sat over them, so inside
+        // its bounds they were dead). On the pass a touch a child already took — a row, "+N more",
+        // the counts line — is not the ground's at all (brief sh-3g note B), so holding a ticket
+        // never cycles the ringer and tapping rows never counts toward Ask's triple tap.
+        fun groundGestures(requireUnconsumed: Boolean = false): Modifier = Modifier
+            .detectPrintSwipe(
+                enabled = gesturesEnabled,
+                onSwipeLeft = {
+                    if (pull.px < 8f) {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onAskAi("")
+                    }
+                },
+                onSwipeRight = {
+                    if (pull.px < 8f) {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onOpenGoogleSearch()
+                    }
+                },
+            )
+            .detectPrintTaps(
+                enabled = gesturesEnabled,
+                onDoubleTap = {
+                    // The pass has no print to turn (brief sh-3): a double tap does nothing there.
+                    if (!sessions && pull.px < 8f) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                        onNextBing()
+                    }
+                },
+                onTripleTap = { if (pull.px < 8f) openAsk() },
+                requireUnconsumed = requireUnconsumed,
+            )
+            .detectPrintHold(
+                enabled = gesturesEnabled,
+                onHold = { origin -> cycleRingerFrom(origin) },
+                requireUnconsumed = requireUnconsumed,
+            )
+
+        BackHandler(
+            enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing || pinSlot >= 0,
+        ) {
             when {
-                // The peek card is above the rest: Back closes it first.
+                // The board is the topmost thing home can show (brief sh-2a): Back closes it first.
+                boardOpen -> boardOpen = false
+                // The peek card is next: Back closes it.
                 state.peek != null -> onClosePeek()
                 pinSlot >= 0 -> pinSlot = -1
                 askOpen -> {
@@ -342,23 +423,33 @@ fun HomeScreen(
         }
 
         val parallax = rememberParallax(
-            enabled = gesturesEnabled && !developing,
+            enabled = !sessions && gesturesEnabled && !developing,
         )
         val namedLook = targetLook ?: look
-        WallpaperLayer(
-            photo = state.wallpaper,
-            mode = look,
-            accent = state.accent,
-            parallax = parallax,
-            reveal = targetLook?.let {
-                GradeReveal(
-                    origin = revealOrigin,
-                    progress = revealProgress.value,
-                    target = it,
-                )
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (sessions) {
+            // The pass's ground (brief sh-2a): no photo, VoidBlack lifting a touch at the top,
+            // drawn as one background, never as a layer per frame.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack)),
+            )
+        } else {
+            WallpaperLayer(
+                photo = state.wallpaper,
+                mode = look,
+                accent = state.accent,
+                parallax = parallax,
+                reveal = targetLook?.let {
+                    GradeReveal(
+                        origin = revealOrigin,
+                        progress = revealProgress.value,
+                        target = it,
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // The scrim under the sheet is drawn, not layered: a layer's alpha filled a full-screen
         // offscreen buffer every frame the sheet was open. pull.px is still read only in draw.
@@ -372,30 +463,41 @@ fun HomeScreen(
         )
 
         // The print's gestures are pointer input only. Assistive tech gets the everyday ones as
-        // actions, on the gestures' own guards, while the print is home's to touch.
+        // actions, on the gestures' own guards, while the print is home's to touch. The pass has no
+        // print to advance, so "Next print" isn't offered there (brief sh-3).
         val printActions = if (gesturesEnabled && !pull.showing) {
             val center = Offset(constraints.maxWidth / 2f, constraints.maxHeight / 2f)
-            listOf(
-                CustomAccessibilityAction("Next print") {
-                    if (pull.px < 8f) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                        onNextBing()
-                    }
-                    true
-                },
-                CustomAccessibilityAction("Set ringer to ${look.nextRinger().label()}") {
-                    cycleRingerFrom(center)
-                    true
-                },
-                CustomAccessibilityAction(if (state.aiLabel.isEmpty()) "Ask" else "Ask ${state.aiLabel}") {
-                    if (pull.px < 8f) openAsk()
-                    true
-                },
-                CustomAccessibilityAction("Open Settings") {
-                    onOpenSettings()
-                    true
-                },
-            )
+            buildList {
+                if (!sessions) {
+                    add(
+                        CustomAccessibilityAction("Next print") {
+                            if (pull.px < 8f) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                onNextBing()
+                            }
+                            true
+                        },
+                    )
+                }
+                add(
+                    CustomAccessibilityAction("Set ringer to ${look.nextRinger().label()}") {
+                        cycleRingerFrom(center)
+                        true
+                    },
+                )
+                add(
+                    CustomAccessibilityAction(if (state.aiLabel.isEmpty()) "Ask" else "Ask ${state.aiLabel}") {
+                        if (pull.px < 8f) openAsk()
+                        true
+                    },
+                )
+                add(
+                    CustomAccessibilityAction("Open Settings") {
+                        onOpenSettings()
+                        true
+                    },
+                )
+            }
         } else {
             emptyList()
         }
@@ -408,41 +510,13 @@ fun HomeScreen(
                         Modifier
                     } else {
                         Modifier.semantics {
-                            contentDescription = "Print"
+                            contentDescription = if (sessions) "Home" else "Print"
                             customActions = printActions
                         }
                     },
                 )
                 .then(sheetDrag())
-                .detectPrintSwipe(
-                    enabled = gesturesEnabled,
-                    onSwipeLeft = {
-                        if (pull.px < 8f) {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onAskAi("")
-                        }
-                    },
-                    onSwipeRight = {
-                        if (pull.px < 8f) {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onOpenGoogleSearch()
-                        }
-                    },
-                )
-                .detectPrintTaps(
-                    enabled = gesturesEnabled,
-                    onDoubleTap = {
-                        if (pull.px < 8f) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                            onNextBing()
-                        }
-                    },
-                    onTripleTap = { if (pull.px < 8f) openAsk() },
-                )
-                .detectPrintHold(
-                    enabled = gesturesEnabled,
-                    onHold = { origin -> cycleRingerFrom(origin) },
-                ),
+                .then(groundGestures()),
         )
 
         val hint = when {
@@ -462,10 +536,13 @@ fun HomeScreen(
             else -> null
         }
         // The hint stacks under the clock: on the clock's own top anchor it covered the quote.
+        // In the sessions style this column is the whole screen's trunk (brief sh-2a): the clock,
+        // then the pass in the room the strip and dock leave. Print style keeps it as it was.
         Column(
             Modifier
                 .align(Alignment.TopCenter)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .then(if (sessions) Modifier.fillMaxSize() else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Composed whenever home is idle: with Show clock off, the clock's slot is still the way into Settings.
@@ -480,11 +557,12 @@ fun HomeScreen(
                     quoteAuthor = state.quoteAuthor,
                     sessions = state.openCodeSessions,
                     sessionsReadAtMs = state.openCodeReadAtMs,
+                    sessionSlot = !sessions,
                     accent = state.accent,
                     onOpenSession = onOpenPeek,
                     lookName = if (developing || flashLook) namedLook.label() else null,
-                    caption = state.wallpaperCaption,
-                    captionBusy = state.wallpaperBusy,
+                    caption = if (sessions) "" else state.wallpaperCaption,
+                    captionBusy = if (sessions) false else state.wallpaperBusy,
                     onClockTap = { },
                     onClockLongPress = onOpenSettings,
                     onPrintLongPress = { cycleRingerFrom(it) },
@@ -513,6 +591,63 @@ fun HomeScreen(
                         color = PrintInk.copy(alpha = 0.7f),
                         fontSize = 12.sp,
                     )
+                }
+            }
+            if (sessions && !searchOpen && !askOpen && state.onboarding == null) {
+                // The pass's own room: from under the clock down to the strip's top, inside the
+                // safe-drawing insets (never a share of the raw screen). Its rows pull the sheet
+                // exactly as the bare ground does, so a drag that starts on a row still opens it.
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                            ),
+                        )
+                        // The pass's ground takes home's gestures itself (brief sh-3f note 2): its
+                        // rows and the sheet pull are inside, so they see a touch first and keep
+                        // their own taps and drags — and the tap and hold detectors skip any
+                        // touch a row has already taken (brief sh-3g note B).
+                        .then(groundGestures(requireUnconsumed = true)),
+                ) {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val area = (maxHeight - PassMetrics.BOTTOM_RESERVE.dp).coerceAtLeast(0.dp)
+                        SessionsHome(
+                            groups = state.sessionGroups,
+                            link = state.openCodeLink,
+                            readAtMs = state.openCodeReadAtMs,
+                            clock = passClock,
+                            quote = state.quote,
+                            availableDp = area.value,
+                            onOpen = onOpenPeek,
+                            onMore = { boardOpen = true },
+                            onOpenSettings = onOpenSettings,
+                            // Still while the sheet is open or an overlay covers the home.
+                            paused = passStill || boardOpen,
+                            // The counts line opens the whole board: a group with no room is one tap away.
+                            onShowAll = { boardOpen = true },
+                            modifier = Modifier
+                                .padding(horizontal = 20.dp)
+                                .graphicsLayer {
+                                    val span = (maxSheetPx - peekSheetPx).coerceAtLeast(1f)
+                                    val pastPeek = ((pull.px - peekSheetPx) / span).coerceIn(0f, 1f)
+                                    alpha = 1f - pastPeek * 0.92f
+                                    translationY = -pastPeek * 18f
+                                }
+                                .folioSheetPull(
+                                    enabled = gesturesEnabled,
+                                    pull = pull,
+                                    maxPx = maxSheetPx,
+                                    onGrab = { grabSheet() },
+                                    onSettle = { settleSheet(it) },
+                                    onSwipeDownShade = {
+                                        if (onExpandShade != null) onExpandShade() else StatusShade.expand(context)
+                                    },
+                                ),
+                        )
+                    }
                 }
             }
         }
@@ -700,6 +835,21 @@ fun HomeScreen(
             askOpen = false
             askQuery = ""
             onAskResultShown()
+        }
+
+        // The full board behind a "+N more" (brief sh-2a): an opaque full-screen overlay, above
+        // the pass and the dock; a row here closes it and opens that session's peek card.
+        if (boardOpen) {
+            SessionsBoard(
+                groups = state.sessionGroups,
+                readAtMs = state.openCodeReadAtMs,
+                clock = passClock,
+                onOpen = { session ->
+                    boardOpen = false
+                    onOpenPeek(session)
+                },
+                onClose = { boardOpen = false },
+            )
         }
 
         // The peek card (brief folio-7): over home like the Ask overlay, dismissed by its scrim or a drag down.

@@ -1,0 +1,991 @@
+package com.folio.launcher.home
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.folio.launcher.data.AskKind
+import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.OpenCodeLink
+import com.folio.launcher.data.SessionGroups
+import com.folio.launcher.data.SessionRules
+import com.folio.launcher.data.SessionState
+import com.folio.launcher.ui.PassAskStyle
+import com.folio.launcher.ui.PassCapsStyle
+import com.folio.launcher.ui.PassCountStyle
+import com.folio.launcher.ui.PassFail
+import com.folio.launcher.ui.PassOrange
+import com.folio.launcher.ui.PassTimerStyle
+import com.folio.launcher.ui.PassTitleStyle
+import com.folio.launcher.ui.PrintInk
+import com.folio.launcher.ui.PrintMute
+import com.folio.launcher.ui.QuoteStyle
+import kotlinx.coroutines.delay
+
+/** The sessions home's ground: VoidBlack, lifting a touch at the top (drawn once, no layer). */
+internal val PassGroundTop = Color(0xFF0B0C0E)
+
+/** How long a read may be old before the pass is drawn as yesterday's news. */
+internal const val PASS_STALE_MS = 15_000L
+
+/**
+ * The ticket's perforation. Made once: a two-line ticket's face is redrawn every frame while the
+ * edge breathes, and a dashed effect built in the draw lambda would be an allocation per frame.
+ */
+private val TicketPerforation = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+
+/**
+ * The whole home's one ticker (brief sh-2a): once a second while Folio is started and a waiting or
+ * a running row is on show, otherwise once a minute. It is a [State] so nothing but the timer and
+ * "last seen" texts reads it — the rows themselves never recompose on a tick.
+ */
+@Composable
+fun rememberPassClock(live: Boolean): State<Long> {
+    val clock = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(live) {
+        while (true) {
+            clock.longValue = System.currentTimeMillis()
+            delay(if (live) 1_000L else 60_000L)
+        }
+    }
+    return clock
+}
+
+/**
+ * The pass (brief sh-2a): the clock's alone is above; here, in the room between it and the
+ * now-playing strip, the counts, then the waiting tickets (orange, with their wait), the running
+ * rows (with their run), and the finished rows (with how long ago). It never scrolls: [passPlan]
+ * decides what fits, and a cut group ends in its "+N more" row (the board, `SessionsBoard`, holds
+ * the rest). [availableDp] is the whole pass's room; the header's height comes off it first.
+ * [paused] is the sheet pulled open or an overlay over the home: the pass holds still (brief sh-2b
+ * item 6). [onShowAll] is the counts line's way into the full board (item 7): a group that got no
+ * room is one tap away.
+ */
+@Composable
+fun SessionsHome(
+    groups: SessionGroups,
+    link: OpenCodeLink,
+    readAtMs: Long,
+    clock: State<Long>,
+    quote: String,
+    availableDp: Float,
+    onOpen: (BoardSession) -> Unit,
+    onMore: (PassGroup) -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    paused: Boolean = false,
+    onShowAll: () -> Unit = {},
+) {
+    // The read goes cold on its own deadline, not on whichever tick happens to come next (brief
+    // sh-2f note 7): a pass of finished rows ticks once a minute, and a hung read must still dim at
+    // 15 s after the last one.
+    var readCold by remember { mutableStateOf(false) }
+    LaunchedEffect(link, readAtMs) {
+        readCold = false
+        if (link != OpenCodeLink.Ok || readAtMs <= 0L) return@LaunchedEffect
+        val wait = readAtMs + PASS_STALE_MS - System.currentTimeMillis()
+        if (wait > 0L) delay(wait)
+        readCold = true
+    }
+    val stale = link == OpenCodeLink.Unreachable || readCold
+    val refused = link == OpenCodeLink.Unauthorized
+    val hasRows = groups.waiting.isNotEmpty() || groups.running.isNotEmpty() || groups.finished.isNotEmpty()
+    val showHeader = stale || refused || hasRows
+    // The heights the rows are actually drawn at, and the plan made from the same set (note 4).
+    val sizes = rememberPassSizes()
+    val rowsDp = (availableDp - if (showHeader) sizes.header else 0f).coerceAtLeast(0f)
+    val plan = passPlan(rowsDp, groups.waiting.size, groups.running.size, groups.finished.size, sizes)
+
+    // What the system allows, asked again on every resume exactly as Parallax asks it.
+    val allowed = rememberPassMotionAllowed()
+    // Item 8, one gate for every effect, infinite and one-shot alike (brief sh-2f note 8): "Remove
+    // animations" off, not power saving, the read fresh, nothing covering the home. Under any of
+    // them nothing starts, and anything in flight jumps to its end state.
+    val motionOn = !allowed.still && !stale && !paused
+    val motion = rememberPassMotion(
+        live = (plan.waitingShown > 0 || plan.runningShown > 0) && motionOn,
+    )
+    // The tickets' one-shots (stamp in, tear off) are ranked against what was actually drawn.
+    val shownWaiting = remember(groups.waiting, plan.waitingShown) {
+        groups.waiting.take(plan.waitingShown)
+    }
+    val tickets = rememberPassTickets(
+        shown = shownWaiting,
+        readAtMs = readAtMs,
+        lines = plan.ticketLines,
+        still = !motionOn,
+    )
+
+    // A minute, not the tick (brief sh-2f note 9): the burn-in offset changes, and the pass
+    // invalidates, once a minute however fast the clock is running.
+    val minute by remember(clock) { derivedStateOf { clock.value / 60_000L } }
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                // Burn-in (item 8): the whole pass drifts a dp or two on the minute. Drawn, not laid:
+                // the drift moves the pass's ink, never where a row's tap is.
+                val dx = ((minute % 5L) - 2L) * 1.dp.toPx()
+                val dy = (((minute / 5L) % 5L) - 2L) * 1.dp.toPx()
+                translate(left = dx, top = dy) { this@drawWithContent.drawContent() }
+            },
+    ) {
+        if (showHeader) {
+            PassHeader(
+                groups = groups,
+                hasRows = hasRows,
+                stale = stale,
+                refused = refused,
+                readAtMs = readAtMs,
+                clock = clock,
+                sizes = sizes,
+                onOpenSettings = onOpenSettings,
+                onShowAll = onShowAll,
+                flip = motionOn,
+            )
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .alpha(if (stale) 0.6f else 1f),
+        ) {
+            Box(Modifier.fillMaxWidth()) {
+                if (plan.empty) {
+                    // A pass with nothing on it says so; a pass whose rows could not fit stays blank
+                    // rather than claim there is nothing (a phone this cramped has its counts).
+                    if (!hasRows && link == OpenCodeLink.Ok) EmptyPass(quote, sizes)
+                } else {
+                    PlanRows(
+                        plan = plan,
+                        groups = groups,
+                        sizes = sizes,
+                        readAtMs = readAtMs,
+                        clock = clock,
+                        onOpen = onOpen,
+                        onMore = onMore,
+                        motion = motion,
+                        tickets = tickets,
+                    )
+                }
+                // The ghost layer belongs to the departure, not to the plan (brief sh-2f note 5):
+                // the last visible ticket tearing off an otherwise empty pass still draws.
+                for (ghost in tickets.departing) GhostTicket(ghost, readAtMs, clock, sizes)
+            }
+        }
+    }
+}
+
+/**
+ * The counts line, the cold read's "last seen", or the refused password's way into Settings. With
+ * rows on the board the header is the board's button in every state it can be in (brief sh-2f
+ * note 3): a cold read used to leave it plain text, with the full board unreachable.
+ */
+@Composable
+private fun PassHeader(
+    groups: SessionGroups,
+    hasRows: Boolean,
+    stale: Boolean,
+    refused: Boolean,
+    readAtMs: Long,
+    clock: State<Long>,
+    sizes: PassSizes,
+    onOpenSettings: () -> Unit,
+    onShowAll: () -> Unit,
+    flip: Boolean,
+) {
+    val showAll = rememberUpdatedState(onShowAll)
+    val boardButton = hasRows && !refused
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(sizes.header.dp)
+            .then(
+                if (boardButton) {
+                    Modifier
+                        .pointerInput(Unit) { detectTapGestures(onTap = { showAll.value() }) }
+                        .clearAndSetSemantics {
+                            contentDescription = "Show all sessions"
+                            role = Role.Button
+                            onClick {
+                                showAll.value()
+                                true
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        when {
+            refused -> {
+                val settingsNow = rememberUpdatedState(onOpenSettings)
+                Text(
+                    text = "OpenCode refused the password · Settings",
+                    style = PassCapsStyle,
+                    color = PrintInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .pointerInput(Unit) { detectTapGestures(onTap = { settingsNow.value() }) }
+                        .clearAndSetSemantics {
+                            contentDescription = "OpenCode refused the password. Open Settings"
+                            role = Role.Button
+                            onClick {
+                                settingsNow.value()
+                                true
+                            }
+                        },
+                )
+            }
+            stale -> LastSeenText(clock, readAtMs)
+            else -> CountsLine(groups, flip)
+        }
+    }
+}
+
+/**
+ * "2 NEED YOU · 3 RUNNING · 4 DONE": a zero group is left out (brief sh-2f note 10), and the digits
+ * split-flap when a count changes (sh-2b item 3). The tap belongs to the header around it.
+ */
+@Composable
+private fun CountsLine(groups: SessionGroups, flip: Boolean) {
+    val parts = listOf(
+        CountPart(groups.waiting.size, "NEED YOU", PassOrange),
+        CountPart(groups.running.size, "RUNNING", PrintInk),
+        CountPart(groups.finished.size, "DONE", PrintMute),
+    ).filter { it.count > 0 }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        parts.forEachIndexed { index, part ->
+            if (index > 0) {
+                Text(
+                    text = "·",
+                    style = PassCountStyle,
+                    color = PrintMute,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            FlipCount(count = part.count, colour = part.colour, flip = flip)
+            Spacer(Modifier.width(4.dp))
+            Text(text = part.label, style = PassCapsStyle, color = part.colour, maxLines = 1)
+        }
+    }
+}
+
+/** One live group on the counts line: how many, what it is called, and its ink. */
+private class CountPart(val count: Int, val label: String, val colour: Color)
+
+/**
+ * The cold read's one line. Its own composable so a tick recomposes this text and nothing else;
+ * with no read ever landed there is no time to be seen, just the link.
+ */
+@Composable
+private fun LastSeenText(clock: State<Long>, readAtMs: Long) {
+    // TalkBack gets a still label, not a number that changes every second.
+    val spoken = if (readAtMs > 0L) "OpenCode hasn't answered for a while" else "OpenCode is unreachable"
+    TickedText(clock, PassCapsStyle, PrintMute, spoken) { now ->
+        if (readAtMs > 0L) passSeen(now - readAtMs) else "OpenCode unreachable"
+    }
+}
+
+/** Nothing waiting, running or finished, and the link is good: a ticket-shaped line and the quote. */
+@Composable
+private fun EmptyPass(quote: String, sizes: PassSizes) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(sizes.oneLine.dp)
+                .drawBehind {
+                    val stroke = 1.dp.toPx()
+                    drawRoundRect(
+                        color = PrintMute.copy(alpha = 0.55f),
+                        cornerRadius = CornerRadius(4.dp.toPx()),
+                        style = Stroke(
+                            width = stroke,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f)),
+                        ),
+                    )
+                }
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text("Nothing on the pass", style = PassAskStyle, color = PrintMute)
+        }
+        if (quote.isNotEmpty()) {
+            Text(
+                text = "“$quote”",
+                style = QuoteStyle,
+                color = PrintInk.copy(alpha = 0.88f),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 18.dp, start = 4.dp, end = 4.dp),
+            )
+        }
+    }
+}
+
+/**
+ * The plan's rows, with a gap only between two groups that are actually drawn. [motion] is the
+ * pass's one transition (null when nothing is live); [tickets] carries the read's stamp-in. A group
+ * whose rows could not fit keeps its "+N more" line here, so it never vanishes from the pass
+ * (brief sh-2f note 2). The departing tickets are drawn over all of this by [SessionsHome], not
+ * here: the ghost layer must not depend on this plan (note 5).
+ */
+@Composable
+private fun PlanRows(
+    plan: PassPlan,
+    groups: SessionGroups,
+    sizes: PassSizes,
+    readAtMs: Long,
+    clock: State<Long>,
+    onOpen: (BoardSession) -> Unit,
+    onMore: (PassGroup) -> Unit,
+    motion: PassMotion?,
+    tickets: PassTicketMotion,
+) {
+    var drawn = false
+    Column(Modifier.fillMaxWidth()) {
+        if (plan.waitingShown > 0 || plan.waitingMore > 0) {
+            for (session in groups.waiting.take(plan.waitingShown)) {
+                // A rootId this read had not shown stamps in once; the rest sit still.
+                val stampAt = if (session.rootId in tickets.stamps) tickets.stampAt else 0L
+                WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt, sizes)
+            }
+            if (plan.waitingMore > 0) {
+                MoreRow(
+                    label = "+${plan.waitingMore} more waiting",
+                    spoken = "${plan.waitingMore} more waiting",
+                    sizes = sizes,
+                    onTap = { onMore(PassGroup.Waiting) },
+                )
+            }
+            drawn = true
+        }
+        if (plan.runningShown > 0 || plan.runningMore > 0) {
+            if (drawn) Spacer(Modifier.height(sizes.gap.dp))
+            groups.running.take(plan.runningShown).forEachIndexed { index, session ->
+                RunningRow(session, readAtMs, clock, onOpen, motion, index, sizes)
+            }
+            if (plan.runningMore > 0) {
+                MoreRow(
+                    label = "+${plan.runningMore} more running",
+                    spoken = "${plan.runningMore} more running",
+                    sizes = sizes,
+                    onTap = { onMore(PassGroup.Running) },
+                )
+            }
+            drawn = true
+        }
+        if (plan.finishedShown > 0 || plan.finishedMore > 0) {
+            if (drawn) Spacer(Modifier.height(sizes.gap.dp))
+            for (session in groups.finished.take(plan.finishedShown)) {
+                FinishedRow(session, readAtMs, clock, onOpen, sizes)
+            }
+            if (plan.finishedMore > 0) {
+                MoreRow(
+                    label = "+${plan.finishedMore} more done",
+                    spoken = "${plan.finishedMore} more finished",
+                    sizes = sizes,
+                    onTap = { onMore(PassGroup.Finished) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The pass's measurements for this composition (brief sh-2f note 4): the rows draw at these
+ * heights and [passPlan] is handed the same set, so the plan's fit and the drawn rows always agree.
+ */
+@Composable
+internal fun rememberPassSizes(): PassSizes {
+    val fontScale = LocalDensity.current.fontScale
+    return remember(fontScale) { passSizes(fontScale) }
+}
+
+/**
+ * A waiting ticket (brief sh-2a): two lines under a 3 dp orange edge and a dashed perforation; the
+ * title and its wait on the first, the project and what is asked on the second. One line when the
+ * plan had to collapse them. The edge is the only orange on the pass: orange means "answer me".
+ *
+ * The pressable box is the whole row and never moves; the face inside it is what animates (brief
+ * sh-2b): the edge breathes with the pass's one transition, and a new ticket drops in from 12 dp
+ * above. [stampAt] is the clock of the read that first showed this rootId, or 0 for none.
+ */
+@Composable
+internal fun WaitingTicket(
+    session: BoardSession,
+    readAtMs: Long,
+    clock: State<Long>,
+    lines: Int,
+    onOpen: (BoardSession) -> Unit,
+    motion: PassMotion? = null,
+    stampAt: Long = 0L,
+    sizes: PassSizes = rememberPassSizes(),
+) {
+    val open = rememberUpdatedState(onOpen)
+    // The row currently displayed, not the one this slot held when its pointer handler was made
+    // (brief sh-2f note 1): a re-run in the same slot must hand the peek the row on screen.
+    val shown = rememberUpdatedState(session)
+    val stamp = remember { Animatable(1f) }
+    LaunchedEffect(stampAt, motion) {
+        // The gate closing mid-stamp lands it (brief sh-2f note 8).
+        if (stampAt == 0L || motion == null) {
+            stamp.snapTo(1f)
+            return@LaunchedEffect
+        }
+        stamp.snapTo(0f)
+        stamp.animateTo(1f, stampSpec)
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(sizes.ticket(lines).dp)
+            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(shown.value) }) }
+            .clearAndSetSemantics {
+                contentDescription = waitingDescription(shown.value, readAtMs)
+                role = Role.Button
+                onClick {
+                    open.value(shown.value)
+                    true
+                }
+            },
+    ) {
+        TicketFace(session, readAtMs, clock, lines, motion, stamp = stamp)
+    }
+}
+
+/**
+ * A ticket's face: the orange edge, the perforation and the words. It draws itself where it is
+ * (never lays itself elsewhere), so its translation costs no tap: [stamp] drops it in from above,
+ * [tear] slides it right and fades it, and both are read in draw only.
+ */
+@Composable
+private fun TicketFace(
+    session: BoardSession,
+    readAtMs: Long,
+    clock: State<Long>,
+    lines: Int,
+    motion: PassMotion?,
+    stamp: Animatable<Float, AnimationVector1D>? = null,
+    tear: Animatable<Float, AnimationVector1D>? = null,
+) {
+    val twoLines = lines >= 2
+    Box(
+        Modifier
+            .fillMaxSize()
+            // Its words stay inside the row it was measured for, whatever the font scale (note 4).
+            .clipToBounds()
+            .graphicsLayer { tear?.let { alpha = 1f - it.value } }
+            .drawWithContent {
+                val slideDp = tear?.let { it.value * TEAR_SLIDE_DP } ?: 0f
+                val dropDp = stamp?.let { -STAMP_DROP_DP * (1f - it.value) } ?: 0f
+                translate(left = slideDp.dp.toPx(), top = dropDp.dp.toPx()) {
+                    // The edge breathes while the pass is alive; nothing else on a ticket moves.
+                    val edge = motion?.let { breatheAlpha(it.breathe.value) } ?: 1f
+                    drawRect(
+                        color = PassOrange.copy(alpha = edge),
+                        size = Size(3.dp.toPx(), size.height),
+                    )
+                    if (twoLines) {
+                        val y = size.height - 0.5.dp.toPx()
+                        drawLine(
+                            color = PrintMute.copy(alpha = 0.45f),
+                            start = Offset(12.dp.toPx(), y),
+                            end = Offset(size.width - 12.dp.toPx(), y),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = TicketPerforation,
+                        )
+                    }
+                    this@drawWithContent.drawContent()
+                }
+            }
+            .padding(start = 12.dp, end = 12.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // A ticket with no waitingSinceMs has no wait to show: no timer at all, not a made-up one.
+        val since = session.waitingSinceMs
+        if (twoLines) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = session.title,
+                        style = PassTitleStyle,
+                        color = PrintInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (since != null) {
+                        Spacer(Modifier.width(8.dp))
+                        PassTimerText(clock, readAtMs, since, PassOrange)
+                    }
+                }
+                Text(
+                    text = askLine(session),
+                    style = PassAskStyle,
+                    color = PrintMute,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = session.title,
+                    style = PassTitleStyle,
+                    color = PrintInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (since != null) {
+                    Spacer(Modifier.width(8.dp))
+                    PassTimerText(clock, readAtMs, since, PassOrange)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A ticket that has left: drawn over the stack at the slot it left from, sliding right and fading
+ * (brief sh-2b item 5). It takes no input and has no spoken label: it is not there to be pressed.
+ */
+@Composable
+private fun GhostTicket(ghost: PassDeparture, readAtMs: Long, clock: State<Long>, sizes: PassSizes) {
+    val height = sizes.ticket(ghost.lines)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .offset(y = (ghost.index * height).dp)
+            .height(height.dp),
+    ) {
+        TicketFace(ghost.session, readAtMs, clock, ghost.lines, motion = null, tear = ghost.tear)
+    }
+}
+
+/**
+ * A running row: title, project, a dot per running subagent, the run's timer, a quiet track with a
+ * bright band running along it (brief sh-2b item 1). [index] puts each row's band a beat behind the
+ * one above, so a run of rows does not march in step; [motion] read in draw never recomposes a row.
+ *
+ * The timer is measured first and keeps its width; the title gives way before the project label,
+ * and the dots last, clipped by their own line (brief sh-2f note 4). The tap uses the row on screen
+ * now (note 1), never the one this slot held when its handler was made.
+ */
+@Composable
+internal fun RunningRow(
+    session: BoardSession,
+    readAtMs: Long,
+    clock: State<Long>,
+    onOpen: (BoardSession) -> Unit,
+    motion: PassMotion? = null,
+    index: Int = 0,
+    sizes: PassSizes = rememberPassSizes(),
+) {
+    val open = rememberUpdatedState(onOpen)
+    val shown = rememberUpdatedState(session)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(sizes.running.dp)
+            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(shown.value) }) }
+            .clearAndSetSemantics {
+                contentDescription = runningDescription(shown.value, readAtMs)
+                role = Role.Button
+                onClick {
+                    open.value(shown.value)
+                    true
+                }
+            }
+            .drawBehind {
+                val y = size.height - 0.5.dp.toPx()
+                val stroke = 1.dp.toPx()
+                drawLine(
+                    color = PrintMute.copy(alpha = 0.3f),
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = stroke,
+                )
+                val lap = motion?.band?.value ?: return@drawBehind
+                // The band, longer than the gap between laps, so no lap starts with a hole.
+                val length = size.width * BAND_SHARE
+                val x = bandPhase(lap, index) * (size.width + length) - length
+                drawLine(
+                    color = PrintInk.copy(alpha = 0.9f),
+                    start = Offset(x.coerceAtLeast(0f), y),
+                    end = Offset((x + length).coerceAtMost(size.width), y),
+                    strokeWidth = 1.6.dp.toPx(),
+                )
+            }
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The words' line: the title takes what is left, the project gives way next, the dots last.
+        Row(
+            Modifier.weight(1f).clipToBounds(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = session.title,
+                style = PassTitleStyle,
+                color = PrintInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            session.project?.let {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = it,
+                    style = PassAskStyle,
+                    color = PrintMute,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp),
+                )
+            }
+            if (session.runningChildren > 0) {
+                Spacer(Modifier.width(8.dp))
+                AgentDots(session.runningChildren)
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        PassTimerText(clock, readAtMs, session.startedMs ?: session.sinceMs, PrintInk)
+    }
+}
+
+/** Up to six dots, one per running subagent, then the count that didn't fit. */
+@Composable
+private fun AgentDots(count: Int) {
+    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(count.coerceAtMost(6)) {
+            Box(
+                Modifier
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(PrintInk.copy(alpha = 0.8f)),
+            )
+        }
+        if (count > 6) {
+            Text(
+                text = "+${count - 6}",
+                style = PassAskStyle,
+                color = PrintMute,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+        }
+    }
+}
+
+/**
+ * A finished run's compact row: the mark (unread, read, failed), the title, how long ago. Read and
+ * unread differ by ink alone; a failure is a cross and a struck title, never orange.
+ */
+@Composable
+internal fun FinishedRow(
+    session: BoardSession,
+    readAtMs: Long,
+    clock: State<Long>,
+    onOpen: (BoardSession) -> Unit,
+    sizes: PassSizes = rememberPassSizes(),
+) {
+    val open = rememberUpdatedState(onOpen)
+    // The row on screen now, not the one this slot held when its handler was made (note 1).
+    val shown = rememberUpdatedState(session)
+    val failed = session.state == SessionState.Failed
+    val ink = when {
+        failed -> PassFail
+        session.unread -> PrintInk
+        else -> PrintMute
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(sizes.finished.dp)
+            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(shown.value) }) }
+            .clearAndSetSemantics {
+                contentDescription = finishedDescription(shown.value, readAtMs)
+                role = Role.Button
+                onClick {
+                    open.value(shown.value)
+                    true
+                }
+            }
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(12.dp)) {
+            val colour = when {
+                failed -> PassFail
+                session.unread -> PrintInk
+                else -> PrintMute
+            }
+            if (failed) {
+                val inset = size.width * 0.18f
+                val stroke = 1.4.dp.toPx()
+                drawLine(colour, Offset(inset, inset), Offset(size.width - inset, size.height - inset), stroke)
+                drawLine(colour, Offset(size.width - inset, inset), Offset(inset, size.height - inset), stroke)
+            } else if (session.unread) {
+                drawCircle(colour, radius = size.width * 0.3f)
+            } else {
+                // A tick, drawn as two strokes so it needs no glyph the platform might not have.
+                val stroke = 1.4.dp.toPx()
+                drawLine(colour, Offset(size.width * 0.18f, size.height * 0.55f), Offset(size.width * 0.42f, size.height * 0.8f), stroke)
+                drawLine(colour, Offset(size.width * 0.42f, size.height * 0.8f), Offset(size.width * 0.84f, size.height * 0.22f), stroke)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = session.title,
+            style = PassAskStyle,
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textDecoration = if (failed) TextDecoration.LineThrough else null,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        FinishedAgo(clock, readAtMs, session.finishedMs ?: session.sinceMs, if (failed) PassFail else PrintMute)
+    }
+}
+
+/** "+N more waiting": its own row (counted by the plan), and the way to the board. */
+@Composable
+internal fun MoreRow(
+    label: String,
+    spoken: String,
+    onTap: () -> Unit,
+    sizes: PassSizes = rememberPassSizes(),
+) {
+    val tap = rememberUpdatedState(onTap)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(sizes.more.dp)
+            .pointerInput(spoken) { detectTapGestures(onTap = { tap.value() }) }
+            .clearAndSetSemantics {
+                contentDescription = spoken
+                role = Role.Button
+                onClick {
+                    tap.value()
+                    true
+                }
+            }
+            .padding(start = 4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = "$label  ›",
+            style = PassCapsStyle,
+            color = PrintMute,
+            maxLines = 1,
+        )
+    }
+}
+
+/** The ticking wait or run. */
+@Composable
+private fun PassTimerText(clock: State<Long>, readAtMs: Long, sinceMs: Long, color: Color) {
+    TickedText(clock, PassTimerStyle, color) { now -> passTimer(passAgeMs(now, readAtMs, sinceMs)) }
+}
+
+@Composable
+private fun FinishedAgo(clock: State<Long>, readAtMs: Long, finishedMs: Long, color: Color) {
+    TickedText(clock, PassTimerStyle, color) { now -> passAgo(passAgeMs(now, readAtMs, finishedMs)) }
+}
+
+/**
+ * A text whose words come from the ticker, read in the layout and draw phases, never in
+ * composition (brief sh-2a, the rule the sheet's pull follows): a tick re-lays this leaf out and
+ * repaints it, and the rows, the header and the board around it are never recomposed.
+ *
+ * The layout step's own [TextLayoutResult] is kept and the draw paints exactly that (brief sh-2g
+ * note A): the draw modifier is outside the layout modifier, so nothing is ever measured against a
+ * size an unmeasured or zero node reported.
+ */
+@Composable
+private fun TickedText(
+    clock: State<Long>,
+    style: TextStyle,
+    color: Color,
+    spoken: String? = null,
+    text: (Long) -> String,
+) {
+    val measurer = rememberTextMeasurer()
+    // The result the layout step reported, for the draw step to paint unchanged.
+    val laid = remember { mutableStateOf<TextLayoutResult?>(null) }
+    Box(
+        Modifier
+            .then(
+                if (spoken == null) {
+                    Modifier
+                } else {
+                    Modifier.clearAndSetSemantics { contentDescription = spoken }
+                },
+            )
+            // A draw modifier outside the layout modifier: its size is the laid-out text's size
+            // (the coordinator it wraps), and it draws the very result that size was reported for.
+            .drawBehind {
+                laid.value?.let { drawText(it, color = color) }
+            }
+            .layout { measurable, constraints ->
+                // The leaf's size follows its words, inside the width the row gives it (brief sh-2f
+                // note 4): an hour wider than its room ellipsises instead of pushing the row apart.
+                // Only a finite, non-negative width may bound the measure (brief sh-2g (ii)).
+                val result = measurer.measure(
+                    text = text(clock.value),
+                    style = style,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
+                    constraints = if (constraints.hasBoundedWidth) {
+                        Constraints(maxWidth = constraints.maxWidth)
+                    } else {
+                        Constraints()
+                    },
+                )
+                laid.value = result
+                // The box wraps nothing, but it is still measured and placed inside the text's box.
+                val inner = measurable.measure(Constraints())
+                layout(result.size.width, result.size.height) { inner.place(0, 0) }
+            },
+    )
+}
+
+// The rows' spoken labels are made from the read's own age, never the tick's, so a row is not
+// re-announced every second (brief sh-2a, accessibility).
+
+/** "2 questions · <headline>", "permission · <headline>", or "asking…" while it is not known. */
+private fun askLine(session: BoardSession): String {
+    val headline = session.askHeadline
+    val asked = when {
+        headline.isNullOrBlank() -> "asking…"
+        session.askKind == AskKind.Permission -> "permission · $headline"
+        session.askCount > 1 -> "${session.askCount} questions · $headline"
+        else -> headline
+    }
+    return listOfNotNull(session.project?.takeIf { it.isNotBlank() }, asked).joinToString(" · ")
+}
+
+private fun waitingDescription(session: BoardSession, readAtMs: Long): String {
+    // No waitingSinceMs, no timer on the ticket: nothing is spoken as a wait either (item 7).
+    val waiting = session.waitingSinceMs?.let { "waiting ${minutesWords(SessionRules.ageMs(readAtMs, it))}" }
+    return parts(
+        session.title,
+        session.project,
+        "needs you",
+        waiting,
+    )
+}
+
+private fun runningDescription(session: BoardSession, readAtMs: Long): String {
+    val age = SessionRules.ageMs(readAtMs, session.startedMs ?: session.sinceMs)
+    val agents = session.runningChildren
+    return parts(
+        session.title,
+        session.project,
+        "running ${minutesWords(age)}",
+        if (agents > 0) "$agents ${if (agents == 1) "agent" else "agents"}" else null,
+    )
+}
+
+private fun finishedDescription(session: BoardSession, readAtMs: Long): String {
+    if (session.state == SessionState.Failed) return parts(session.title, session.project, "failed")
+    val age = SessionRules.ageMs(readAtMs, session.finishedMs ?: session.sinceMs)
+    return parts(
+        session.title,
+        session.project,
+        "finished ${agoWords(age)}",
+        if (session.unread) "unread" else null,
+    )
+}
+
+/** The spoken parts, in order, with the empty and unknown ones left out. */
+private fun parts(vararg values: String?): String =
+    values.filterNotNull().filter { it.isNotBlank() }.joinToString(", ")
+
+private fun minutesWords(ageMs: Long): String {
+    val minutes = ageMs.coerceAtLeast(0L) / 60_000L
+    return when {
+        minutes < 1L -> "less than a minute"
+        minutes == 1L -> "1 minute"
+        else -> "$minutes minutes"
+    }
+}
+
+private fun agoWords(ageMs: Long): String {
+    val minutes = ageMs.coerceAtLeast(0L) / 60_000L
+    return when {
+        minutes < 1L -> "less than a minute ago"
+        minutes == 1L -> "1 minute ago"
+        minutes < 60L -> "$minutes minutes ago"
+        else -> "${minutes / 60L} ${if (minutes / 60L == 1L) "hour" else "hours"} ago"
+    }
+}
