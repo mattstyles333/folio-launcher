@@ -154,10 +154,11 @@ sealed interface AnswerOutcome {
 
 /**
  * The user's own OpenCode server, over the https address and password pasted in Settings (contract
- * folio-opencode-sessions §1, §3): plain GETs for the board and the peek, and exactly two POSTs —
- * a form's answer and a permission's decision — each reachable only from the peek card's Send,
- * Deny or approve hold (brief folio-8). The password goes only into the Authorization header:
- * never a log, an event attribute, an exception message or [toString].
+ * folio-opencode-sessions §1, §3): plain GETs for the board and the peek, and exactly four POSTs —
+ * a form's answer and a permission's decision, each reachable only from the peek card's Send,
+ * Deny or approve hold (brief folio-8), and Ask's create-session and first-prompt pair, reachable
+ * only from the Ask overlay's Send (brief folio-9), each sent once. The password goes only into the
+ * Authorization header: never a log, an event attribute, an exception message or [toString].
  *
  * Holds the parents it has already looked up, so it is meant to outlive one read: the ViewModel
  * keeps the instance for as long as the address and password stay the same, and runs one read at
@@ -245,6 +246,15 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * starts, so a tick already running can't overwrite the request (folio-8-fix note 8).
      */
     fun reprobeNextTick() {
+        reprobe.set(true)
+    }
+
+    /**
+     * A session has just been started from Ask (brief folio-9): the next tick re-reads the roots
+     * list too, so the new row is on the board without waiting for the every-6th-tick budget.
+     */
+    fun refreshBoard() {
+        rootsDue = true
         reprobe.set(true)
     }
 
@@ -450,7 +460,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     post.code == 404 -> AnswerOutcome.NotFound(post.code)
                     else -> AnswerOutcome.Refused(post.code)
                 }
-                Post.NoResponse -> AnswerOutcome.Unknown
+                Post.NoReply, Post.NotSent -> AnswerOutcome.Unknown
             }
         } catch (e: CancellationException) {
             throw e
@@ -506,7 +516,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     post.code == 404 -> AnswerOutcome.NotFound(post.code)
                     else -> AnswerOutcome.Refused(post.code)
                 }
-                Post.NoResponse -> AnswerOutcome.Unknown
+                Post.NoReply, Post.NotSent -> AnswerOutcome.Unknown
             }
         } catch (e: CancellationException) {
             throw e
@@ -516,10 +526,78 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /**
+     * One Ask press (brief folio-9): a new session in [project] (a directory from the board), then
+     * the typed text as its first message — two POSTs, each sent once, never retried here. Both ids
+     * are Folio's own and idempotent by the server's spec, so a lost create reply is settled by one
+     * `GET /api/session/<id>`, never a second POST. The default agent and model are the server's.
+     * Nothing typed goes anywhere but the prompt body.
+     */
+    suspend fun ask(project: String, text: String): AskStart = withContext(Dispatchers.IO) {
+        val directory = project.trim()
+        val prompt = text.trim()
+        if (base.isEmpty() || password.isEmpty() || directory.isEmpty() || prompt.isEmpty()) {
+            return@withContext AskStart.NotSet
+        }
+        val sessionId = newId("ses")
+        // null: the create's fate is unknown (reply lost, or a gateway answered for the server),
+        // so the id decides it with one GET — never a second POST (brief folio-9c note 4).
+        val created: Boolean? = when (val reply = post(SESSION, createBody(sessionId, directory))) {
+            is Post.Status -> when {
+                reply.code in 200..299 -> true
+                reply.code == 401 -> return@withContext AskStart.Unauthorized
+                reply.code == 502 || reply.code == 504 -> null
+                else -> return@withContext AskStart.Refused(reply.code)
+            }
+            // Nothing was written: DNS, refused, TLS. No session exists, so say that.
+            Post.NotSent -> return@withContext AskStart.Unreachable
+            Post.NoReply -> null
+        }
+        val sessionThere = created ?: when (val check = getQuiet("/api/session/$sessionId", "session")) {
+            is Reply.Body -> parseSession(check.text)?.id == sessionId
+            Reply.Unauthorized -> return@withContext AskStart.Unauthorized
+            else -> false
+        }
+        if (!sessionThere) return@withContext AskStart.Unknown
+        val messageId = newId("msg")
+        when (val reply = post("/api/session/$sessionId/prompt", promptBody(messageId, prompt))) {
+            is Post.Status -> when {
+                reply.code in 200..299 -> AskStart.Started(directory)
+                reply.code == 401 -> AskStart.Unauthorized
+                // A gateway answered for the server: the message may or may not have arrived.
+                reply.code == 502 || reply.code == 504 -> AskStart.EmptyLost(directory)
+                else -> AskStart.EmptyRefused(directory, reply.code)
+            }
+            // The session is there; whether the message went is what the user is told, exactly.
+            Post.NoReply -> AskStart.EmptyLost(directory)
+            Post.NotSent -> AskStart.EmptyNotSent(directory)
+        }
+    }
+
+    /** `Session.create`: only the client's id and the project's directory; the agent is the server's. */
+    private fun createBody(id: String, directory: String): String = buildJsonObject {
+        put("id", id)
+        put("location", buildJsonObject { put("directory", directory) })
+    }.toString()
+
+    /** `Session.prompt`: only the client's message id and the typed text. */
+    private fun promptBody(id: String, text: String): String = buildJsonObject {
+        put("id", id)
+        put("text", text)
+    }.toString()
+
+    /** A fresh idempotent id: the server's own prefix and a random suffix, never reused. */
+    private fun newId(prefix: String): String =
+        prefix + "_" + java.util.UUID.randomUUID().toString().replace("-", "")
+
+    /**
      * One POST, once: https to the saved address, no redirects, the GETs' timeouts, the password
      * only in the header. A fixed-length body is written once, so the platform can't replay it.
      * The status is read and kept whatever happens to the body afterwards (folio-8-fix note 9):
      * the body is drained only to leave the connection clean, and nothing is parsed from it.
+     *
+     * A write that throws is [Post.NotSent] — DNS, refused, TLS: the server never saw a request
+     * (brief folio-9b, so Ask can say "Couldn't reach OpenCode." and know nothing was created). A
+     * write that lands with no status is [Post.NoReply]: it may or may not have arrived.
      */
     private fun post(path: String, body: String): Post {
         val bytes = body.toByteArray(Charsets.UTF_8)
@@ -536,18 +614,39 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 setRequestProperty("Content-Type", "application/json")
             }
         } catch (e: Exception) {
-            return Post.NoResponse
+            return Post.NotSent
+        }
+        try {
+            // DNS, TCP and TLS first: a failure here means no request was ever written.
+            conn.connect()
+        } catch (e: Exception) {
+            try {
+                conn.disconnect()
+            } catch (e: Exception) {
+                // Nothing to do: nothing was written.
+            }
+            return Post.NotSent
+        }
+        try {
+            conn.outputStream.use { it.write(bytes) }
+        } catch (e: Exception) {
+            // Connected, but the body may not have gone whole: the server may or may not have it.
+            try {
+                conn.disconnect()
+            } catch (e: Exception) {
+                // Nothing to do: the outcome is already NoReply.
+            }
+            return Post.NoReply
         }
         var status: Int? = null
         try {
-            conn.outputStream.use { it.write(bytes) }
             val code = conn.responseCode
             status = code
             // Drained on the live connection, after the status is kept; a failure here changes
             // nothing (drain never throws, and nothing is parsed from a reply body).
             drain(conn, code)
         } catch (e: Exception) {
-            // No status (or the write failed): the request may or may not have reached the server.
+            // The request was written and no status came back: it may or may not have arrived.
         } finally {
             try {
                 conn.disconnect()
@@ -555,7 +654,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 // Nothing to do: the status, if read, is already kept.
             }
         }
-        val code = status ?: return Post.NoResponse
+        val code = status ?: return Post.NoReply
         return Post.Status(code)
     }
 
@@ -1175,10 +1274,14 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         data object Failed : Reply
     }
 
-    /** One POST's outcome: a status, or no response at all (it may or may not have arrived). */
+    /**
+     * One POST's outcome: a status; no reply (the request was written and it may have arrived); or
+     * not sent at all (it never left the phone, so nothing was created).
+     */
     private sealed interface Post {
         data class Status(val code: Int) : Post
-        data object NoResponse : Post
+        data object NoReply : Post
+        data object NotSent : Post
     }
 
     /** A wrong or changed password. Never holds one. */
@@ -1213,6 +1316,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val PROBES_EVERY = 3
 
         private const val ROOTS = "/api/session?parentID=null&order=desc&limit=12"
+        private const val SESSION = "/api/session"
         private const val ACTIVE = "/api/session/active"
         private const val JOBS = "/api/experimental/job"
 

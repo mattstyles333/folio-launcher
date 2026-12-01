@@ -49,6 +49,7 @@
         <package android:name="com.google.android.apps.bard" />
         <package android:name="com.anthropic.claude" />
         <package android:name="ai.opencode.mobilecode" />
+        <package android:name="ai.opencode.mobilecode.debug" />
         <package android:name="com.google.android.googlequicksearchbox" />
         <intent>
             <action android:name="android.intent.action.WEB_SEARCH" />

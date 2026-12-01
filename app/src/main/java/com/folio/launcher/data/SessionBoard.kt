@@ -23,10 +23,21 @@ data class BoardSession(
 data class SessionBoard(
     val sessions: List<BoardSession>,
     val fetchedAtElapsedMs: Long,
+    /**
+     * Up to [SessionRules.MAX_PROJECTS] projects Ask can start a session in (brief folio-9b): the
+     * roots this read landed, unarchived, newest update first, one per directory.
+     */
+    val projects: List<AskProject> = emptyList(),
 ) {
     /** "1 needs you · 3 working · 1 finished", or "Nothing running". */
     val summary: String get() = summaryOf(sessions)
 }
+
+/**
+ * One project Ask offers: the full [directory] the create POST carries, and the chip's [label]
+ * (the last segment, or "<parent>/<last>" when two projects share it).
+ */
+data class AskProject(val directory: String, val label: String)
 
 /** One session as the server sent it; only the fields the board reads. Absent values are null. */
 data class SessionRow(
@@ -53,6 +64,7 @@ data class RunningJob(val parentId: String, val childId: String)
 object SessionRules {
     const val MAX_ROWS = 8
     const val MAX_HOPS = 6
+    const val MAX_PROJECTS = 4
     const val FAILED_WINDOW_MS = 24L * 60 * 60 * 1000
     const val DONE_WINDOW_MS = 30L * 60 * 1000
     const val NOTHING_RUNNING = "Nothing running"
@@ -135,8 +147,55 @@ object SessionRules {
         val ordered = out
             .sortedWith(compareBy<BoardSession> { it.state.ordinal }.thenByDescending { it.sinceMs })
             .take(MAX_ROWS)
-        return SessionBoard(ordered, fetchedAtElapsedMs)
+        return SessionBoard(ordered, fetchedAtElapsedMs, projectsOf(rows))
     }
+
+    /**
+     * The projects Ask can start in (brief folio-9b): the unarchived roots this read landed, by
+     * their last update, newest first; one per directory; at most [MAX_PROJECTS]. Agents' scratch
+     * places are not projects: a directory inside `/.claude/worktrees/` or under `/tmp/` is skipped.
+     * Pure.
+     */
+    private fun projectsOf(rows: Map<String, SessionRow>): List<AskProject> {
+        val dirs = ArrayList<String>(MAX_PROJECTS)
+        val roots = rows.values
+            .filter { it.parentId == null && (it.archivedMs ?: 0L) <= 0L }
+            .sortedByDescending { it.updatedMs }
+        for (row in roots) {
+            if (dirs.size >= MAX_PROJECTS) break
+            val path = row.directory.trim().trimEnd('/')
+            if (path.isEmpty() || scratch(path) || path in dirs) continue
+            dirs += path
+        }
+        val labels = labelsFor(dirs)
+        return dirs.mapIndexed { index, directory -> AskProject(directory, labels[index]) }
+    }
+
+    /** A worktree or a temp directory is an agent's scratch place, not a project to start work in. */
+    private fun scratch(directory: String): Boolean =
+        directory.contains("/.claude/worktrees/") || directory == "/tmp" || directory.startsWith("/tmp/")
+
+    /**
+     * One label per directory, all distinct: the last segment, and for any that still match, one
+     * more segment from the right until they differ ("ops/repo", then "a/ops/repo") — brief
+     * folio-9c note 3.
+     */
+    private fun labelsFor(dirs: List<String>): List<String> {
+        if (dirs.isEmpty()) return emptyList()
+        val segments = dirs.map { it.split('/') }
+        val deepest = segments.maxOf { it.size }
+        var depth = 1
+        var labels = dirs.map { tail(it, 1) }
+        while (labels.toSet().size != labels.size && depth < deepest) {
+            depth++
+            labels = dirs.map { tail(it, depth) }
+        }
+        return labels
+    }
+
+    /** The last [depth] segments of [directory]: "/a/ops/repo", 2 → "ops/repo". */
+    private fun tail(directory: String, depth: Int): String =
+        directory.trim('/').split('/').takeLast(depth).joinToString("/")
 
     /** Rule 8: an age never runs negative (the server's clock can be ahead of the phone's). */
     fun ageMs(nowMs: Long, sinceMs: Long): Long = (nowMs - sinceMs).coerceAtLeast(0L)

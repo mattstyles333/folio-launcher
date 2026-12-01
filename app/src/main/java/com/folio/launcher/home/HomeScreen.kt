@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AppShortcut
+import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
@@ -127,6 +129,18 @@ fun HomeScreen(
     onApprovePeekPermission: (String, String) -> Unit = { _, _ -> },
     /** The peek card's drag down, a tap outside it, Back or Home. */
     onClosePeek: () -> Unit = {},
+    /**
+     * Ask's Send with OpenCode chosen (brief folio-9b): the typed text, the picked project's
+     * directory, the ticket the chips were drawn from, and this overlay instance's open token.
+     */
+    onAskOpenCode: (String, String, Long, Long) -> Unit = { _, _, _, _ -> },
+    /** The overlay has shown the last Send's line, or closed: it is forgotten. */
+    onAskResultShown: () -> Unit = {},
+    /**
+     * A fresh token for one opening of the Ask overlay (brief folio-9c note 5): the ViewModel mints
+     * it, so an Activity re-creation never hands out a number an earlier overlay used.
+     */
+    onNewAskToken: () -> Long = { 0L },
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -137,6 +151,10 @@ fun HomeScreen(
     var askOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var askQuery by remember { mutableStateOf("") }
+    /** This overlay instance (brief folio-9b): a result from another instance is dropped. */
+    var askToken by remember { mutableLongStateOf(0L) }
+    /** The board's server ticket the chips were drawn from, fixed when the overlay opened. */
+    var askTicket by remember { mutableLongStateOf(0L) }
     var pinSlot by remember { mutableIntStateOf(-1) }
     var lookOverride by remember { mutableStateOf<RingerVisual?>(null) }
     var flashLook by remember { mutableStateOf(false) }
@@ -282,6 +300,11 @@ fun HomeScreen(
             searchOpen = false
             query = ""
             askQuery = ""
+            // A fresh overlay: the last Send's line (and anything typed) is gone, and the chips
+            // belong to the board that is on screen now.
+            onAskResultShown()
+            askToken = onNewAskToken()
+            askTicket = state.askTicket
             askOpen = true
             if (pull.px > 8f) collapse()
         }
@@ -300,6 +323,7 @@ fun HomeScreen(
                 askOpen -> {
                     askOpen = false
                     askQuery = ""
+                    onAskResultShown()
                 }
                 searchOpen -> {
                     searchOpen = false
@@ -636,6 +660,9 @@ fun HomeScreen(
         val askChips = remember(state.aiLabel, state.quote) {
             if (state.aiLabel.isEmpty()) emptyList() else AiApps.suggestions(state.aiLabel, state.quote)
         }
+        // Only this overlay instance's own result is shown or acted on (brief folio-9b).
+        val askOutcome = state.askOutcome
+        val askShown = askOutcome?.takeIf { it.token == askToken }?.start
         AskOverlay(
             visible = askOpen,
             aiLabel = state.aiLabel,
@@ -647,12 +674,33 @@ fun HomeScreen(
                 onAskAi(prompt)
                 askOpen = false
                 askQuery = ""
+                onAskResultShown()
             },
             onDismiss = {
                 askOpen = false
                 askQuery = ""
+                onAskResultShown()
             },
+            openCode = state.askOpenCode,
+            projects = state.askProjects,
+            sending = state.askSending,
+            finished = askShown is AskStart.Started,
+            note = askShown?.line.orEmpty(),
+            onSend = { text, directory -> onAskOpenCode(text, directory, askTicket, askToken) },
         )
+
+        // "Started in <project>." holds for a moment, then this overlay closes itself. A result
+        // from an overlay that has since closed and reopened changes nothing here.
+        LaunchedEffect(askOutcome) {
+            if (askOutcome == null || askOutcome.token != askToken) return@LaunchedEffect
+            if (askOutcome.start !is AskStart.Started) return@LaunchedEffect
+            val at = askToken
+            delay(1200)
+            if (askToken != at) return@LaunchedEffect
+            askOpen = false
+            askQuery = ""
+            onAskResultShown()
+        }
 
         // The peek card (brief folio-7): over home like the Ask overlay, dismissed by its scrim or a drag down.
         val peek = state.peek
