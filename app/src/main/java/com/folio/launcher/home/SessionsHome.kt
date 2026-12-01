@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -139,7 +141,9 @@ fun SessionsHome(
                 .alpha(if (stale) 0.6f else 1f),
         ) {
             if (plan.empty) {
-                if (link == OpenCodeLink.Ok) EmptyPass(quote)
+                // A pass with nothing on it says so; a pass whose rows could not fit stays blank
+                // rather than claim there is nothing (a phone this cramped has its header counts).
+                if (!hasCounts && link == OpenCodeLink.Ok) EmptyPass(quote)
             } else {
                 PlanRows(plan = plan, groups = groups, readAtMs = readAtMs, clock = clock, onOpen = onOpen, onMore = onMore)
             }
@@ -239,6 +243,7 @@ private fun EmptyPass(quote: String) {
                     val stroke = 1.dp.toPx()
                     drawRoundRect(
                         color = PrintMute.copy(alpha = 0.55f),
+                        cornerRadius = CornerRadius(4.dp.toPx()),
                         style = Stroke(
                             width = stroke,
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f)),
@@ -452,6 +457,7 @@ internal fun RunningRow(
                 color = PrintMute,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 120.dp),
             )
         }
         if (session.runningChildren > 0) {
@@ -599,7 +605,7 @@ private fun PassTimerText(clock: State<Long>, readAtMs: Long, sinceMs: Long, col
 private fun FinishedAgo(clock: State<Long>, readAtMs: Long, finishedMs: Long, color: Color) {
     Text(
         text = passAgo(passAgeMs(clock.value, readAtMs, finishedMs)),
-        style = PassAskStyle,
+        style = PassTimerStyle,
         color = color,
         maxLines = 1,
     )
