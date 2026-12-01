@@ -176,11 +176,17 @@ fun HomeScreen(
     val appMenu = rememberAppMenuState()
 
     val sessions = state.homeStyle == HomeStyle.Sessions
-    // One ticker for the whole home (brief sh-2a): a second while a waiting or running row is on
-    // show and Folio is started, a minute otherwise. Only the timer texts read it.
+    // The pass is on screen and nothing covers it. These are the same conditions SessionsHome's own
+    // paused input uses, so the ticker and the pass always agree on whether the pass is live.
+    val passStill = sheetOpen || state.peek != null || appMenu.shown != null || pinSlot >= 0
+    val passOnScreen = sessions && state.onboarding == null && !searchOpen && !askOpen &&
+        (boardOpen || !passStill)
+    // One ticker for the whole home (brief sh-2a): a second only while a waiting or running row is
+    // on the pass or the board and that surface is on screen, a minute otherwise (brief sh-2f
+    // note 9: it used to tick every second under the Ask overlay too). Only timer texts read it.
     val started = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
-    val passLive = sessions && started &&
-        (state.sessionGroups.waiting.isNotEmpty() || state.sessionGroups.running.isNotEmpty())
+    val rowsLive = state.sessionGroups.waiting.isNotEmpty() || state.sessionGroups.running.isNotEmpty()
+    val passLive = started && rowsLive && passOnScreen
     val passClock = rememberPassClock(passLive)
     val look = lookOverride ?: state.mode
     val developing = revealTarget != null
@@ -592,8 +598,7 @@ fun HomeScreen(
                             onMore = { boardOpen = true },
                             onOpenSettings = onOpenSettings,
                             // Still while the sheet is open or an overlay covers the home.
-                            paused = sheetOpen || boardOpen || state.peek != null ||
-                                appMenu.shown != null || pinSlot >= 0,
+                            paused = passStill || boardOpen,
                             // The counts line opens the whole board: a group with no room is one tap away.
                             onShowAll = { boardOpen = true },
                             modifier = Modifier

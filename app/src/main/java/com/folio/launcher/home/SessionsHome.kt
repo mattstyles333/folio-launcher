@@ -26,12 +26,15 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -55,6 +59,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.AskKind
@@ -129,43 +134,56 @@ fun SessionsHome(
     paused: Boolean = false,
     onShowAll: () -> Unit = {},
 ) {
-    // A derived read: the pass dims once when the read goes cold, not on every tick.
-    val stale by remember(link, readAtMs) {
-        derivedStateOf {
-            link == OpenCodeLink.Unreachable ||
-                (link == OpenCodeLink.Ok && readAtMs > 0L && clock.value - readAtMs >= PASS_STALE_MS)
-        }
+    // The read goes cold on its own deadline, not on whichever tick happens to come next (brief
+    // sh-2f note 7): a pass of finished rows ticks once a minute, and a hung read must still dim at
+    // 15 s after the last one.
+    var readCold by remember { mutableStateOf(false) }
+    LaunchedEffect(link, readAtMs) {
+        readCold = false
+        if (link != OpenCodeLink.Ok || readAtMs <= 0L) return@LaunchedEffect
+        val wait = readAtMs + PASS_STALE_MS - System.currentTimeMillis()
+        if (wait > 0L) delay(wait)
+        readCold = true
     }
+    val stale = link == OpenCodeLink.Unreachable || readCold
     val refused = link == OpenCodeLink.Unauthorized
-    val hasCounts = groups.waiting.isNotEmpty() || groups.running.isNotEmpty() || groups.finished.isNotEmpty()
-    val showHeader = stale || refused || hasCounts
-    val rowsDp = (availableDp - if (showHeader) PassMetrics.HEADER else 0f).coerceAtLeast(0f)
-    val plan = passPlan(rowsDp, groups.waiting.size, groups.running.size, groups.finished.size)
+    val hasRows = groups.waiting.isNotEmpty() || groups.running.isNotEmpty() || groups.finished.isNotEmpty()
+    val showHeader = stale || refused || hasRows
+    // The heights the rows are actually drawn at, and the plan made from the same set (note 4).
+    val sizes = rememberPassSizes()
+    val rowsDp = (availableDp - if (showHeader) sizes.header else 0f).coerceAtLeast(0f)
+    val plan = passPlan(rowsDp, groups.waiting.size, groups.running.size, groups.finished.size, sizes)
 
     // What the system allows, asked again on every resume exactly as Parallax asks it.
     val allowed = rememberPassMotionAllowed()
-    // Item 6, one condition: the pass's transition exists only while a running row or a waiting
-    // ticket is actually drawn, the read is fresh, nothing covers the home, and the phone allows
-    // motion ("Remove animations" off and no power saving). Otherwise there is no transition at all.
+    // Item 8, one gate for every effect, infinite and one-shot alike (brief sh-2f note 8): "Remove
+    // animations" off, not power saving, the read fresh, nothing covering the home. Under any of
+    // them nothing starts, and anything in flight jumps to its end state.
+    val motionOn = !allowed.still && !stale && !paused
     val motion = rememberPassMotion(
-        live = (plan.waitingShown > 0 || plan.runningShown > 0) && !stale && !paused && !allowed.still,
+        live = (plan.waitingShown > 0 || plan.runningShown > 0) && motionOn,
     )
-    // The tickets' one-shots (stamp in, tear off), and the header's flips.
+    // The tickets' one-shots (stamp in, tear off) are ranked against what was actually drawn.
+    val shownWaiting = remember(groups.waiting, plan.waitingShown) {
+        groups.waiting.take(plan.waitingShown)
+    }
     val tickets = rememberPassTickets(
-        waiting = groups.waiting,
+        shown = shownWaiting,
         readAtMs = readAtMs,
         lines = plan.ticketLines,
-        stale = stale || paused,
-        enabled = allowed.oneShots && !paused,
+        still = !motionOn,
     )
+
+    // A minute, not the tick (brief sh-2f note 9): the burn-in offset changes, and the pass
+    // invalidates, once a minute however fast the clock is running.
+    val minute by remember(clock) { derivedStateOf { clock.value / 60_000L } }
 
     Column(
         modifier
             .fillMaxWidth()
             .drawWithContent {
-                // Burn-in (item 8): the whole pass drifts a dp or two on the minute tick. Drawn, not
-                // laid: the drift moves the pass's ink, never where a row's tap is.
-                val minute = clock.value / 60_000L
+                // Burn-in (item 8): the whole pass drifts a dp or two on the minute. Drawn, not laid:
+                // the drift moves the pass's ink, never where a row's tap is.
                 val dx = ((minute % 5L) - 2L) * 1.dp.toPx()
                 val dy = (((minute / 5L) % 5L) - 2L) * 1.dp.toPx()
                 translate(left = dx, top = dy) { this@drawWithContent.drawContent() }
@@ -174,13 +192,15 @@ fun SessionsHome(
         if (showHeader) {
             PassHeader(
                 groups = groups,
+                hasRows = hasRows,
                 stale = stale,
                 refused = refused,
                 readAtMs = readAtMs,
                 clock = clock,
+                sizes = sizes,
                 onOpenSettings = onOpenSettings,
                 onShowAll = onShowAll,
-                flip = allowed.oneShots && !paused,
+                flip = motionOn,
             )
         }
         Column(
@@ -188,42 +208,72 @@ fun SessionsHome(
                 .fillMaxWidth()
                 .alpha(if (stale) 0.6f else 1f),
         ) {
-            if (plan.empty) {
-                // A pass with nothing on it says so; a pass whose rows could not fit stays blank
-                // rather than claim there is nothing (a phone this cramped has its header counts).
-                if (!hasCounts && link == OpenCodeLink.Ok) EmptyPass(quote)
-            } else {
-                PlanRows(
-                    plan = plan,
-                    groups = groups,
-                    readAtMs = readAtMs,
-                    clock = clock,
-                    onOpen = onOpen,
-                    onMore = onMore,
-                    motion = motion,
-                    tickets = tickets,
-                )
+            Box(Modifier.fillMaxWidth()) {
+                if (plan.empty) {
+                    // A pass with nothing on it says so; a pass whose rows could not fit stays blank
+                    // rather than claim there is nothing (a phone this cramped has its counts).
+                    if (!hasRows && link == OpenCodeLink.Ok) EmptyPass(quote, sizes)
+                } else {
+                    PlanRows(
+                        plan = plan,
+                        groups = groups,
+                        sizes = sizes,
+                        readAtMs = readAtMs,
+                        clock = clock,
+                        onOpen = onOpen,
+                        onMore = onMore,
+                        motion = motion,
+                        tickets = tickets,
+                    )
+                }
+                // The ghost layer belongs to the departure, not to the plan (brief sh-2f note 5):
+                // the last visible ticket tearing off an otherwise empty pass still draws.
+                for (ghost in tickets.departing) GhostTicket(ghost, readAtMs, clock, sizes)
             }
         }
     }
 }
 
-/** The counts line, the cold read's "last seen", or the refused password's way into Settings. */
+/**
+ * The counts line, the cold read's "last seen", or the refused password's way into Settings. With
+ * rows on the board the header is the board's button in every state it can be in (brief sh-2f
+ * note 3): a cold read used to leave it plain text, with the full board unreachable.
+ */
 @Composable
 private fun PassHeader(
     groups: SessionGroups,
+    hasRows: Boolean,
     stale: Boolean,
     refused: Boolean,
     readAtMs: Long,
     clock: State<Long>,
+    sizes: PassSizes,
     onOpenSettings: () -> Unit,
     onShowAll: () -> Unit,
     flip: Boolean,
 ) {
+    val showAll = rememberUpdatedState(onShowAll)
+    val boardButton = hasRows && !refused
     Box(
         Modifier
             .fillMaxWidth()
-            .height(PassMetrics.HEADER.dp),
+            .height(sizes.header.dp)
+            .then(
+                if (boardButton) {
+                    Modifier
+                        .pointerInput(Unit) { detectTapGestures(onTap = { showAll.value() }) }
+                        .clearAndSetSemantics {
+                            contentDescription = "Show all sessions"
+                            role = Role.Button
+                            onClick {
+                                showAll.value()
+                                true
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.CenterStart,
     ) {
         when {
@@ -232,7 +282,7 @@ private fun PassHeader(
                 Text(
                     text = "OpenCode refused the password · Settings",
                     style = PassCapsStyle,
-                    color = PassOrange,
+                    color = PrintInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
@@ -248,37 +298,24 @@ private fun PassHeader(
                 )
             }
             stale -> LastSeenText(clock, readAtMs)
-            else -> CountsLine(groups, flip, onShowAll)
+            else -> CountsLine(groups, flip)
         }
     }
 }
 
 /**
- * "2 NEED YOU · 3 RUNNING · 4 DONE": a zero group is left out, the digits split-flap when a count
- * changes (brief sh-2b item 3). The line is the way into the whole board (item 7): a group that got
- * no room on the pass is one tap away, labelled "Show all sessions".
+ * "2 NEED YOU · 3 RUNNING · 4 DONE": a zero group is left out (brief sh-2f note 10), and the digits
+ * split-flap when a count changes (sh-2b item 3). The tap belongs to the header around it.
  */
 @Composable
-private fun CountsLine(groups: SessionGroups, flip: Boolean, onShowAll: () -> Unit) {
-    val showAll = rememberUpdatedState(onShowAll)
-    val parts = listOfNotNull(
+private fun CountsLine(groups: SessionGroups, flip: Boolean) {
+    val parts = listOf(
         CountPart(groups.waiting.size, "NEED YOU", PassOrange),
         CountPart(groups.running.size, "RUNNING", PrintInk),
         CountPart(groups.finished.size, "DONE", PrintMute),
-    )
+    ).filter { it.count > 0 }
     Row(
-        Modifier
-            .fillMaxWidth()
-            .height(PassMetrics.HEADER.dp)
-            .pointerInput(Unit) { detectTapGestures(onTap = { showAll.value() }) }
-            .clearAndSetSemantics {
-                contentDescription = "Show all sessions"
-                role = Role.Button
-                onClick {
-                    showAll.value()
-                    true
-                }
-            },
+        Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         parts.forEachIndexed { index, part ->
@@ -316,12 +353,12 @@ private fun LastSeenText(clock: State<Long>, readAtMs: Long) {
 
 /** Nothing waiting, running or finished, and the link is good: a ticket-shaped line and the quote. */
 @Composable
-private fun EmptyPass(quote: String) {
+private fun EmptyPass(quote: String, sizes: PassSizes) {
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(PassMetrics.TICKET_ONE_LINE.dp)
+                .height(sizes.oneLine.dp)
                 .drawBehind {
                     val stroke = 1.dp.toPx()
                     drawRoundRect(
@@ -353,13 +390,16 @@ private fun EmptyPass(quote: String) {
 
 /**
  * The plan's rows, with a gap only between two groups that are actually drawn. [motion] is the
- * pass's one transition (null when nothing is live); [tickets] carries the read's stamp-in and the
- * tickets still tearing off, drawn over the stack at the slot they left from.
+ * pass's one transition (null when nothing is live); [tickets] carries the read's stamp-in. A group
+ * whose rows could not fit keeps its "+N more" line here, so it never vanishes from the pass
+ * (brief sh-2f note 2). The departing tickets are drawn over all of this by [SessionsHome], not
+ * here: the ghost layer must not depend on this plan (note 5).
  */
 @Composable
 private fun PlanRows(
     plan: PassPlan,
     groups: SessionGroups,
+    sizes: PassSizes,
     readAtMs: Long,
     clock: State<Long>,
     onOpen: (BoardSession) -> Unit,
@@ -368,56 +408,63 @@ private fun PlanRows(
     tickets: PassTicketMotion,
 ) {
     var drawn = false
-    Box(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth()) {
-            if (plan.waitingShown > 0) {
-                for (session in groups.waiting.take(plan.waitingShown)) {
-                    // A rootId this read had not shown stamps in once; the rest sit still.
-                    val stampAt = if (session.rootId in tickets.stamps) tickets.stampAt else 0L
-                    WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt)
-                }
-                if (plan.waitingMore > 0) {
-                    MoreRow(
-                        label = "+${plan.waitingMore} more waiting",
-                        spoken = "${plan.waitingMore} more waiting",
-                        onTap = { onMore(PassGroup.Waiting) },
-                    )
-                }
-                drawn = true
+    Column(Modifier.fillMaxWidth()) {
+        if (plan.waitingShown > 0 || plan.waitingMore > 0) {
+            for (session in groups.waiting.take(plan.waitingShown)) {
+                // A rootId this read had not shown stamps in once; the rest sit still.
+                val stampAt = if (session.rootId in tickets.stamps) tickets.stampAt else 0L
+                WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt, sizes)
             }
-            if (plan.runningShown > 0) {
-                if (drawn) Spacer(Modifier.height(PassMetrics.GROUP_GAP.dp))
-                groups.running.take(plan.runningShown).forEachIndexed { index, session ->
-                    RunningRow(session, readAtMs, clock, onOpen, motion, index)
-                }
-                if (plan.runningMore > 0) {
-                    MoreRow(
-                        label = "+${plan.runningMore} more running",
-                        spoken = "${plan.runningMore} more running",
-                        onTap = { onMore(PassGroup.Running) },
-                    )
-                }
-                drawn = true
+            if (plan.waitingMore > 0) {
+                MoreRow(
+                    label = "+${plan.waitingMore} more waiting",
+                    spoken = "${plan.waitingMore} more waiting",
+                    sizes = sizes,
+                    onTap = { onMore(PassGroup.Waiting) },
+                )
             }
-            if (plan.finishedShown > 0) {
-                if (drawn) Spacer(Modifier.height(PassMetrics.GROUP_GAP.dp))
-                for (session in groups.finished.take(plan.finishedShown)) {
-                    FinishedRow(session, readAtMs, clock, onOpen)
-                }
-                if (plan.finishedMore > 0) {
-                    MoreRow(
-                        label = "+${plan.finishedMore} more done",
-                        spoken = "${plan.finishedMore} more finished",
-                        onTap = { onMore(PassGroup.Finished) },
-                    )
-                }
-            }
+            drawn = true
         }
-        // The stack closes at once; what left is still sliding off over it, for 220 ms of 400.
-        for (ghost in tickets.departing) {
-            GhostTicket(ghost, readAtMs, clock)
+        if (plan.runningShown > 0 || plan.runningMore > 0) {
+            if (drawn) Spacer(Modifier.height(sizes.gap.dp))
+            groups.running.take(plan.runningShown).forEachIndexed { index, session ->
+                RunningRow(session, readAtMs, clock, onOpen, motion, index, sizes)
+            }
+            if (plan.runningMore > 0) {
+                MoreRow(
+                    label = "+${plan.runningMore} more running",
+                    spoken = "${plan.runningMore} more running",
+                    sizes = sizes,
+                    onTap = { onMore(PassGroup.Running) },
+                )
+            }
+            drawn = true
+        }
+        if (plan.finishedShown > 0 || plan.finishedMore > 0) {
+            if (drawn) Spacer(Modifier.height(sizes.gap.dp))
+            for (session in groups.finished.take(plan.finishedShown)) {
+                FinishedRow(session, readAtMs, clock, onOpen, sizes)
+            }
+            if (plan.finishedMore > 0) {
+                MoreRow(
+                    label = "+${plan.finishedMore} more done",
+                    spoken = "${plan.finishedMore} more finished",
+                    sizes = sizes,
+                    onTap = { onMore(PassGroup.Finished) },
+                )
+            }
         }
     }
+}
+
+/**
+ * The pass's measurements for this composition (brief sh-2f note 4): the rows draw at these
+ * heights and [passPlan] is handed the same set, so the plan's fit and the drawn rows always agree.
+ */
+@Composable
+internal fun rememberPassSizes(): PassSizes {
+    val fontScale = LocalDensity.current.fontScale
+    return remember(fontScale) { passSizes(fontScale) }
 }
 
 /**
@@ -438,24 +485,32 @@ internal fun WaitingTicket(
     onOpen: (BoardSession) -> Unit,
     motion: PassMotion? = null,
     stampAt: Long = 0L,
+    sizes: PassSizes = rememberPassSizes(),
 ) {
     val open = rememberUpdatedState(onOpen)
+    // The row currently displayed, not the one this slot held when its pointer handler was made
+    // (brief sh-2f note 1): a re-run in the same slot must hand the peek the row on screen.
+    val shown = rememberUpdatedState(session)
     val stamp = remember { Animatable(1f) }
-    LaunchedEffect(stampAt) {
-        if (stampAt == 0L) return@LaunchedEffect
+    LaunchedEffect(stampAt, motion) {
+        // The gate closing mid-stamp lands it (brief sh-2f note 8).
+        if (stampAt == 0L || motion == null) {
+            stamp.snapTo(1f)
+            return@LaunchedEffect
+        }
         stamp.snapTo(0f)
         stamp.animateTo(1f, stampSpec)
     }
     Box(
         Modifier
             .fillMaxWidth()
-            .height(ticketHeight(lines).dp)
-            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(session) }) }
+            .height(sizes.ticket(lines).dp)
+            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(shown.value) }) }
             .clearAndSetSemantics {
-                contentDescription = waitingDescription(session, readAtMs)
+                contentDescription = waitingDescription(shown.value, readAtMs)
                 role = Role.Button
                 onClick {
-                    open.value(session)
+                    open.value(shown.value)
                     true
                 }
             },
@@ -483,6 +538,8 @@ private fun TicketFace(
     Box(
         Modifier
             .fillMaxSize()
+            // Its words stay inside the row it was measured for, whatever the font scale (note 4).
+            .clipToBounds()
             .graphicsLayer { tear?.let { alpha = 1f - it.value } }
             .drawWithContent {
                 val slideDp = tear?.let { it.value * TEAR_SLIDE_DP } ?: 0f
@@ -560,8 +617,8 @@ private fun TicketFace(
  * (brief sh-2b item 5). It takes no input and has no spoken label: it is not there to be pressed.
  */
 @Composable
-private fun GhostTicket(ghost: PassDeparture, readAtMs: Long, clock: State<Long>) {
-    val height = ticketHeight(ghost.lines)
+private fun GhostTicket(ghost: PassDeparture, readAtMs: Long, clock: State<Long>, sizes: PassSizes) {
+    val height = sizes.ticket(ghost.lines)
     Box(
         Modifier
             .fillMaxWidth()
@@ -576,6 +633,10 @@ private fun GhostTicket(ghost: PassDeparture, readAtMs: Long, clock: State<Long>
  * A running row: title, project, a dot per running subagent, the run's timer, a quiet track with a
  * bright band running along it (brief sh-2b item 1). [index] puts each row's band a beat behind the
  * one above, so a run of rows does not march in step; [motion] read in draw never recomposes a row.
+ *
+ * The timer is measured first and keeps its width; the title gives way before the project label,
+ * and the dots last, clipped by their own line (brief sh-2f note 4). The tap uses the row on screen
+ * now (note 1), never the one this slot held when its handler was made.
  */
 @Composable
 internal fun RunningRow(
@@ -585,18 +646,20 @@ internal fun RunningRow(
     onOpen: (BoardSession) -> Unit,
     motion: PassMotion? = null,
     index: Int = 0,
+    sizes: PassSizes = rememberPassSizes(),
 ) {
     val open = rememberUpdatedState(onOpen)
+    val shown = rememberUpdatedState(session)
     Row(
         Modifier
             .fillMaxWidth()
-            .height(PassMetrics.RUNNING_ROW.dp)
-            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(session) }) }
+            .height(sizes.running.dp)
+            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(shown.value) }) }
             .clearAndSetSemantics {
-                contentDescription = runningDescription(session, readAtMs)
+                contentDescription = runningDescription(shown.value, readAtMs)
                 role = Role.Button
                 onClick {
-                    open.value(session)
+                    open.value(shown.value)
                     true
                 }
             }
@@ -623,28 +686,34 @@ internal fun RunningRow(
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = session.title,
-            style = PassTitleStyle,
-            color = PrintInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        session.project?.let {
-            Spacer(Modifier.width(8.dp))
+        // The words' line: the title takes what is left, the project gives way next, the dots last.
+        Row(
+            Modifier.weight(1f).clipToBounds(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = it,
-                style = PassAskStyle,
-                color = PrintMute,
+                text = session.title,
+                style = PassTitleStyle,
+                color = PrintInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 120.dp),
+                modifier = Modifier.weight(1f),
             )
-        }
-        if (session.runningChildren > 0) {
-            Spacer(Modifier.width(8.dp))
-            AgentDots(session.runningChildren)
+            session.project?.let {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = it,
+                    style = PassAskStyle,
+                    color = PrintMute,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp),
+                )
+            }
+            if (session.runningChildren > 0) {
+                Spacer(Modifier.width(8.dp))
+                AgentDots(session.runningChildren)
+            }
         }
         Spacer(Modifier.width(10.dp))
         PassTimerText(clock, readAtMs, session.startedMs ?: session.sinceMs, PrintInk)
@@ -669,6 +738,7 @@ private fun AgentDots(count: Int) {
                 style = PassAskStyle,
                 color = PrintMute,
                 maxLines = 1,
+                overflow = TextOverflow.Clip,
             )
         }
     }
@@ -684,8 +754,11 @@ internal fun FinishedRow(
     readAtMs: Long,
     clock: State<Long>,
     onOpen: (BoardSession) -> Unit,
+    sizes: PassSizes = rememberPassSizes(),
 ) {
     val open = rememberUpdatedState(onOpen)
+    // The row on screen now, not the one this slot held when its handler was made (note 1).
+    val shown = rememberUpdatedState(session)
     val failed = session.state == SessionState.Failed
     val ink = when {
         failed -> PassFail
@@ -695,13 +768,13 @@ internal fun FinishedRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .height(PassMetrics.FINISHED_ROW.dp)
-            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(session) }) }
+            .height(sizes.finished.dp)
+            .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(shown.value) }) }
             .clearAndSetSemantics {
-                contentDescription = finishedDescription(session, readAtMs)
+                contentDescription = finishedDescription(shown.value, readAtMs)
                 role = Role.Button
                 onClick {
-                    open.value(session)
+                    open.value(shown.value)
                     true
                 }
             }
@@ -745,12 +818,17 @@ internal fun FinishedRow(
 
 /** "+N more waiting": its own row (counted by the plan), and the way to the board. */
 @Composable
-internal fun MoreRow(label: String, spoken: String, onTap: () -> Unit) {
+internal fun MoreRow(
+    label: String,
+    spoken: String,
+    onTap: () -> Unit,
+    sizes: PassSizes = rememberPassSizes(),
+) {
     val tap = rememberUpdatedState(onTap)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(PassMetrics.MORE_ROW.dp)
+            .height(sizes.more.dp)
             .pointerInput(spoken) { detectTapGestures(onTap = { tap.value() }) }
             .clearAndSetSemantics {
                 contentDescription = spoken
@@ -806,15 +884,29 @@ private fun TickedText(
                     Modifier.clearAndSetSemantics { contentDescription = spoken }
                 },
             )
-            .layout { _, _ ->
-                // The leaf's size follows its words: a wider hour still fits the row.
-                val laid = measurer.measure(text(clock.value), style, maxLines = 1)
+            .clipToBounds()
+            .layout { _, constraints ->
+                // The leaf's size follows its words, inside the width the row gives it (brief sh-2f
+                // note 4): an hour wider than its room ellipsises instead of pushing the row apart.
+                val laid = measurer.measure(
+                    text = text(clock.value),
+                    style = style,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
+                    constraints = Constraints(maxWidth = constraints.maxWidth),
+                )
                 layout(laid.size.width, laid.size.height) { }
             }
             .drawWithCache {
                 // And the paint follows them from the draw phase: a tick that keeps the same width
                 // (Monospace's whole point) still repaints, and nothing upstream recomposes.
-                val laid = measurer.measure(text(clock.value), style, maxLines = 1)
+                val laid = measurer.measure(
+                    text = text(clock.value),
+                    style = style,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
+                    constraints = Constraints(maxWidth = size.width.toInt()),
+                )
                 onDrawBehind { drawText(laid, color = color) }
             },
     )

@@ -46,8 +46,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.ui.PassCountStyle
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The pass's motion (brief sh-2b): one shared transition for the whole pass, the ticket one-shots
@@ -146,9 +146,9 @@ internal fun bandPhase(progress: Float, index: Int): Float =
 internal fun breatheAlpha(progress: Float): Float = BREATHE_MIN + (1f - BREATHE_MIN) * progress
 
 /**
- * What the system allows (brief sh-2b item 6), detected as `home/Parallax.kt` does it and asked
- * again on every resume: "Remove animations" off means no infinite transition and no one-shot;
- * power saving stills the infinite transition too.
+ * What the system allows (brief sh-2b item 6, one gate for everything since sh-2f note 8),
+ * detected as `home/Parallax.kt` does it and asked again on every resume: "Remove animations" off
+ * or power saving stills the pass, transition and one-shots alike.
  */
 @Stable
 internal class PassMotionAllowed(
@@ -157,11 +157,8 @@ internal class PassMotionAllowed(
     /** `PowerManager.isPowerSaveMode`: the phone is saving power. */
     val powerSaving: Boolean,
 ) {
-    /** No infinite transition: nothing moves at all. */
+    /** Nothing moves at all: no transition, no one-shot. */
     val still: Boolean get() = !animatorsOn || powerSaving
-
-    /** The one-shots (flip, stamp, tear-off) are dropped only with "Remove animations". */
-    val oneShots: Boolean get() = animatorsOn
 }
 
 @Composable
@@ -197,17 +194,20 @@ internal class PassDeparture(
 }
 
 /**
- * The pass's ticket one-shots (brief sh-2b items 4 and 5): which waiting rootIds are new on this
- * read, so each stamps in once, and which have left and are tearing off for at most
- * [TEAR_HOLD_MS]. It only moves when [onRead] is handed a read it has not seen; when the read goes
- * stale (or the pass is covered) the ghosts go at once and the next read is a baseline: nothing
- * stamps on the way back from stale, and no ghost outlives it.
+ * The pass's ticket one-shots (brief sh-2b items 4 and 5): which shown waiting rootIds are new on
+ * this read, so each stamps in once, and which have left and are tearing off for at most
+ * [TEAR_HOLD_MS]. It ranks the tickets actually drawn (sh-2f note 5), so a hidden ticket leaving
+ * never draws a ghost on the "+N more" row. It only moves when [onRead] is handed a read it has not
+ * seen; when the pass is still (stale, covered, power saving, no animations) the ghosts go at once
+ * and the next read is a baseline: nothing stamps on the way back, and no ghost outlives it.
  */
 @Stable
 internal class PassTicketMotion {
-    /** The last read seen and the waiting rows it showed; null means "first composition". */
+    /** The last read seen and the waiting tickets it drew; null means "first composition". */
     private var readAt = 0L
     private var previous: List<BoardSession>? = null
+    /** The line count those tickets were drawn at, so a ghost keeps the height it had. */
+    private var previousLines = 0
 
     /** RootIds new on the current read, and that read's clock, so a row can key its one-shot. */
     var stamps: Set<String> by mutableStateOf(emptySet())
@@ -219,46 +219,52 @@ internal class PassTicketMotion {
     val departing = mutableStateListOf<PassDeparture>()
 
     fun onRead(
-        waiting: List<BoardSession>,
+        shown: List<BoardSession>,
         readAtMs: Long,
         lines: Int,
-        stale: Boolean,
-        enabled: Boolean,
+        still: Boolean,
         scope: CoroutineScope,
     ) {
-        // A stale read is not a read: no ghost is kept and nothing stamps on the way back.
-        if (stale) {
+        // A still pass is not a read: no ghost is kept and nothing stamps on the way back, and an
+        // effect in flight is gone at once (brief sh-2f note 8).
+        if (still) {
             departing.clear()
             previous = null
+            stamps = emptySet()
+            stampAt = readAtMs
             return
         }
         if (readAtMs == readAt) return
         val before = previous
+        val beforeLines = previousLines
         // A gap this long is stale even when the poll never said so: treat it as a fresh baseline.
         val resumed = readAt > 0L && readAtMs - readAt >= PASS_STALE_MS
-        val ids = waiting.map { it.rootId }.toSet()
+        val ids = shown.map { it.rootId }.toSet()
         readAt = readAtMs
-        previous = waiting
+        previous = shown
+        previousLines = lines
 
         // A ticket that came back within the hold cancels its departure.
         departing.removeAll { it.session.rootId in ids }
 
         stamps = when {
-            before == null || resumed || !enabled -> emptySet()
+            before == null || resumed -> emptySet()
             else -> ids - before.map { it.rootId }.toSet()
         }
         stampAt = readAtMs
-        if (before == null || resumed || !enabled) return
+        if (before == null || resumed) return
 
-        // Item 5: a waiting ticket that has left slides right and fades, then its space is gone.
+        // Item 5: a ticket that was on the pass and has left slides right and fades. Only a ticket
+        // that was drawn can leave, at the slot it had (brief sh-2f note 5).
         before.forEachIndexed { index, session ->
             if (session.rootId in ids) return@forEachIndexed
             if (departing.any { it.session.rootId == session.rootId }) return@forEachIndexed
-            val ghost = PassDeparture(session, index, lines)
+            val ghost = PassDeparture(session, index, if (beforeLines > 0) beforeLines else lines)
             departing += ghost
             scope.launch {
-                ghost.tear.animateTo(1f, tearSpec)
-                delay(TEAR_HOLD_MS - TEAR_MS)
+                // A deadline, not a duration (note 5): at any animator scale the ghost is gone
+                // within [TEAR_HOLD_MS] of wall clock.
+                withTimeoutOrNull(TEAR_HOLD_MS) { ghost.tear.animateTo(1f, tearSpec) }
                 departing.remove(ghost)
             }
         }
@@ -266,22 +272,22 @@ internal class PassTicketMotion {
 }
 
 /**
- * The pass's ticket bookkeeping for the read it was handed. [enabled] is the system's "Remove
- * animations" and the pass's own stillness: with either, no one-shot runs, though the read is still
- * tracked so the shown list is always the data's.
+ * The pass's ticket bookkeeping for the read it was handed: [shown] is the waiting tickets actually
+ * drawn, so only those can stamp in or tear off (brief sh-2f note 5), and [still] is the pass's one
+ * gate (note 8): with it, no one-shot runs, though the read is still tracked so the drawn list is
+ * always the data's.
  */
 @Composable
 internal fun rememberPassTickets(
-    waiting: List<BoardSession>,
+    shown: List<BoardSession>,
     readAtMs: Long,
     lines: Int,
-    stale: Boolean,
-    enabled: Boolean,
+    still: Boolean,
 ): PassTicketMotion {
     val scope = rememberCoroutineScope()
     val motion = remember { PassTicketMotion() }
-    LaunchedEffect(waiting, readAtMs, lines, stale, enabled) {
-        motion.onRead(waiting, readAtMs, lines, stale, enabled, scope)
+    LaunchedEffect(shown, readAtMs, lines, still) {
+        motion.onRead(shown, readAtMs, lines, still, scope)
     }
     return motion
 }
@@ -315,10 +321,12 @@ private fun FlipDigit(digit: Char, colour: Color, flip: Boolean) {
 
     var shown by remember { mutableStateOf(digit) }
     val fold = remember { Animatable(1f) }
-    LaunchedEffect(digit) {
+    // Keyed on the gate too (brief sh-2f note 8): a fold in flight lands when the gate closes.
+    LaunchedEffect(digit, flip) {
         if (shown == digit) return@LaunchedEffect
         if (!flip) {
             shown = digit
+            fold.snapTo(1f)
             return@LaunchedEffect
         }
         fold.snapTo(0f)

@@ -3,10 +3,13 @@ package com.folio.launcher.home
 import com.folio.launcher.data.SessionRules
 
 /**
- * The pass's fixed measurements, in dp (brief sh-2a). [SessionsHome] draws each row at exactly
+ * The pass's measurements at font scale 1, in dp (brief sh-2a). [SessionsHome] draws each row at
  * these heights and [passPlan] decides what fits from the same numbers, so the plan a crowded home
  * gets is always the plan it can draw in the room it has. Plain floats, no Compose in here: the fit
  * is decided from values, and a scratch harness outside the app can run it.
+ *
+ * Text scales with the system font size, so the heights that hold it do too: [passSizes] is the
+ * set a composition uses, and the plan is made from the very same one the rows are drawn at.
  */
 object PassMetrics {
     /** A waiting ticket with its two lines, and the same ticket collapsed to its title. */
@@ -35,6 +38,48 @@ object PassMetrics {
     const val BOTTOM_RESERVE = 220f
 }
 
+/**
+ * The pass's text-row heights at one font scale (brief sh-2f note 4): a 10 sp line is taller on a
+ * phone set to a bigger font, so the row that holds it must be taller too, or the row would clip
+ * its own words and the plan would promise room the rows cannot use.
+ */
+data class PassSizes(
+    val twoLine: Float,
+    val oneLine: Float,
+    val running: Float,
+    val finished: Float,
+    val more: Float,
+    val gap: Float,
+    val header: Float,
+) {
+    /** A ticket's height for the line count the plan picked. */
+    fun ticket(lines: Int): Float = if (lines >= 2) twoLine else oneLine
+
+    /** The plan's row height for one of its groups, so the drawing and the fit never disagree. */
+    fun row(group: PassGroup): Float = when (group) {
+        PassGroup.Waiting -> ticket(2)
+        PassGroup.Running -> running
+        PassGroup.Finished -> finished
+    }
+}
+
+/**
+ * The measurements for one font scale. The gap is spacing, not text, so it keeps its size; every
+ * row that holds a line of words scales with them.
+ */
+fun passSizes(fontScale: Float): PassSizes {
+    val scale = fontScale.coerceAtLeast(0.1f)
+    return PassSizes(
+        twoLine = PassMetrics.TICKET_TWO_LINE * scale,
+        oneLine = PassMetrics.TICKET_ONE_LINE * scale,
+        running = PassMetrics.RUNNING_ROW * scale,
+        finished = PassMetrics.FINISHED_ROW * scale,
+        more = PassMetrics.MORE_ROW * scale,
+        gap = PassMetrics.GROUP_GAP,
+        header = PassMetrics.HEADER * scale,
+    )
+}
+
 /** Which of the pass's three groups a "+N more" row stands for. */
 enum class PassGroup { Waiting, Running, Finished }
 
@@ -54,17 +99,31 @@ data class PassPlan(
     val usedDp: Float = 0f,
 ) {
     /** No row and no button: the pass has nothing to draw (the empty ticket stands instead). */
-    val empty: Boolean get() = waitingShown + runningShown + finishedShown == 0
+    val empty: Boolean
+        get() = waitingShown + runningShown + finishedShown == 0 &&
+            waitingMore + runningMore + finishedMore == 0
 }
 
 /**
  * The fit (brief sh-2a): waiting takes room first, as two-line tickets while all of them fit, then
  * as one-line tickets, then as a cap; running takes what is left, then finished. A group that is
- * cut ends in a "+N more" row, and that row's height is counted. A group with nothing in it takes
- * no room and leaves no gap. Nothing scrolls and nothing is guessed: the same numbers height the
- * rows, so a plan never overflows the space it was made for.
+ * cut ends in a "+N more" row, and that row's height is counted.
+ *
+ * A group that has rows but cannot show a single one still gets its "+N more" row whenever that row
+ * fits (brief sh-2f note 2), before a lower group gets a row: a group never disappears from the
+ * pass while there is room to say it is there. When even that row cannot fit, the group takes
+ * nothing and the room goes to the next one; the header's counts still carry it.
+ *
+ * Nothing scrolls and nothing is guessed: the caller hands in the same [sizes] the rows are drawn
+ * at, so a plan never overflows the space it was made for.
  */
-fun passPlan(availableDp: Float, waiting: Int, running: Int, finished: Int): PassPlan {
+fun passPlan(
+    availableDp: Float,
+    waiting: Int,
+    running: Int,
+    finished: Int,
+    sizes: PassSizes = passSizes(1f),
+): PassPlan {
     val w = waiting.coerceAtLeast(0)
     val r = running.coerceAtLeast(0)
     val f = finished.coerceAtLeast(0)
@@ -79,52 +138,62 @@ fun passPlan(availableDp: Float, waiting: Int, running: Int, finished: Int): Pas
     var wMore = 0
     if (w > 0) {
         when {
-            w * PassMetrics.TICKET_TWO_LINE <= avail -> {
+            w * sizes.twoLine <= avail -> {
                 wShown = w
                 lines = 2
             }
-            w * PassMetrics.TICKET_ONE_LINE <= avail -> {
+            w * sizes.oneLine <= avail -> {
                 wShown = w
                 lines = 1
             }
             else -> {
                 lines = 1
-                val room = avail - PassMetrics.MORE_ROW
-                val fits = if (room >= PassMetrics.TICKET_ONE_LINE) {
-                    (room / PassMetrics.TICKET_ONE_LINE).toInt()
-                } else {
-                    0
+                // A cut group's button always stands for at least one ticket.
+                val withButton = avail - sizes.more
+                val fits = if (withButton >= sizes.oneLine) (withButton / sizes.oneLine).toInt() else 0
+                when {
+                    fits >= 1 -> {
+                        wShown = fits.coerceAtMost(w - 1)
+                        wMore = w - wShown
+                    }
+                    // No ticket fits, but its "+N more" row does: say the group is there.
+                    sizes.more <= avail -> {
+                        wShown = 0
+                        wMore = w
+                    }
                 }
-                // The cap always leaves at least one ticket for its button to stand for.
-                wShown = fits.coerceIn(0, w - 1)
-                wMore = if (wShown > 0) w - wShown else 0
             }
         }
-        if (wShown > 0) {
-            used += wShown * ticketHeight(lines)
-            if (wMore > 0) used += PassMetrics.MORE_ROW
-            drawn = true
-        } else {
-            lines = 0
-        }
+        if (wShown > 0) used += wShown * sizes.ticket(lines)
+        if (wMore > 0) used += sizes.more
+        drawn = wShown > 0 || wMore > 0
+        if (!drawn) lines = 0
     }
 
     // Running: one row each, with its button when it is cut.
     var rShown = 0
     var rMore = 0
     if (r > 0) {
-        val lead = if (drawn) PassMetrics.GROUP_GAP else 0f
+        val lead = if (drawn) sizes.gap else 0f
         val room = avail - used - lead
-        if (lead + r * PassMetrics.RUNNING_ROW <= avail - used) {
-            rShown = r
-        } else {
-            val fits = ((room - PassMetrics.MORE_ROW) / PassMetrics.RUNNING_ROW).toInt()
-            rShown = fits.coerceIn(0, r - 1)
-            rMore = if (rShown > 0) r - rShown else 0
+        when {
+            r * sizes.running <= room -> rShown = r
+            else -> {
+                val fits = ((room - sizes.more) / sizes.running).toInt()
+                when {
+                    fits >= 1 -> {
+                        rShown = fits.coerceAtMost(r - 1)
+                        rMore = r - rShown
+                    }
+                    sizes.more <= room -> {
+                        rShown = 0
+                        rMore = r
+                    }
+                }
+            }
         }
-        if (rShown > 0) {
-            used += lead + rShown * PassMetrics.RUNNING_ROW
-            if (rMore > 0) used += PassMetrics.MORE_ROW
+        if (rShown > 0 || rMore > 0) {
+            used += lead + rShown * sizes.running + (if (rMore > 0) sizes.more else 0f)
             drawn = true
         }
     }
@@ -133,18 +202,26 @@ fun passPlan(availableDp: Float, waiting: Int, running: Int, finished: Int): Pas
     var fShown = 0
     var fMore = 0
     if (f > 0) {
-        val lead = if (drawn) PassMetrics.GROUP_GAP else 0f
+        val lead = if (drawn) sizes.gap else 0f
         val room = avail - used - lead
-        if (lead + f * PassMetrics.FINISHED_ROW <= avail - used) {
-            fShown = f
-        } else {
-            val fits = ((room - PassMetrics.MORE_ROW) / PassMetrics.FINISHED_ROW).toInt()
-            fShown = fits.coerceIn(0, f - 1)
-            fMore = if (fShown > 0) f - fShown else 0
+        when {
+            f * sizes.finished <= room -> fShown = f
+            else -> {
+                val fits = ((room - sizes.more) / sizes.finished).toInt()
+                when {
+                    fits >= 1 -> {
+                        fShown = fits.coerceAtMost(f - 1)
+                        fMore = f - fShown
+                    }
+                    sizes.more <= room -> {
+                        fShown = 0
+                        fMore = f
+                    }
+                }
+            }
         }
-        if (fShown > 0) {
-            used += lead + fShown * PassMetrics.FINISHED_ROW
-            if (fMore > 0) used += PassMetrics.MORE_ROW
+        if (fShown > 0 || fMore > 0) {
+            used += lead + fShown * sizes.finished + (if (fMore > 0) sizes.more else 0f)
         }
     }
 
@@ -160,20 +237,12 @@ fun passPlan(availableDp: Float, waiting: Int, running: Int, finished: Int): Pas
     )
 }
 
-/** A ticket's fixed height for the line count the plan picked. */
-fun ticketHeight(lines: Int): Float =
-    if (lines >= 2) PassMetrics.TICKET_TWO_LINE else PassMetrics.TICKET_ONE_LINE
-
-/** The plan's row height for one of its groups, so the drawing and the fit never disagree. */
-fun passRowHeight(group: PassGroup, plan: PassPlan): Float = when (group) {
-    PassGroup.Waiting -> ticketHeight(plan.ticketLines)
-    PassGroup.Running -> PassMetrics.RUNNING_ROW
-    PassGroup.Finished -> PassMetrics.FINISHED_ROW
-}
+/** A ticket's height for the line count the plan picked, at the composition's font scale. */
+fun ticketHeight(lines: Int, sizes: PassSizes): Float = sizes.ticket(lines)
 
 /**
  * An age as a pass timer (brief sh-2a): "7:12" under an hour, "1h 04m" from an hour. Negative
- * ages are already clamped by [SessionRules.ageMs]; this is only the shape of the text.
+ * ages are already clamped at zero by the rows; this is only the shape of the text.
  */
 fun passTimer(ageMs: Long): String {
     val ms = ageMs.coerceAtLeast(0L)
@@ -199,12 +268,15 @@ fun passAgo(ageMs: Long): String {
 }
 
 /**
- * A row's age on the pass: the rail's own handling (the read's clock against the server's, clamped
- * at zero) plus the phone's time since that read. [nowMs] is the ticking clock, [readAtMs] the wall
- * clock of the last Ok read, [sinceMs] the row's own start or finish.
+ * A row's age on the pass: the time the row has been in its state on the server's clock plus the
+ * phone's time since that read, added first and clamped once (brief sh-2f note 6). Clamping the
+ * server's part alone dropped its sign, so a start the server had not reached yet counted up from
+ * zero and snapped back to 0:00 at every poll; a start still in the future now reads 0:00 until the
+ * clock reaches it. [nowMs] is the ticking clock, [readAtMs] the wall clock of the last Ok read,
+ * [sinceMs] the row's own start or finish.
  */
 fun passAgeMs(nowMs: Long, readAtMs: Long, sinceMs: Long): Long =
-    SessionRules.ageMs(readAtMs, sinceMs) + (nowMs - readAtMs).coerceAtLeast(0L)
+    (readAtMs - sinceMs + (nowMs - readAtMs)).coerceAtLeast(0L)
 
 /** The frozen link's header: "last seen 34s ago", "last seen 3m ago", "last seen 2h ago". */
 fun passSeen(ageMs: Long): String {
