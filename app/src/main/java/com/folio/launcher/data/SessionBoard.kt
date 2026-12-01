@@ -167,21 +167,35 @@ object SessionRules {
             if (path.isEmpty() || scratch(path) || path in dirs) continue
             dirs += path
         }
-        return dirs.map { AskProject(it, labelFor(it, dirs)) }
+        val labels = labelsFor(dirs)
+        return dirs.mapIndexed { index, directory -> AskProject(directory, labels[index]) }
     }
 
     /** A worktree or a temp directory is an agent's scratch place, not a project to start work in. */
     private fun scratch(directory: String): Boolean =
         directory.contains("/.claude/worktrees/") || directory == "/tmp" || directory.startsWith("/tmp/")
 
-    /** The last segment, or "<parent>/<last>" when another offered project ends the same way. */
-    private fun labelFor(directory: String, all: List<String>): String {
-        val last = directory.substringAfterLast('/')
-        val clash = all.any { it != directory && it.substringAfterLast('/') == last }
-        if (!clash) return last
-        val parent = directory.substringBeforeLast('/', "").substringAfterLast('/')
-        return if (parent.isEmpty()) last else "$parent/$last"
+    /**
+     * One label per directory, all distinct: the last segment, and for any that still match, one
+     * more segment from the right until they differ ("ops/repo", then "a/ops/repo") — brief
+     * folio-9c note 3.
+     */
+    private fun labelsFor(dirs: List<String>): List<String> {
+        if (dirs.isEmpty()) return emptyList()
+        val segments = dirs.map { it.split('/') }
+        val deepest = segments.maxOf { it.size }
+        var depth = 1
+        var labels = dirs.map { tail(it, 1) }
+        while (labels.toSet().size != labels.size && depth < deepest) {
+            depth++
+            labels = dirs.map { tail(it, depth) }
+        }
+        return labels
     }
+
+    /** The last [depth] segments of [directory]: "/a/ops/repo", 2 → "ops/repo". */
+    private fun tail(directory: String, depth: Int): String =
+        directory.trim('/').split('/').takeLast(depth).joinToString("/")
 
     /** Rule 8: an age never runs negative (the server's clock can be ahead of the phone's). */
     fun ageMs(nowMs: Long, sinceMs: Long): Long = (nowMs - sinceMs).coerceAtLeast(0L)

@@ -219,6 +219,7 @@ class MainActivity : ComponentActivity() {
                                 viewModel.askOpenCode(text, project, ticket, token)
                             },
                             onAskResultShown = { viewModel.clearAskResult() },
+                            onNewAskToken = { viewModel.mintAskToken() },
                             onOpenGoogleSearch = { viewModel.openGoogleSearch(this@MainActivity) },
                             searchHint = searchHint,
                             onSearchQuery = viewModel::onSearchQuery,

@@ -210,11 +210,19 @@ fun AskOverlay(
                             }
                         }
                     }
-                    // The pick dropped out of the list (a board tick): no silent swap, just say so.
-                    if (openCode && projects.isNotEmpty() && project == null) {
+                    // The pick dropped out of the list (a board tick): no silent swap, just say so —
+                    // even when it was the last chip and no projects are left (brief folio-9c note 2).
+                    if (openCode && dropped) {
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            if (dropped) "Pick a project again." else "Pick a project.",
+                            "Pick a project again.",
+                            color = PrintInk.copy(alpha = 0.62f),
+                            fontSize = 14.sp,
+                        )
+                    } else if (openCode && projects.isNotEmpty() && project == null) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Pick a project.",
                             color = PrintInk.copy(alpha = 0.62f),
                             fontSize = 14.sp,
                         )

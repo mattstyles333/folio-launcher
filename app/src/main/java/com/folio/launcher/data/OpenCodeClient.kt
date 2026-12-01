@@ -539,27 +539,32 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             return@withContext AskStart.NotSet
         }
         val sessionId = newId("ses")
-        val created = when (val reply = post(SESSION, createBody(sessionId, directory))) {
+        // null: the create's fate is unknown (reply lost, or a gateway answered for the server),
+        // so the id decides it with one GET — never a second POST (brief folio-9c note 4).
+        val created: Boolean? = when (val reply = post(SESSION, createBody(sessionId, directory))) {
             is Post.Status -> when {
                 reply.code in 200..299 -> true
                 reply.code == 401 -> return@withContext AskStart.Unauthorized
+                reply.code == 502 || reply.code == 504 -> null
                 else -> return@withContext AskStart.Refused(reply.code)
             }
             // Nothing was written: DNS, refused, TLS. No session exists, so say that.
             Post.NotSent -> return@withContext AskStart.Unreachable
-            // The reply was lost: the id says whether the session landed. One GET, never another POST.
-            Post.NoReply -> when (val check = getQuiet("/api/session/$sessionId", "session")) {
-                is Reply.Body -> parseSession(check.text)?.id == sessionId
-                Reply.Unauthorized -> return@withContext AskStart.Unauthorized
-                else -> false
-            }
+            Post.NoReply -> null
         }
-        if (!created) return@withContext AskStart.Unknown
+        val sessionThere = created ?: when (val check = getQuiet("/api/session/$sessionId", "session")) {
+            is Reply.Body -> parseSession(check.text)?.id == sessionId
+            Reply.Unauthorized -> return@withContext AskStart.Unauthorized
+            else -> false
+        }
+        if (!sessionThere) return@withContext AskStart.Unknown
         val messageId = newId("msg")
         when (val reply = post("/api/session/$sessionId/prompt", promptBody(messageId, prompt))) {
             is Post.Status -> when {
                 reply.code in 200..299 -> AskStart.Started(directory)
                 reply.code == 401 -> AskStart.Unauthorized
+                // A gateway answered for the server: the message may or may not have arrived.
+                reply.code == 502 || reply.code == 504 -> AskStart.EmptyLost(directory)
                 else -> AskStart.EmptyRefused(directory, reply.code)
             }
             // The session is there; whether the message went is what the user is told, exactly.

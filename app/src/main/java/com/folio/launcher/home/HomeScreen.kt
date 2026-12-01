@@ -136,6 +136,11 @@ fun HomeScreen(
     onAskOpenCode: (String, String, Long, Long) -> Unit = { _, _, _, _ -> },
     /** The overlay has shown the last Send's line, or closed: it is forgotten. */
     onAskResultShown: () -> Unit = {},
+    /**
+     * A fresh token for one opening of the Ask overlay (brief folio-9c note 5): the ViewModel mints
+     * it, so an Activity re-creation never hands out a number an earlier overlay used.
+     */
+    onNewAskToken: () -> Long = { 0L },
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -298,7 +303,7 @@ fun HomeScreen(
             // A fresh overlay: the last Send's line (and anything typed) is gone, and the chips
             // belong to the board that is on screen now.
             onAskResultShown()
-            askToken += 1
+            askToken = onNewAskToken()
             askTicket = state.askTicket
             askOpen = true
             if (pull.px > 8f) collapse()

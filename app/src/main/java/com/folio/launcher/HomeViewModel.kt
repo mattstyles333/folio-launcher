@@ -184,6 +184,9 @@ class HomeViewModel(
      */
     private var askInFlight = false
 
+    /** Minted once per opening of the Ask overlay, never reused by this process (brief folio-9c). */
+    private var askTokenSeq = 0L
+
     /** Every card gets a new token, so an answer can only write back to the card it came from. */
     private var peekSerial = 0L
 
@@ -534,8 +537,10 @@ class HomeViewModel(
     fun askOpenCode(text: String, project: String, ticket: Long, openToken: Long) {
         val typed = text.trim()
         if (typed.isEmpty() || project.isEmpty() || askInFlight) return
-        // A session has started from this overlay: nothing else is sent until it closes (note 6).
-        if (extra.value.askOutcome?.start is AskStart.Started) return
+        // A session has started from *this* overlay: nothing else is sent until it closes. Another
+        // overlay's press is its own (brief folio-9c note 5).
+        val shown = extra.value.askOutcome
+        if (shown != null && shown.token == openToken && shown.start is AskStart.Started) return
         askInFlight = true
         viewModelScope.launch {
             var outcome: AskStart = AskStart.NotSet
@@ -549,35 +554,39 @@ class HomeViewModel(
                 val fresh = pair != null && ticket == extra.value.openCodeTicket &&
                     pair.first == prefs.openCodeUrl && pair.second == prefs.openCodePassword &&
                     chosen == AiKind.OpenCode && offered
-                if (!fresh) {
-                    outcome = AskStart.Changed
-                } else {
-                    extra.update { it.copy(askSending = true, askOutcome = null) }
-                    val client = clientFor(pair.first, pair.second)
-                    outcome = client.ask(project, typed)
-                    when (outcome) {
-                        // The poll's own 401, but only for the server this press was made to: a
-                        // pair saved in the meantime has its own poll and its own answer.
-                        AskStart.Unauthorized -> {
-                            val latest = prefsStore.data.first()
-                            if (latest.openCodeUrl == pair.first && latest.openCodePassword == pair.second) {
-                                openCodeOkAt = null
-                                stopOpenCodePoll()
-                                extra.update {
-                                    it.copy(
-                                        openCodeLink = OpenCodeLink.Unauthorized,
-                                        openCode = null,
-                                        openCodeReadAtMs = 0L,
-                                        openCodePair = null,
-                                        openCodeTicket = it.openCodeTicket + 1,
-                                    )
+                when {
+                    // The board is held through a failed poll, so the link says whether it is live
+                    // (brief folio-9c note 1): nothing is sent to a server that isn't answering.
+                    state.value.openCodeLink != OpenCodeLink.Ok -> outcome = AskStart.Unreachable
+                    !fresh -> outcome = AskStart.Changed
+                    else -> {
+                        extra.update { it.copy(askSending = true, askOutcome = null) }
+                        val client = clientFor(pair.first, pair.second)
+                        outcome = client.ask(project, typed)
+                        when (outcome) {
+                            // The poll's own 401, but only for the server this press was made to:
+                            // a pair saved in the meantime has its own poll and its own answer.
+                            AskStart.Unauthorized -> {
+                                val latest = prefsStore.data.first()
+                                if (latest.openCodeUrl == pair.first && latest.openCodePassword == pair.second) {
+                                    openCodeOkAt = null
+                                    stopOpenCodePoll()
+                                    extra.update {
+                                        it.copy(
+                                            openCodeLink = OpenCodeLink.Unauthorized,
+                                            openCode = null,
+                                            openCodeReadAtMs = 0L,
+                                            openCodePair = null,
+                                            openCodeTicket = it.openCodeTicket + 1,
+                                        )
+                                    }
                                 }
                             }
+                            // The poll's own next tick re-reads the roots: no read of our own, no
+                            // second auth path (brief folio-9b note 8).
+                            is AskStart.Started -> client.refreshBoard()
+                            else -> Unit
                         }
-                        // The poll's own next tick re-reads the roots: no read of our own, no
-                        // second auth path (brief folio-9b note 8).
-                        is AskStart.Started -> client.refreshBoard()
-                        else -> Unit
                     }
                 }
             } catch (e: CancellationException) {
@@ -597,6 +606,12 @@ class HomeViewModel(
     fun clearAskResult() {
         extra.update { it.copy(askOutcome = null) }
     }
+
+    /**
+     * A fresh token for one opening of the Ask overlay (brief folio-9c note 5): minted here, so an
+     * Activity re-creation never hands out a number an earlier overlay already used.
+     */
+    fun mintAskToken(): Long = ++askTokenSeq
 
     /** `opencode.ask`: the result and, for a status outcome, the status — never the text or a project. */
     private fun noteAsk(outcome: AskStart) {
@@ -619,7 +634,9 @@ class HomeViewModel(
         }
         val attrs = buildMap<String, Any> {
             put("result", result)
+            // Every status outcome carries it, a 401 included (brief folio-9c note 4).
             status?.let { put("http_status", it) }
+            if (outcome is AskStart.Unauthorized) put("http_status", 401)
         }
         if (outcome is AskStart.Started) Telemetry.event("opencode.ask", attrs)
         else Telemetry.warn("opencode.ask", null, attrs)
