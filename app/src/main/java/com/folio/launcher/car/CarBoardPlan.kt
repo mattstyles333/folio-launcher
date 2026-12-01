@@ -38,9 +38,9 @@ data class CarQueueWindow(val start: Int, val count: Int, val more: Int)
 
 /**
  * The open ask on a waiting page, as the pane draws it: the heading (a form's title, or a
- * permission's action), the numbered options' labels, and whether anything was left out.
+ * permission's action), the numbered options' labels, and whether more is left for OpenCode itself.
  */
-data class CarAsk(val heading: String, val items: List<String>, val tooMany: Boolean)
+data class CarAsk(val heading: String, val items: List<String>, val moreAsks: Boolean)
 
 object CarBoardPlan {
     /** The board turns at most this many pages: the queue can be longer. */
@@ -109,41 +109,42 @@ object CarBoardPlan {
         if (page?.group == CarGroup.Waiting) DWELL_WAITING_MS else DWELL_MS
 
     /**
-     * The page after [index] when the board turns: a queued [jump] (a session that newly needs the
-     * owner) first, else the next page, wrapping at the end.
+     * The page a turn goes to (brief cb-1f notes 5 and 7): the queued [jumpId] when that session is
+     * on a page, else the page after [showingId] (wrapping), else — when the shown session has left
+     * the list and its dwell ends — the page that took its [position], just for one turn.
      */
-    fun nextIndex(count: Int, index: Int, jump: Int? = null): Int {
-        if (count <= 0) return 0
-        if (jump != null && jump in 0 until count) return jump
-        return ((index % count) + 1) % count
+    fun nextPage(pages: List<CarPage>, showingId: String?, jumpId: String?, position: Int = 0): CarPage? {
+        if (pages.isEmpty()) return null
+        pages.firstOrNull { it.openId == jumpId }?.let { return it }
+        val at = pages.indexOfFirst { it.openId == showingId }
+        return if (at >= 0) pages[(at + 1) % pages.size] else pages[position.coerceIn(0, pages.lastIndex)]
     }
 
-    /** The page before [index] on a tap on the left half, wrapping at the start. */
-    fun previousIndex(count: Int, index: Int): Int {
-        if (count <= 0) return 0
-        return (((index - 1) % count) + count) % count
-    }
-
-    /**
-     * Where the board stands after the lists changed: [showing]'s page when it is still there, else
-     * the page that took its place ([index], clamped), else the first. A page whose session left the
-     * queue moves on instead of holding a dead page.
-     */
-    fun settle(pages: List<CarPage>, showing: String?, index: Int): Int {
-        if (pages.isEmpty()) return 0
-        val at = pages.indexOfFirst { it.openId == showing }
-        return if (at >= 0) at else index.coerceIn(0, pages.lastIndex)
+    /** The page before [showingId] on a tap on the left half, wrapping at the start. */
+    fun previousPage(pages: List<CarPage>, showingId: String?): CarPage? {
+        if (pages.isEmpty()) return null
+        val at = pages.indexOfFirst { it.openId == showingId }
+        return if (at < 0) pages.last() else pages[(at - 1 + pages.size) % pages.size]
     }
 
     /**
-     * The page a session that newly needs the owner takes next (brief cb-1): the first waiting page
-     * whose id was not waiting before and is not already showing. Null when nothing is new.
+     * The session that newly needs the owner (brief cb-1f note 5): the first waiting page whose id
+     * was not waiting before and is not already showing, by id, never by position.
      */
-    fun jumpTarget(pages: List<CarPage>, waitingBefore: Set<String>, showing: String?): Int? {
-        val at = pages.indexOfFirst {
-            it.group == CarGroup.Waiting && it.openId !in waitingBefore && it.openId != showing
-        }
-        return if (at >= 0) at else null
+    fun newWaitingId(pages: List<CarPage>, waitingBefore: Set<String>, showingId: String?): String? =
+        pages.firstOrNull {
+            it.group == CarGroup.Waiting && it.openId !in waitingBefore && it.openId != showingId
+        }?.openId
+
+    /**
+     * The page to draw (brief cb-1f note 7): the list's own copy of [showing] while its session is
+     * still on a page, else the page the board was already showing — it keeps its full dwell after
+     * leaving the list (a finish the read just marked seen) and is dropped at the turn. Null = the
+     * clock page.
+     */
+    fun displayedPage(pages: List<CarPage>, showing: CarPage?): CarPage? {
+        if (showing == null) return pages.firstOrNull()
+        return pages.firstOrNull { it.openId == showing.openId } ?: showing
     }
 
     /**
@@ -169,13 +170,20 @@ object CarBoardPlan {
     }
 
     /**
-     * A page's age as the pass writes it: a wait or a run as a timer ("7:12"), a finished run as
-     * how long ago ("12m ago"). [passAgeMs] adds the phone's time since the last read to the
-     * server's own age, clamped once, so a timer never jumps.
+     * A page's age as the pass writes it (brief cb-1f note 8), from the same moments the pass uses:
+     * a wait counts from [BoardSession.waitingSinceMs] (no timer at all when it is unknown), a run
+     * from [BoardSession.startedMs], a finish from [BoardSession.finishedMs]. [passAgeMs] adds the
+     * phone's time since the last read to the server's own age, clamped once, so a timer never jumps.
      */
-    fun ageText(group: CarGroup, sinceMs: Long, nowMs: Long, readAtMs: Long): String {
-        val age = passAgeMs(nowMs, readAtMs, sinceMs)
-        return when (group) {
+    fun ageText(page: CarPage, nowMs: Long, readAtMs: Long): String {
+        val session = page.session
+        val since = when (page.group) {
+            CarGroup.Waiting -> session.waitingSinceMs ?: return ""
+            CarGroup.Running -> session.startedMs ?: session.sinceMs
+            CarGroup.Unread, CarGroup.Failed -> session.finishedMs ?: session.sinceMs
+        }
+        val age = passAgeMs(nowMs, readAtMs, since)
+        return when (page.group) {
             CarGroup.Waiting, CarGroup.Running -> passTimer(age)
             CarGroup.Unread, CarGroup.Failed -> passAgo(age)
         }
@@ -184,18 +192,22 @@ object CarBoardPlan {
     /** "project · needs you · 7:12": the page's own line, under its title. */
     fun metaLine(page: CarPage, nowMs: Long, readAtMs: Long): String {
         val project = page.session.project?.takeIf { it.isNotBlank() }
-        val age = ageText(page.group, page.session.sinceMs, nowMs, readAtMs)
+        val age = ageText(page, nowMs, readAtMs).takeIf { it.isNotEmpty() }
         return listOfNotNull(project, stateWord(page.session.state), age).joinToString(" · ")
     }
 
     /** A queue row's right-hand detail: its timer, "+4 agents" while it has running subagents, or its age. */
     fun queueDetail(page: CarPage, nowMs: Long, readAtMs: Long): String {
-        val age = ageText(page.group, page.session.sinceMs, nowMs, readAtMs)
+        val age = ageText(page, nowMs, readAtMs)
         return when (page.group) {
             CarGroup.Waiting, CarGroup.Failed, CarGroup.Unread -> age
             CarGroup.Running -> {
                 val children = page.session.runningChildren
-                if (children > 0) "$age · +$children agents" else age
+                when {
+                    age.isEmpty() && children > 0 -> "+$children agents"
+                    children > 0 -> "$age · +$children agents"
+                    else -> age
+                }
             }
         }
     }
@@ -208,23 +220,60 @@ object CarBoardPlan {
      */
     fun lastSaid(text: String, max: Int = MAX_SAID_CHARS): String {
         if (text.isEmpty()) return ""
-        var body = text
-        if (body.contains("```")) {
-            body = FENCED_CLOSED.replace(body, "\n$CODE_LINE\n")
-            body = FENCED_OPEN.replace(body, "\n$CODE_LINE\n")
-        }
+        val body = if (text.contains("```") || text.contains("~~~")) dropFences(text) else text
         return PeekText.clip(PeekText.plain(body), max)
     }
 
     /**
+     * [text] with each fenced block replaced by one [CODE_LINE] line (brief cb-1f note 9). A block
+     * opens on a line whose first non-space run is three or more of ` or ~ (an info string may
+     * follow) and closes on a line of the same character at least as long as the opening run, which
+     * is how a ```` block holds a ``` line; an unterminated block runs to the end of the text.
+     */
+    internal fun dropFences(text: String): String {
+        val lines = text.split('\n')
+        val out = ArrayList<String>(lines.size)
+        var at = 0
+        while (at < lines.size) {
+            val fence = fenceRun(lines[at])
+            if (fence == null) {
+                out += lines[at]
+                at++
+                continue
+            }
+            out += CODE_LINE
+            at++
+            while (at < lines.size && !closesFence(lines[at], fence)) at++
+            if (at < lines.size) at++ // the closing fence line goes with the block
+        }
+        return out.joinToString("\n")
+    }
+
+    /** The opening fence on [line]: its character and run length, or null when the line isn't one. */
+    private fun fenceRun(line: String): Pair<Char, Int>? {
+        val trimmed = line.trimStart()
+        val char = trimmed.firstOrNull() ?: return null
+        if (char != '`' && char != '~') return null
+        val end = trimmed.indexOfFirst { it != char }
+        val run = if (end < 0) trimmed.length else end
+        return if (run >= 3) char to run else null
+    }
+
+    /** True for a closing fence: the same character, at least as long, and nothing else. */
+    private fun closesFence(line: String, fence: Pair<Char, Int>): Boolean {
+        val trimmed = line.trim()
+        return trimmed.length >= fence.second && trimmed.all { it == fence.first }
+    }
+
+    /**
      * The open question on a waiting page: its heading, the options' labels (a permission's action
-     * is its heading and it has no options), at most [MAX_ASKS] of them, and whether anything is
-     * left for OpenCode itself. Null when there is no ask to show.
+     * is its heading and it has no options), at most [MAX_ASKS] of them, and whether any were left
+     * for OpenCode itself. [CarBoard] cuts them further to the room the page has.
      */
     fun ask(asks: List<PeekAsk>): CarAsk? {
         val first = asks.firstOrNull() ?: return null
         if (first.kind == PeekAskKind.Permission) {
-            return CarAsk(heading = first.title, items = emptyList(), tooMany = asks.size > 1)
+            return CarAsk(heading = first.title, items = emptyList(), moreAsks = asks.size > 1)
         }
         val labels = first.fields.flatMap { field ->
             if (field.options.isNotEmpty()) {
@@ -237,7 +286,7 @@ object CarBoardPlan {
         return CarAsk(
             heading = first.title,
             items = shown,
-            tooMany = shown.size < labels.size || asks.size > 1,
+            moreAsks = shown.size < labels.size || asks.size > 1,
         )
     }
 
@@ -248,7 +297,4 @@ object CarBoardPlan {
     /** The cold read's one line, the same shape as the pass's: "last seen 34s ago". */
     fun seen(readAtMs: Long, nowMs: Long): String =
         if (readAtMs <= 0L) "last seen a while ago" else passSeen(nowMs - readAtMs)
-
-    private val FENCED_CLOSED = Regex("(?ms)^[ \\t]*```[^\\n]*\\n.*?^[ \\t]*```[^\\n]*(?:\\n|\\z)")
-    private val FENCED_OPEN = Regex("(?ms)^[ \\t]*```[^\\n]*\\n.*\\z")
 }

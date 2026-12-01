@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -75,6 +76,16 @@ class MainActivity : ComponentActivity() {
     private fun setCarBoard(visible: Boolean) {
         carRoute = visible
         applyCarWindow()
+    }
+
+    /**
+     * Close, Back and Home give the board back before the next route is shown (brief cb-1f note 1):
+     * the peek it opened closes, portrait is asked for and the screen-on flag is cleared, and only
+     * then does the caller pop. The board's own dispose repeats this as the safety net.
+     */
+    private fun releaseCarBoard() {
+        viewModel.closePeek()
+        setCarBoard(false)
     }
 
     private fun applyCarWindow() {
@@ -151,8 +162,19 @@ class MainActivity : ComponentActivity() {
                 val nav = rememberNavController()
                 var idleEpoch by remember { mutableIntStateOf(0) }
 
+                // True while the peek in the state was opened by the car board (brief cb-1f note 1):
+                // home never draws that card, even for the frame before the close lands.
+                var carPeek by remember { mutableStateOf(false) }
+                LaunchedEffect(state.peek?.openId) {
+                    if (state.peek == null) carPeek = false
+                }
+
                 LaunchedEffect(Unit) {
-                    nav.followIdle(viewModel.idleTick) { idleEpoch++ }
+                    // Home (the idle tick) releases the board before home composes, like Close and Back.
+                    nav.followIdle(
+                        idleTick = viewModel.idleTick,
+                        release = { if (carRoute) releaseCarBoard() },
+                    ) { idleEpoch++ }
                 }
 
                 val pickPhoto = rememberLauncherForActivityResult(
@@ -223,7 +245,8 @@ class MainActivity : ComponentActivity() {
                 ) {
                     composable("home") {
                         HomeScreen(
-                            state = state,
+                            // While the board's peek is the one open, home never draws it (cb-1f note 1).
+                            state = if (carPeek) state.copy(peek = null) else state,
                             idleEpoch = idleEpoch,
                             launches = state.launches,
                             onLaunch = { viewModel.launch(it) },
@@ -266,7 +289,11 @@ class MainActivity : ComponentActivity() {
                             onSearchRoute = { route, query -> viewModel.follow(this@MainActivity, route, query) },
                             shortcuts = { viewModel.shortcuts(it) },
                             onShortcut = { viewModel.startShortcut(it) },
-                            onOpenPeek = { viewModel.openPeek(it) },
+                            // A card opened here is home's, so home draws it whatever the board left.
+                            onOpenPeek = { session ->
+                                carPeek = false
+                                viewModel.openPeek(session)
+                            },
                             onOpenInOpenCode = { viewModel.openSession(this@MainActivity, it) },
                             onSendPeekAnswer = viewModel::sendFormAnswer,
                             onDenyPeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = false) },
@@ -325,9 +352,20 @@ class MainActivity : ComponentActivity() {
                     composable("car") {
                         CarBoard(
                             state = state,
-                            onClose = { nav.popToHome() },
+                            // Release the peek and the window first, then pop (brief cb-1f note 1).
+                            onClose = {
+                                releaseCarBoard()
+                                nav.popToHome()
+                            },
+                            onBack = {
+                                releaseCarBoard()
+                                nav.popBackStack()
+                            },
                             onCarVisible = { setCarBoard(it) },
-                            onOpenPeek = { viewModel.openPeek(it) },
+                            onOpenPeek = { session ->
+                                carPeek = true
+                                viewModel.openPeek(session)
+                            },
                             onClosePeek = { viewModel.closePeek() },
                             onOpenSession = { viewModel.openSession(this@MainActivity, it) },
                         )
@@ -450,8 +488,14 @@ class MainActivity : ComponentActivity() {
 internal fun NavController.popToHome(): Boolean = popBackStack("home", inclusive = false)
 
 /** Home ([idleTick], from onNewIntent): back to the idle print, Settings included, then [toIdle] resets home's own state. */
-internal suspend fun NavController.followIdle(idleTick: Flow<Unit>, toIdle: () -> Unit) {
+internal suspend fun NavController.followIdle(
+    idleTick: Flow<Unit>,
+    release: () -> Unit = {},
+    toIdle: () -> Unit,
+) {
     idleTick.collectLatest {
+        // The car board gives its window and peek back before home composes (brief cb-1f note 1).
+        release()
         popToHome()
         toIdle()
     }

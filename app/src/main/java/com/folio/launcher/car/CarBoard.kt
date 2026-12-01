@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -37,6 +38,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -53,8 +55,10 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -108,12 +112,16 @@ private const val PEEK_CACHE_MAX = 12
 fun CarBoard(
     state: HomeUiState,
     onClose: () -> Unit,
+    onBack: () -> Unit,
     onCarVisible: (Boolean) -> Unit,
     onOpenPeek: (BoardSession) -> Unit,
     onClosePeek: () -> Unit,
     onOpenSession: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Back leaves the board through the same release as Close (brief cb-1f note 1), before the
+    // route underneath composes.
+    BackHandler(onBack = onBack)
     DisposableEffect(Unit) {
         onCarVisible(true)
         onDispose {
@@ -157,42 +165,69 @@ fun CarBoard(
     val allowed = rememberPassMotionAllowed()
     val clock = rememberPassClock(live = pages.isNotEmpty())
 
-    var index by remember { mutableIntStateOf(0) }
-    var jump by remember { mutableStateOf<Int?>(null) }
+    val refused = state.openCodeLink == OpenCodeLink.Unauthorized
+    val lifecycleStarted = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+        .isAtLeast(Lifecycle.State.STARTED)
 
-    // Where the board stands when the lists change: a session that left the queue moves the board on,
-    // and one that newly needs the owner becomes the next page (brief cb-1 paging).
+    // The board tracks its page by openId (brief cb-1f notes 4, 5 and 7): the page it is showing,
+    // the last data it had of it (kept through its dwell if the session leaves the list, e.g.
+    // because the read just marked its finish seen), where it stood, and a queued jump by openId.
+    var showing by remember { mutableStateOf<CarPage?>(null) }
+    var showingAt by remember { mutableIntStateOf(0) }
+    var jumpId by remember { mutableStateOf<String?>(null) }
+    var turn by remember { mutableIntStateOf(0) }
+
     var waitingSeen by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(pages) {
         val waitingNow = pages.filter { it.group == CarGroup.Waiting }.map { it.openId }
         val before = waitingSeen
         waitingSeen = waitingNow.toSet()
-        val showing = pages.getOrNull(index)?.openId
-        if (before != null) {
-            CarBoardPlan.jumpTarget(pages, before, showing)?.let { jump = it }
+        val id = showing?.openId
+        val at = pages.indexOfFirst { it.openId == id }
+        if (at >= 0) {
+            showingAt = at
+            showing = pages[at]
+        } else if (id == null) {
+            // The board's first page, or the clock page when there is nothing to show.
+            pages.firstOrNull()?.let {
+                showing = it
+                showingAt = 0
+            }
         }
-        index = CarBoardPlan.settle(pages, showing, index)
+        // else: the page left the list; it keeps the screen to the end of its dwell (note 7).
+        if (before != null) {
+            CarBoardPlan.newWaitingId(pages, before, id)?.let { jumpId = it }
+        }
     }
 
-    // The page's dwell: the board turns by itself, and a tap restarts the same timer.
-    LaunchedEffect(pages, index, jump) {
-        if (pages.isEmpty()) return@LaunchedEffect
-        delay(CarBoardPlan.dwellMs(pages.getOrNull(index)))
-        index = CarBoardPlan.nextIndex(pages.size, index, jump)
-        jump = null
+    // The dwell is keyed to the displayed session and to a manual tap only (note 4): a 5 s poll that
+    // changes some other row never restarts it, and it never reads a page list from a past frame.
+    val pagesNow = rememberUpdatedState(pages)
+    val showingNow = rememberUpdatedState(showing)
+    val jumpNow = rememberUpdatedState(jumpId)
+    val atNow = rememberUpdatedState(showingAt)
+    LaunchedEffect(showing?.openId, turn, refused) {
+        val current = showingNow.value ?: return@LaunchedEffect
+        if (refused) return@LaunchedEffect
+        delay(CarBoardPlan.dwellMs(current))
+        val list = pagesNow.value
+        val next = CarBoardPlan.nextPage(list, current.openId, jumpNow.value, atNow.value)
+        jumpId = null
+        showing = next
+        showingAt = next?.let { page -> list.indexOfFirst { it.openId == page.openId } }?.coerceAtLeast(0) ?: 0
     }
 
     // The page's read: the existing peek, opened for the page that is showing and closed on leaving.
     // Stopping Folio closes it too (HomeViewModel.onStarted), so it is opened again on the next start.
-    val lifecycleStarted = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
-        .isAtLeast(Lifecycle.State.STARTED)
-    val shown = pages.getOrNull(index)
-    val shownId = shown?.openId
+    // A refused password reads nothing and pages nowhere (note 6).
     val openPeekNow = rememberUpdatedState(onOpenPeek)
     val closePeekNow = rememberUpdatedState(onClosePeek)
-    LaunchedEffect(shownId, lifecycleStarted) {
-        if (!lifecycleStarted) return@LaunchedEffect
-        val page = shown ?: run {
+    LaunchedEffect(showing?.openId, lifecycleStarted, refused) {
+        if (refused || !lifecycleStarted) {
+            if (refused) closePeekNow.value()
+            return@LaunchedEffect
+        }
+        val page = showingNow.value ?: run {
             closePeekNow.value()
             return@LaunchedEffect
         }
@@ -219,24 +254,27 @@ fun CarBoard(
         }
     }
 
-    val refused = state.openCodeLink == OpenCodeLink.Unauthorized
-    val page = if (refused) null else shown
-    val pagePeek = peek?.takeIf { it.openId == page?.openId }
+    val page = if (refused) null else CarBoardPlan.displayedPage(pages, showing)
 
     Box(
         modifier
             .fillMaxSize()
             .background(VoidBlack)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .pointerInput(pages.size) {
+            .pointerInput(pages, refused, showing, showingAt) {
                 detectTapGestures { offset ->
-                    if (pages.isEmpty()) return@detectTapGestures
-                    index = if (offset.x >= size.width / 2f) {
-                        CarBoardPlan.nextIndex(pages.size, index)
+                    if (refused) return@detectTapGestures
+                    val list = pages
+                    if (list.isEmpty()) return@detectTapGestures
+                    val target = if (offset.x >= size.width / 2f) {
+                        CarBoardPlan.nextPage(list, showing?.openId, null, showingAt)
                     } else {
-                        CarBoardPlan.previousIndex(pages.size, index)
-                    }
-                    jump = null
+                        CarBoardPlan.previousPage(list, showing?.openId)
+                    } ?: return@detectTapGestures
+                    jumpId = null
+                    showing = target
+                    showingAt = list.indexOfFirst { it.openId == target.openId }.coerceAtLeast(0)
+                    turn++
                 }
             },
     ) {
@@ -254,7 +292,7 @@ fun CarBoard(
                 QueueColumn(
                     groups = groups,
                     queue = queue,
-                    marked = queue.indexOfFirst { it.openId == shownId },
+                    marked = queue.indexOfFirst { it.openId == page?.openId },
                     readAtMs = readAtMs,
                     stale = cold,
                     clock = clock,
@@ -271,7 +309,10 @@ fun CarBoard(
                         } else {
                             SessionPage(
                                 page = target,
-                                peek = pagePeek,
+                                // Each target draws its own read, looked up by its own openId (note 3):
+                                // during a turn the outgoing page shows its cached text, never the
+                                // incoming session's ask or reply.
+                                peek = peek?.takeIf { it.openId == target.openId },
                                 cachedSaid = saidCache[target.openId].orEmpty(),
                                 readAtMs = readAtMs,
                                 clock = clock,
@@ -442,87 +483,140 @@ private fun SessionPage(
     val spokenMeta = remember(page, readAtMs) {
         CarBoardPlan.metaLine(page, readAtMs, readAtMs)
     }
+    val ask = remember(peek?.asks, peek?.asksFailed) { peek?.asks?.let { CarBoardPlan.ask(it) } }
 
-    Column(
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .padding(start = 12.dp, end = 24.dp, top = 12.dp, bottom = BottomBarRoom),
     ) {
-        Text(
-            text = page.session.title,
-            style = CarPageTitleStyle,
-            color = PrintInk,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(8.dp))
-        CarTicked(
-            clock = clock,
-            style = CarMetaStyle,
-            color = PrintMute,
-            spoken = spokenMeta,
-            maxLines = 1,
-        ) { now ->
-            CarBoardPlan.metaLine(page, now, readAtMs)
-        }
-        Spacer(Modifier.height(20.dp))
+        val density = LocalDensity.current
+        val titleLine = with(density) { CarPageTitleStyle.lineHeight.toDp() }
+        val metaLine = with(density) { CarMetaStyle.fontSize.toDp() } * 1.4f
+        val capsLine = with(density) { CarCapsStyle.fontSize.toDp() } * 1.4f
+        val bodyLine = with(density) { CarBodyStyle.lineHeight.toDp() }
+        val waiting = page.group == CarGroup.Waiting
+        // What the fixed parts take at worst (a two-line title, its spacers, both small labels, the
+        // page number); the page has this much to share between the ask and LAST SAID.
+        val fixed = titleLine * 2 + 8.dp + metaLine + 20.dp + capsLine + 4.dp + 5.dp + metaLine +
+            (if (waiting) 20.dp else 0.dp)
+        val free = (maxHeight - fixed).coerceAtLeast(0.dp)
+        // The ask takes at most about 45 % of it and never the last three lines of LAST SAID (note 2).
+        val askRoom = minOf(free * 0.45f, (free - bodyLine * 3).coerceAtLeast(0.dp))
 
-        if (page.group == CarGroup.Waiting) {
-            Text("ASKS", style = CarCapsStyle, color = PassOrange, maxLines = 1)
-            Spacer(Modifier.height(4.dp))
-            if (peek == null || peek.asks.isEmpty()) {
-                Text(
-                    text = if (peek?.asksFailed == true) CarBoardPlan.NOT_READ else CarBoardPlan.READING,
-                    style = CarBodyStyle,
-                    color = PrintMute,
-                )
-            } else {
-                CarBoardPlan.ask(peek.asks)?.let { ask ->
-                    Text(
-                        text = ask.heading,
-                        style = CarRowTitleStyle,
-                        color = PrintInk,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    ask.items.forEachIndexed { number, label ->
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "${number + 1}. $label",
-                            style = CarBodyStyle,
-                            color = PrintInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (ask.tooMany) {
-                        Text(
-                            text = CarBoardPlan.MORE_IN_OPENCODE,
-                            style = CarMetaStyle,
-                            color = PrintMute,
-                            maxLines = 1,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                }
+        Column(Modifier.fillMaxSize()) {
+            Text(
+                text = page.session.title,
+                style = CarPageTitleStyle,
+                color = PrintInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(8.dp))
+            CarTicked(
+                clock = clock,
+                style = CarMetaStyle,
+                color = PrintMute,
+                spoken = spokenMeta,
+                maxLines = 1,
+            ) { now ->
+                CarBoardPlan.metaLine(page, now, readAtMs)
             }
             Spacer(Modifier.height(20.dp))
-        }
 
-        Text(saidLabel, style = CarCapsStyle, color = PrintMute, maxLines = 1)
+            if (waiting && askRoom > 1.dp) {
+                AskBlock(ask = ask, peek = peek, maxHeight = askRoom)
+                Spacer(Modifier.height(20.dp))
+            }
+
+            Text(saidLabel, style = CarCapsStyle, color = PrintMute, maxLines = 1)
+            Spacer(Modifier.height(4.dp))
+            SaidPane(
+                said = said,
+                muted = saidFailed || ((peek == null || reading) && cachedSaid.isEmpty()),
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.height(5.dp))
+            if (count > 0) {
+                Text(
+                    text = "${index + 1} / $count",
+                    style = CarMetaStyle,
+                    color = PrintMute,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The waiting page's ask, cut to the room the page can give it (brief cb-1f note 2): the label, the
+ * heading, as many numbered options as fit with one "+N more in OpenCode" line reserved when the
+ * list is cut. Its own height never grows past [maxHeight], so LAST SAID keeps its three lines.
+ */
+@Composable
+private fun AskBlock(ask: CarAsk?, peek: SessionPeek?, maxHeight: Dp) {
+    val density = LocalDensity.current
+    val capsLine = with(density) { CarCapsStyle.fontSize.toDp() } * 1.4f
+    val headingLine = with(density) { CarRowTitleStyle.lineHeight.toDp() }
+    val optionLine = with(density) { CarBodyStyle.lineHeight.toDp() }
+    val moreLine = with(density) { CarMetaStyle.fontSize.toDp() } * 1.4f
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .clipToBounds(),
+    ) {
+        Text("ASKS", style = CarCapsStyle, color = PassOrange, maxLines = 1)
         Spacer(Modifier.height(4.dp))
-        SaidPane(
-            said = said,
-            muted = saidFailed || ((peek == null || reading) && cachedSaid.isEmpty()),
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.height(5.dp))
-        if (count > 0) {
+        if (ask == null) {
             Text(
-                text = "${index + 1} / $count",
+                text = if (peek?.asksFailed == true) CarBoardPlan.NOT_READ else CarBoardPlan.READING,
+                style = CarBodyStyle,
+                color = PrintMute,
+            )
+            return@Column
+        }
+        val room = (maxHeight - capsLine - 4.dp).coerceAtLeast(0.dp)
+        val headingLines = if (room >= headingLine) minOf(2, (room / headingLine).toInt()) else 1
+        val headingRoom = (headingLine * headingLines).coerceAtMost(room)
+        Text(
+            text = ask.heading,
+            style = CarRowTitleStyle,
+            color = PrintInk,
+            maxLines = headingLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val optionsRoom = (room - headingRoom - 4.dp).coerceAtLeast(0.dp)
+        val reserveMore = ask.items.isNotEmpty() || ask.moreAsks
+        val roomForItems = if (reserveMore) (optionsRoom - moreLine).coerceAtLeast(0.dp) else optionsRoom
+        val fits = (roomForItems / optionLine).toInt().coerceAtLeast(0)
+        val shown = minOf(fits, ask.items.size)
+        ask.items.take(shown).forEachIndexed { number, label ->
+            Text(
+                text = "${number + 1}. $label",
+                style = CarBodyStyle,
+                color = PrintInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val cut = ask.items.size - shown
+        when {
+            cut > 0 -> Text(
+                text = "+$cut ${CarBoardPlan.MORE_IN_OPENCODE}",
                 style = CarMetaStyle,
                 color = PrintMute,
                 maxLines = 1,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            ask.moreAsks -> Text(
+                text = CarBoardPlan.MORE_IN_OPENCODE,
+                style = CarMetaStyle,
+                color = PrintMute,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
     }
