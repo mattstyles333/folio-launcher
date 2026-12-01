@@ -195,56 +195,151 @@ object PeekAnswer {
         val answer = LinkedHashMap<String, JsonElement>()
         fields.forEachIndexed { index, field ->
             val input = inputs[index] ?: FieldInput()
-            // Only an explicit required:false lets a field go unanswered (true, null/absent need one).
-            val needsValue = field.required != false
-            when (field.type) {
-                PeekFieldType.Boolean -> {
-                    val flag = input.flag
-                    if (flag == null) {
-                        if (needsValue) return PeekAnswerResult.Missing(index)
-                    } else {
-                        answer[field.key] = JsonPrimitive(flag)
-                    }
-                }
-                PeekFieldType.Multiselect -> {
-                    if (input.picked.any { picked -> field.options.none { it.value == picked } }) {
-                        return PeekAnswerResult.Invalid(index)
-                    }
-                    val values = ArrayList<String>(input.picked)
-                    val typed = input.text.trim()
-                    if (field.custom && typed.isNotEmpty()) values += typed
-                    if (values.isEmpty()) {
-                        if (needsValue) return PeekAnswerResult.Missing(index)
-                    } else {
-                        answer[field.key] = JsonArray(values.map { JsonPrimitive(it) })
-                    }
-                }
-                PeekFieldType.Text -> {
-                    val typed = input.text.trim()
-                    val value = when {
-                        // What was typed last is what is sent, and a chip is never silently kept.
-                        typed.isNotEmpty() -> {
-                            if (field.options.isNotEmpty() && !field.custom) return PeekAnswerResult.Invalid(index)
-                            typed
-                        }
-                        input.picked.isNotEmpty() -> {
-                            val picked = input.picked.first()
-                            if (field.options.none { it.value == picked }) return PeekAnswerResult.Invalid(index)
-                            picked
-                        }
-                        else -> null
-                    }
-                    if (value == null) {
-                        if (needsValue) return PeekAnswerResult.Missing(index)
-                    } else {
-                        answer[field.key] = JsonPrimitive(value)
-                    }
-                }
+            when (val value = fieldAnswer(field, input)) {
+                is FieldAnswer.Value -> answer[field.key] = value.element
+                // Only an explicit required:false lets a field go unanswered (true and null need one).
+                FieldAnswer.Absent -> if (field.required != false) return PeekAnswerResult.Missing(index)
+                FieldAnswer.Bad -> return PeekAnswerResult.Invalid(index)
             }
         }
         if (answer.isEmpty()) return PeekAnswerResult.Empty
         return PeekAnswerResult.Ready(JsonObject(answer))
     }
+}
+
+/** One field's answer from values alone: the value itself, none, or one this field can't take. */
+private sealed interface FieldAnswer {
+    data class Value(val element: JsonElement) : FieldAnswer
+
+    data object Absent : FieldAnswer
+
+    data object Bad : FieldAnswer
+}
+
+/**
+ * What one field would send (brief folio-16): the field's own rules, in one place, read by both
+ * [PeekAnswer.build] and [PeekNeeds] so the card's marks and Send can never disagree with what a
+ * press would actually send. Option chips send the option's `value` byte for byte, typed free text
+ * is trimmed and empty is no value, a multiselect is an array of option values.
+ */
+private fun fieldAnswer(field: PeekField, input: FieldInput): FieldAnswer = when (field.type) {
+    PeekFieldType.Boolean -> input.flag?.let { FieldAnswer.Value(JsonPrimitive(it)) } ?: FieldAnswer.Absent
+    PeekFieldType.Multiselect -> {
+        if (input.picked.any { picked -> field.options.none { it.value == picked } }) {
+            FieldAnswer.Bad
+        } else {
+            val values = ArrayList<String>(input.picked)
+            val typed = input.text.trim()
+            if (field.custom && typed.isNotEmpty()) values += typed
+            if (values.isEmpty()) FieldAnswer.Absent else FieldAnswer.Value(JsonArray(values.map { JsonPrimitive(it) }))
+        }
+    }
+    PeekFieldType.Text -> {
+        val typed = input.text.trim()
+        when {
+            // What was typed last is what is sent, and a chip is never silently kept.
+            typed.isNotEmpty() -> {
+                if (field.options.isNotEmpty() && !field.custom) FieldAnswer.Bad else FieldAnswer.Value(JsonPrimitive(typed))
+            }
+            input.picked.isNotEmpty() -> {
+                val picked = input.picked.first()
+                if (field.options.none { it.value == picked }) FieldAnswer.Bad else FieldAnswer.Value(JsonPrimitive(picked))
+            }
+            else -> FieldAnswer.Absent
+        }
+    }
+}
+
+/** One question's mark on the card (brief folio-16): answered with a value, and skippable. */
+data class PeekFieldMark(val answered: Boolean, val optional: Boolean)
+
+/**
+ * How a question form stands before Send (brief folio-16), worked out from values alone so the
+ * card's words and its scroll target can't disagree: each question's mark, how many answers Send
+ * is still waiting for, the question holding it up, and Send's own words. [ready] is exactly what
+ * [PeekAnswer.build] says, so the gate on Send is unchanged.
+ */
+data class PeekNeed(
+    /** One per shown question, in order. */
+    val marks: List<PeekFieldMark>,
+    /**
+     * Questions Send still waits for: a required one with no value, or a value its field can't
+     * take. At least 1 whenever Send isn't ready, since an all-optional form still needs one value.
+     */
+    val missing: Int,
+    /** The question to bring into view when Send isn't ready; -1 when it is. */
+    val firstIndex: Int,
+    /** Send's own words: "Send", "Pick an answer", "Type an answer" or "Answer N more". */
+    val label: String,
+    /** The builder would send this form as it stands. */
+    val ready: Boolean,
+) {
+    /**
+     * The small line above question [index]: "2 of 3 · ✓" once it has a value, "2 of 3 · optional"
+     * when the server let it be skipped, and null when there is nothing to say (one required
+     * question, unanswered). A form with one question never shows a number.
+     */
+    fun mark(index: Int): String? {
+        val parts = ArrayList<String>(2)
+        if (marks.size > 1) parts += "${index + 1} of ${marks.size}"
+        val mark = marks.getOrNull(index)
+        if (mark != null) {
+            if (mark.answered) parts += TICK else if (mark.optional) parts += OPTIONAL
+        }
+        return if (parts.isEmpty()) null else parts.joinToString(" · ")
+    }
+
+    companion object {
+        const val TICK = "✓"
+        const val OPTIONAL = "optional"
+    }
+}
+
+/**
+ * Send's state from values alone (brief folio-16). The card keeps a form's inputs by field key, so
+ * [of] takes them that way; [byIndex] gives the index-keyed map [PeekAnswer.build] and a send take.
+ */
+object PeekNeeds {
+    const val SEND = "Send"
+    const val PICK = "Pick an answer"
+    const val TYPE = "Type an answer"
+
+    fun of(fields: List<PeekField>, inputs: Map<String, FieldInput>): PeekNeed {
+        val answers = fields.map { fieldAnswer(it, inputs[it.key] ?: FieldInput()) }
+        val marks = fields.mapIndexed { index, field ->
+            PeekFieldMark(answered = answers[index] is FieldAnswer.Value, optional = field.required == false)
+        }
+        val blocked = fields.indices.filter { index ->
+            answers[index] is FieldAnswer.Bad ||
+                (answers[index] === FieldAnswer.Absent && fields[index].required != false)
+        }
+        val ready = PeekAnswer.build(fields, byIndex(fields, inputs)) is PeekAnswerResult.Ready
+        if (ready) {
+            return PeekNeed(marks = marks, missing = 0, firstIndex = -1, label = SEND, ready = true)
+        }
+        val label = when {
+            fields.size > 1 -> "Answer ${maxOf(blocked.size, 1)} more"
+            fields.singleOrNull()?.let(::textOnly) == true -> TYPE
+            else -> PICK
+        }
+        return PeekNeed(
+            marks = marks,
+            missing = maxOf(blocked.size, 1),
+            // Nothing blocked but nothing sent either (an all-optional form with no value): the
+            // first question is where a value starts.
+            firstIndex = blocked.firstOrNull() ?: fields.indices.firstOrNull() ?: -1,
+            label = label,
+            ready = false,
+        )
+    }
+
+    /** The same inputs keyed by field index, which is what [PeekAnswer.build] and a send take. */
+    fun byIndex(fields: List<PeekField>, inputs: Map<String, FieldInput>): Map<Int, FieldInput> =
+        fields.mapIndexedNotNull { index, field -> inputs[field.key]?.let { index to it } }.toMap()
+
+    /** No options and no chips: the box is the only control, so its words say to type. */
+    private fun textOnly(field: PeekField): Boolean =
+        field.type == PeekFieldType.Text && field.options.isEmpty()
 }
 
 /**
