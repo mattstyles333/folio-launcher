@@ -56,8 +56,14 @@ import kotlin.math.abs
 private val CapsuleWidth = 10.dp
 private val CapsuleHeight = 30.dp
 
-/** The capsule's pressable box: 8 dp of the gap on each side, and 48 dp high for the finger. */
-private val CapsuleTouchWidth = 18.dp
+/**
+ * The capsule's pressable box: 48 dp square, Android's minimum touch target. It was 18 dp wide (the
+ * 10 dp capsule and 8 dp of the gap on each side), and the platform reports a node narrower than
+ * 48 dp as its minimum-touch expansion, trimmed at the next node: every capsule's accessibility
+ * bounds sat up to 15 dp left of the capsule it draws, so a tap taken from those bounds opened the
+ * session to its left. A 48 dp box is reported as itself, and the capsule stays centred in it.
+ */
+private val CapsuleTouchWidth = 48.dp
 private val CapsuleTouchHeight = 48.dp
 private val CapsuleCorner = 5.dp
 
