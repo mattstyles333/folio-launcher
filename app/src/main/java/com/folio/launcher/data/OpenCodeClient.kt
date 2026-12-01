@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /** What one read of the OpenCode server found: a board, or why there isn't one. */
@@ -184,7 +185,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private val rootRows = LinkedHashMap<String, SessionRow>()
 
     /** The asks the last probe found, kept for the sessions a probe-skipping tick still probes. */
-    private val pendingAsks = HashMap<String, Boolean>()
+    private val pendingAsks = HashMap<String, PendingAsk>()
+
+    /**
+     * When a form's ask was raised, by form id (brief sh-1 amendment 1): the tool part's own
+     * `time.created`, read once when the ask is first seen, never paged for, never read twice.
+     */
+    private val askCreated = HashMap<String, Long>()
 
     /**
      * Where the last probe tick stopped in the sorted candidates (brief folio-7d). With more running
@@ -193,6 +200,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * the board tick reads or moves it.
      */
     private var probeCursor = 0
+
+    /** The same round-robin over the sessions already known pending (brief sh-1, behaviour 6). */
+    private var pendingProbeCursor = 0
+
+    /** True while the roots list last read was at its limit: there may be older sessions. */
+    private var rootsFull = false
 
     /** The active and job ids of the last tick: the roots list and the asks are due when those changed. */
     private var lastIds: Set<String>? = null
@@ -704,7 +717,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 val child = job.childSessionID ?: return@mapNotNull null
                 // The job map gives this edge without a GET.
                 parents[child] = parent
-                RunningJob(parent, child)
+                RunningJob(parent, child, job.time?.started)
             }
 
         val ids = LinkedHashSet<String>()
@@ -726,7 +739,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         val rows = LinkedHashMap<String, SessionRow>()
         if (rootsDue || index % ROOTS_EVERY == 0) {
             val fresh = LinkedHashMap<String, SessionRow>()
-            for (dto in fetchRoots()) {
+            val landed = fetchRoots()
+            // A list that came back at the limit may have older sessions behind it (brief sh-1).
+            rootsFull = landed.size >= ROOTS_LIMIT
+            for (dto in landed) {
                 dto.toRow()?.let { fresh[it.id] = it }
                 parents[dto.id] = dto.parentID
                 rememberDirectory(dto.id, dto.location?.directory)
@@ -763,13 +779,11 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
         // Contract §3: probe the working sessions and the roots they roll up to, at most 8 sessions,
         // at most 4 requests in flight, on the first and every 3rd tick — and again after a pass
-        // that didn't land. Known-pending ids first (sorted, so "the first eight" is stable; they
-        // must be re-probed every probe tick, or an answer is never noticed and a waiting question
-        // falls off the board), then the other candidates round-robin (brief folio-7d): active ids,
-        // job children and their roots, de-duplicated, ids with no resolved root skipped, sorted by
-        // id and picked up from where the last probe tick stopped. With N candidates and P pending,
-        // every candidate is asked at least once every ceil(N / (8 - P)) probe ticks; P >= 8 leaves
-        // the remaining pending ids unasked, and they keep their pending state.
+        // that didn't land. Known-pending ids and the candidates (active ids, job children and
+        // their roots, de-duplicated, ids with no resolved root skipped, sorted by id) each rotate
+        // through their share of the slots (SessionRules.probePlan): 3 slots are always kept for
+        // working sessions not known pending, so 8 or more pending asks can't hide a new one
+        // (brief sh-1, behaviour 6). The request budget is the same: two GETs per asked session.
         val pendingFirst = pendingAsks.keys.sorted()
         val candidateSet = LinkedHashSet<String>()
         for (id in activeIds) if (SessionRules.rootOf(id, parents) != null) candidateSet += id
@@ -785,38 +799,52 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             // Consumed here, at the start of the pass: any request made during the probe stays
             // set for the next tick, so an answer's re-probe can't be lost by this one.
             reprobe.set(false)
-            val probed = ArrayList<String>(PROBES_MAX)
-            for (id in pendingFirst.take(PROBES_MAX)) probed += id
-            val slots = PROBES_MAX - probed.size
-            if (slots > 0 && candidates.isNotEmpty()) {
-                val take = minOf(slots, candidates.size)
-                var at = probeCursor % candidates.size
-                repeat(take) {
-                    probed += candidates[at]
-                    at = (at + 1) % candidates.size
-                }
-                // The next probe tick continues from here, wrapping: no session stays past the cap.
-                probeCursor = at
-            }
+            val plan = SessionRules.probePlan(
+                pending = pendingFirst,
+                candidates = candidates,
+                pendingCursor = pendingProbeCursor,
+                candidateCursor = probeCursor,
+            )
+            pendingProbeCursor = plan.pendingCursor
+            probeCursor = plan.candidateCursor
             // One value per id, collected by awaitAll: the probes run in parallel, so nothing is
             // written into a shared map from inside them (a lost concurrent write here used to drop
             // a waiting session from the board).
             val answers = coroutineScope {
-                probed.map { id ->
+                plan.ids.map { id ->
                     async {
                         val form = gate.withPermit { get("/api/session/$id/form", "form") }
                         val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
                         // Contract §3: a 401 anywhere stops the read, so it stops here too.
                         if (form is Reply.Unauthorized || permission is Reply.Unauthorized) throw AuthFailure()
-                        id to (form.asksForASession() || permission.asksForASession())
+                        id to askOf(form, permission)
                     }
                 }.awaitAll()
             }
             // Only the ids asked this tick are judged: one that had no ask is answered and
-            // forgotten, and a known-pending id that didn't fit in the eight was not asked, so it
+            // forgotten, and a known-pending id that didn't fit the pass was not asked, so it
             // keeps its pending state (a clear of the whole map here is what used to flicker).
-            for (id in probed) pendingAsks.remove(id)
-            for ((id, asks) in answers) if (asks) pendingAsks[id] = true
+            for ((id, ask) in answers) {
+                val previous = pendingAsks[id]
+                if (ask == null) {
+                    pendingAsks.remove(id)
+                    continue
+                }
+                // Brief sh-1, behaviour 5 and amendment 1: the ask's kind, headline and count are
+                // the probe's own; its timestamp is settled once, at first sight, and kept while
+                // that same ask stays pending.
+                val sinceMs = when {
+                    previous == null || previous.askId != ask.askId -> askSince(id, ask, rows, parents, gate)
+                    else -> previous.sinceMs
+                }
+                pendingAsks[id] = PendingAsk(
+                    kind = ask.kind,
+                    headline = ask.headline ?: previous?.headline,
+                    sinceMs = sinceMs,
+                    askId = ask.askId,
+                    count = ask.count,
+                )
+            }
             probesDue = false
         }
         // Every known-pending id, probed this tick or not: skipping a probe keeps a waiting
@@ -833,6 +861,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 pending = pending,
                 nowMs = System.currentTimeMillis(),
                 fetchedAtElapsedMs = SystemClock.elapsedRealtime(),
+                rootsFull = rootsFull,
             ),
         )
     }
@@ -1290,19 +1319,147 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** A read or a parse that didn't land. */
     private class ReadFailure : Exception()
 
-    /** Pending forms/permissions are arrays; anything unreadable is no ask, not a crash. */
-    private fun Reply.asksForASession(): Boolean = when (this) {
-        is Reply.Body -> runCatching { json.decodeFromString<SessionFormResponse>(text).data.isNotEmpty() }
-            .getOrDefault(false)
-        else -> false
+    /**
+     * What one session is asking, as the probe needs it (brief sh-1, behaviour 5): the form first
+     * (a question), else the permission. Unreadable JSON is no ask, exactly as the old
+     * is-there-one read was. Nothing here keeps a resource, a command or a message.
+     */
+    private fun askOf(form: Reply, permission: Reply): AskSummary? =
+        form.formAsk() ?: permission.permissionAsk()
+
+    private fun Reply.formAsk(): AskSummary? = when (this) {
+        is Reply.Body -> runCatching { parseFormAsk(text) }.getOrNull()
+        else -> null
     }
+
+    private fun Reply.permissionAsk(): AskSummary? = when (this) {
+        is Reply.Body -> runCatching { parsePermissionAsk(text) }.getOrNull()
+        else -> null
+    }
+
+    /**
+     * One question form's headline and count: the first shown question's header, else the form's
+     * own title; the number of shown (not hidden) questions. Its metadata names the tool part that
+     * raised it, whose `time.created` is the ask's own timestamp (amendment 1).
+     */
+    private fun parseFormAsk(body: String): AskSummary? {
+        val form = rowsOf(body).firstOrNull() as? JsonObject ?: return null
+        val fields = (form["fields"] as? JsonArray).orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .filterNot { it.bool("hidden") }
+        val header = fields.firstOrNull()?.let { field ->
+            field.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: field.strictString("key")
+        }
+        val headline = header ?: form.string("title")
+        val toolPart = (form["metadata"] as? JsonObject)
+            ?.get("tool")
+            ?.let { it as? JsonObject }
+        val tool = toolPart?.strictString("id")?.takeIf { it.isNotEmpty() }?.let { partId ->
+            ToolRef(messageId = toolPart.strictString("messageID").orEmpty(), partId = partId)
+        }
+        return AskSummary(
+            kind = AskKind.Question,
+            headline = capHeadline(headline),
+            askId = form.strictString("id").orEmpty(),
+            count = fields.size,
+            tool = tool,
+        )
+    }
+
+    /** The permission's action alone: never its resources or message (brief sh-1, behaviour 5). */
+    private fun parsePermissionAsk(body: String): AskSummary? {
+        val request = rowsOf(body).firstOrNull() as? JsonObject ?: return null
+        return AskSummary(
+            kind = AskKind.Permission,
+            headline = capHeadline(request.string("action")),
+            askId = request.strictString("id").orEmpty(),
+            count = 0,
+        )
+    }
+
+    /**
+     * When a newly seen ask was raised (brief sh-1 amendment 1), never "now": a question form whose
+     * metadata names its tool part takes that part's `time.created`, read once per ask with one GET
+     * of the session's newest assistant message and cached by form id; anything else — a permission,
+     * a part not in that one message (never paged for), a read that failed — falls back to the
+     * session row's updatedMs as read now, and a row nobody knows is 0 (the board shows no time).
+     */
+    private suspend fun askSince(
+        id: String,
+        ask: AskSummary,
+        rows: Map<String, SessionRow>,
+        parents: Map<String, String?>,
+        gate: Semaphore,
+    ): Long {
+        val tool = ask.tool
+        if (ask.kind == AskKind.Question && tool != null && ask.askId.isNotEmpty()) {
+            askCreated[ask.askId]?.let { return it }
+            val created = toolCreated(id, tool, gate)
+            if (created != null && created > 0L) {
+                if (askCreated.size >= PARENT_CACHE_MAX) askCreated.clear()
+                askCreated[ask.askId] = created
+                return created
+            }
+        }
+        return rowUpdated(id, rows, parents)
+    }
+
+    /** The tool part's `time.created` from the session's newest assistant message, or null. */
+    private suspend fun toolCreated(sessionId: String, tool: ToolRef, gate: Semaphore): Long? {
+        val reply = gate.withPermit { get("/api/session/$sessionId/message?$LAST_ASSISTANT", "message") }
+        if (reply !is Reply.Body) return null
+        return runCatching { toolPartCreated(reply.text, tool) }.getOrNull()
+    }
+
+    private fun toolPartCreated(body: String, tool: ToolRef): Long? {
+        for (element in rowsOf(body)) {
+            val message = element as? JsonObject ?: continue
+            if (message.string("type") != "assistant") continue
+            if (tool.messageId.isNotEmpty() && message.strictString("id") != tool.messageId) continue
+            for (part in (message["content"] as? JsonArray).orEmpty()) {
+                val toolPart = part as? JsonObject ?: continue
+                if (toolPart.string("type") != "tool") continue
+                if (toolPart.strictString("id") != tool.partId) continue
+                val created = ((toolPart["time"] as? JsonObject)?.get("created") as? JsonPrimitive)
+                    ?.longOrNull
+                if (created != null && created > 0L) return created
+            }
+        }
+        return null
+    }
+
+    /** The session row's updatedMs, else the row of the root it rolls up to, else 0. */
+    private fun rowUpdated(id: String, rows: Map<String, SessionRow>, parents: Map<String, String?>): Long {
+        rows[id]?.updatedMs?.takeIf { it > 0L }?.let { return it }
+        val root = SessionRules.rootOf(id, parents) ?: return 0L
+        return rows[root]?.updatedMs?.takeIf { it > 0L } ?: 0L
+    }
+
+    /** A headline is one line of at most [SessionRules.ASK_HEADLINE_MAX] characters. */
+    private fun capHeadline(text: String?): String? {
+        val trimmed = text?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.length <= SessionRules.ASK_HEADLINE_MAX) return trimmed
+        return trimmed.take(SessionRules.ASK_HEADLINE_MAX).trimEnd()
+    }
+
+    /** One ask as the probe read it: its kind, one-line headline, id and shown-question count. */
+    private data class AskSummary(
+        val kind: AskKind,
+        val headline: String?,
+        val askId: String,
+        val count: Int,
+        val tool: ToolRef? = null,
+    )
+
+    /** The tool part a question form's metadata names: its message, and the part itself. */
+    private data class ToolRef(val messageId: String, val partId: String)
 
     companion object {
         private const val AUTH_USER = "opencode"
         private const val RUNNING = "running"
         private const val CONNECT_MS = 4_000
         private const val READ_MS = 5_000
-        private const val PROBES_MAX = 8
         private const val PARENT_GETS_MAX = 8
         private const val PARENT_CACHE_MAX = 400
         private const val MAX_IN_FLIGHT = 4
@@ -1315,7 +1472,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val ROOTS_EVERY = 6
         private const val PROBES_EVERY = 3
 
-        private const val ROOTS = "/api/session?parentID=null&order=desc&limit=12"
+        private const val ROOTS = "/api/session?parentID=null&archived=false&order=desc&limit=40"
+        private const val ROOTS_LIMIT = 40
         private const val SESSION = "/api/session"
         private const val ACTIVE = "/api/session/active"
         private const val JOBS = "/api/experimental/job"
@@ -1410,14 +1568,12 @@ internal data class JobDto(
     val sessionID: String? = null,
     val childSessionID: String? = null,
     val status: String? = null,
+    val time: JobTimeDto? = null,
 )
 
-/** Forms and permissions share the `{"data":[...]}` shape; only "is there one" is read. */
+/** When a running job started (brief sh-1, behaviour 7): an idle root's children began then. */
 @Serializable
-internal data class SessionFormResponse(val data: List<SessionAskDto> = emptyList())
-
-@Serializable
-internal data class SessionAskDto(val id: String = "", val sessionID: String? = null)
+internal data class JobTimeDto(val started: Long? = null)
 
 /** The card draws a few fields, whole; a form with more is cut here rather than at the layout. */
 private const val MAX_PEEK_FIELDS = 12

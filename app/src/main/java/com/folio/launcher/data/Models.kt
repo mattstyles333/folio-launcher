@@ -11,6 +11,9 @@ enum class OnboardingStep { Role, Wallpaper, Access }
 /** Jev in search: no key, key being checked, working, refused, saved but unreachable, or out of credit (or over its spending limit). */
 enum class BrainStatus { Off, Checking, Ready, Rejected, Unverified, NoCredit }
 
+/** How home looks (brief sh-1): the sessions board, or the print. Nothing reads it yet. */
+enum class HomeStyle { Sessions, Print }
+
 data class LaunchableApp(
     val packageName: String,
     val activityName: String,
@@ -137,6 +140,10 @@ data class HomeUiState(
     val openCodeSummary: String = "",
     /** The OpenCode rows the home rail draws, board order; empty when there's no board to draw. */
     val openCodeSessions: List<BoardSession> = emptyList(),
+    /** The same board grouped for the sessions home (brief sh-1); empty when there's no board. */
+    val sessionGroups: SessionGroups = SessionGroups(),
+    /** The stored home style, else Sessions when OpenCode is configured, else Print (brief sh-1). */
+    val homeStyle: HomeStyle = HomeStyle.Print,
     /** When those rows were read: a row's age is this minus its `sinceMs`, never below zero. */
     val openCodeReadAtMs: Long = 0L,
     /** The peek card's session and what was last read of it; null = the card is closed. */

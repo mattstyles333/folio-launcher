@@ -81,6 +81,12 @@ data class Prefs(
     /** The user's own OpenCode server: https base URL only, and the server password (Basic auth). */
     val openCodeUrl: String = "",
     val openCodePassword: String = "",
+    /** Home style (brief sh-1): null = automatic — Sessions when OpenCode is configured, else Print. */
+    val homeStyle: HomeStyle? = null,
+    /** Finished runs already seen on this phone: rootId → the finishedMs that was read (brief sh-1). */
+    val openCodeSeen: Map<String, Long> = emptyMap(),
+    /** When the board's groups were first computed; a finish before it counts as read (brief sh-1). */
+    val openCodeSeenBaseline: Long = 0L,
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */
     val diagnostics: Boolean = true,
 ) {
