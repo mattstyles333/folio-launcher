@@ -15,7 +15,7 @@ enum class AiKind(
         listOf("com.google.android.apps.gemini", "com.google.android.apps.bard"),
     ),
     Claude("Claude", listOf("com.anthropic.claude")),
-    OpenCode("OpenCode", listOf("ai.opencode.mobilecode")),
+    OpenCode("OpenCode", listOf("ai.opencode.mobilecode", "ai.opencode.mobilecode.debug")),
 }
 
 object AiApps {

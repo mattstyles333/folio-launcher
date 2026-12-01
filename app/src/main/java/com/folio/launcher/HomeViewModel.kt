@@ -898,7 +898,7 @@ class HomeViewModel(
         peekJob?.cancel()
         peekJob = null
         val installed = runCatching {
-            app.packageManager.getLaunchIntentForPackage(OpenCodeApp.PACKAGE) != null
+            OpenCodeApp.installed(app.packageManager) != null
         }.getOrDefault(false)
         extra.update {
             it.copy(
