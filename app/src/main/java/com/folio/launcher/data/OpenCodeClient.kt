@@ -856,6 +856,22 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 if (settled > 0L) askTimes[lookup.askId] = settled
                 if (settled != current.sinceMs) pendingAsks[id] = current.copy(sinceMs = settled)
             }
+            // Brief sh-1g note A: an asking session a job map named has no row in a roots read, and
+            // its ticket would carry no time. Read that one session once, on this pass, beside the
+            // probes and under the gate — only for a first sight whose time isn't already stored.
+            val firstSight = answers.filter { (id, ask) ->
+                ask != null && ask.askId.isNotEmpty() &&
+                    (askTimes[ask.askId] ?: 0L) <= 0L &&
+                    pendingAsks[id]?.askId != ask.askId &&
+                    rows[id] == null
+            }.map { it.first }
+            val rowTimes = if (firstSight.isEmpty()) {
+                emptyMap()
+            } else {
+                coroutineScope {
+                    firstSight.map { id -> async { id to sessionUpdated(id, gate) } }.awaitAll().toMap()
+                }
+            }
             // Only the ids asked this tick are judged: one that had no ask is answered and
             // forgotten, and a known-pending id that didn't fit the pass was not asked, so it
             // keeps its pending state (a clear of the whole map here is what used to flicker).
@@ -872,18 +888,22 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 val sinceMs = when {
                     known != null -> known
                     sameAsk -> previous.sinceMs
-                    // Brief sh-1f note 2: the asking session's own row, never its root's.
-                    else -> rowUpdated(id, rows)
+                    // Brief sh-1f note 2 and sh-1g note A: the asking session's own time, from its
+                    // row in this read or the one read just for it — never its root's.
+                    else -> rowTimes[id] ?: rowUpdated(id, rows)
                 }
-                if (known == null) {
-                    val better = ask.kind == AskKind.Question && ask.tool != null && ask.askId.isNotEmpty()
-                    if (better && ask.askId !in attemptedLookups) {
-                        // Owed: the board goes out with the row time, the tool time lands later.
-                        pendingLookups[id] = AskLookup(ask.askId, ask.tool)
-                    } else if (!better && ask.askId.isNotEmpty() && sinceMs > 0L) {
-                        // Nothing better exists: the row's time is the ask's time, kept for good.
-                        askTimes[ask.askId] = sinceMs
-                    }
+                if (ask.askId.isNotEmpty() && sinceMs > 0L && askTimes[ask.askId] != sinceMs) {
+                    // Brief sh-1g note B: the first time resolved for an ask, the fallback included,
+                    // is stored on the pass that first sees it; a deferred tool time may replace it
+                    // once, in this process, and only then is it written again.
+                    askTimes[ask.askId] = sinceMs
+                }
+                // Brief sh-1f note 1 and sh-1g note B: a question's own tool time is still owed on
+                // a later pass, unless this ask id already has a time from the store.
+                if (ask.kind == AskKind.Question && ask.tool != null && ask.askId.isNotEmpty() &&
+                    ask.askId !in attemptedLookups && ask.askId !in knownAskTimes
+                ) {
+                    pendingLookups[id] = AskLookup(ask.askId, ask.tool)
                 }
                 pendingAsks[id] = PendingAsk(
                     kind = ask.kind,
@@ -1472,10 +1492,25 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /**
      * The asking session's own updatedMs as this read saw it (brief sh-1f note 2): the id the ask
      * sits on, never the root's — the root's is only the ask's when the ask is on the root. 0 when
-     * that row isn't in this read, and then the board shows no waiting time.
+     * that row isn't in this read, and then [sessionUpdated] may still find it.
      */
     private fun rowUpdated(id: String, rows: Map<String, SessionRow>): Long =
         rows[id]?.updatedMs?.takeIf { it > 0L } ?: 0L
+
+    /**
+     * One `GET /api/session/<id>` for an asking session with no row in this read (brief sh-1g note
+     * A): its own updated time, under the gate, once per ask. A 401 stops the read as any other
+     * does; a failure or a row with no time leaves it unknown, and then the ticket shows no timer.
+     */
+    private suspend fun sessionUpdated(id: String, gate: Semaphore): Long? {
+        val reply = gate.withPermit { get("/api/session/$id", "session") }
+        return when (reply) {
+            is Reply.Body -> runCatching { parseSession(reply.text)?.toRow() }.getOrNull()
+                ?.updatedMs?.takeIf { it > 0L }
+            Reply.Unauthorized -> throw AuthFailure()
+            else -> null
+        }
+    }
 
     /** A headline is one line of at most [SessionRules.ASK_HEADLINE_MAX] characters. */
     private fun capHeadline(text: String?): String? {

@@ -343,7 +343,9 @@ object SessionRules {
                 }
             }
         }
-        waiting.sortBy { it.waitingSinceMs ?: it.sinceMs }
+        // Brief sh-1g note A: a waiting row with no known time sorts after the ones with one
+        // (oldest first among those that have one); the rest keep the board's order.
+        waiting.sortWith(compareBy<BoardSession> { it.waitingSinceMs == null }.thenBy { it.waitingSinceMs ?: 0L })
         running.sortBy { it.startedMs ?: it.sinceMs }
         finished.sortWith(compareBy<BoardSession> { finishedRank(it) }.thenByDescending { it.finishedMs ?: 0L })
         return SessionGroups(
