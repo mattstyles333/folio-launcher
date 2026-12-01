@@ -50,7 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.folio.launcher.data.projectName
+import com.folio.launcher.data.AskProject
 import com.folio.launcher.ui.PrintInk
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -66,10 +66,12 @@ fun AskOverlay(
     onDismiss: () -> Unit,
     /** Ask with OpenCode (brief folio-9): on only when it is chosen, connected, and the board is Ok. */
     openCode: Boolean = false,
-    /** The projects a new session can start in, newest first (directories). */
-    projects: List<String> = emptyList(),
+    /** The projects a new session can start in, newest first. */
+    projects: List<AskProject> = emptyList(),
     /** A Send is on its way. */
     sending: Boolean = false,
+    /** The Send has started a session: the overlay is done until it closes (brief folio-9b). */
+    finished: Boolean = false,
     /** What the last Send did, as one line. */
     note: String = "",
     /** Send with the typed text, in the picked project's directory. */
@@ -85,12 +87,15 @@ fun AskOverlay(
         LaunchedEffect(visible, ready) {
             if (visible && ready) focus.requestFocus()
         }
-        // The first project is preselected; a tap picks another. Reset on each open, never on a
-        // board tick, so a pick isn't lost while the overlay is up.
+        // The default is fixed when the overlay opens, and an explicit pick is never swapped for
+        // another project: if either drops out of the list, Send waits for a tap (brief folio-9b).
+        val initial = remember(visible) { projects.firstOrNull()?.directory }
         var picked by remember(visible) { mutableStateOf<String?>(null) }
-        val project = picked?.takeIf { it in projects } ?: projects.firstOrNull()
+        val chosen = picked ?: initial
+        val project = chosen?.let { dir -> projects.firstOrNull { it.directory == dir } }
+        val dropped = picked != null && project == null
         val typed = query.trim()
-        val canSend = openCode && project != null && typed.isNotEmpty() && !sending
+        val canSend = openCode && project != null && typed.isNotEmpty() && !sending && !finished
         Box(
             Modifier
                 .fillMaxSize()
@@ -131,6 +136,8 @@ fun AskOverlay(
                             .fillMaxWidth()
                             .focusRequester(focus),
                         singleLine = true,
+                        // A started session is done: nothing more can be typed into it.
+                        readOnly = finished,
                         cursorBrush = SolidColor(accent),
                         textStyle = TextStyle(
                             color = PrintInk,
@@ -139,8 +146,15 @@ fun AskOverlay(
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(
-                            // With a project and text, Go is Send; otherwise today's launch.
-                            onGo = { if (canSend) project?.let { onSend(typed, it) } else onAsk(query) },
+                            // In OpenCode mode Go only ever means Send, and does nothing when Send
+                            // is disabled; otherwise it is today's launch (brief folio-9b).
+                            onGo = {
+                                if (openCode) {
+                                    if (canSend) project?.let { onSend(typed, it.directory) }
+                                } else {
+                                    onAsk(query)
+                                }
+                            },
                         ),
                         decorationBox = { inner ->
                             Box {
@@ -178,10 +192,10 @@ fun AskOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                projects.forEach { directory ->
-                                    val on = directory == project
+                                projects.forEach { offered ->
+                                    val on = offered.directory == project?.directory
                                     Text(
-                                        text = projectName(directory),
+                                        text = offered.label,
                                         color = PrintInk.copy(alpha = if (on) 1f else 0.78f),
                                         fontSize = 14.sp,
                                         modifier = Modifier
@@ -189,12 +203,21 @@ fun AskOverlay(
                                             .background(
                                                 if (on) accent.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.10f),
                                             )
-                                            .clickable { picked = directory }
+                                            .clickable(enabled = !finished) { picked = offered.directory }
                                             .padding(horizontal = 14.dp, vertical = 9.dp),
                                     )
                                 }
                             }
                         }
+                    }
+                    // The pick dropped out of the list (a board tick): no silent swap, just say so.
+                    if (openCode && projects.isNotEmpty() && project == null) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            if (dropped) "Pick a project again." else "Pick a project.",
+                            color = PrintInk.copy(alpha = 0.62f),
+                            fontSize = 14.sp,
+                        )
                     }
                     if (note.isNotEmpty()) {
                         Spacer(Modifier.height(14.dp))
@@ -229,14 +252,14 @@ fun AskOverlay(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (openCode && projects.isNotEmpty()) {
+                    if (!finished && openCode && projects.isNotEmpty()) {
                         Text(
                             if (sending) "Sending…" else "Send",
                             color = accent.copy(alpha = if (canSend) 0.92f else 0.32f),
                             fontSize = 16.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(18.dp))
-                                .clickable(enabled = canSend) { project?.let { onSend(typed, it) } }
+                                .clickable(enabled = canSend) { project?.let { onSend(typed, it.directory) } }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         )
                         Spacer(Modifier.width(12.dp))

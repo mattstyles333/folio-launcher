@@ -24,14 +24,20 @@ data class SessionBoard(
     val sessions: List<BoardSession>,
     val fetchedAtElapsedMs: Long,
     /**
-     * Up to [SessionRules.MAX_PROJECTS] distinct project directories, newest first: the rows on the
-     * board, then the other roots the read landed. Ask's chips start a session in one (brief folio-9).
+     * Up to [SessionRules.MAX_PROJECTS] projects Ask can start a session in (brief folio-9b): the
+     * roots this read landed, unarchived, newest update first, one per directory.
      */
-    val projects: List<String> = emptyList(),
+    val projects: List<AskProject> = emptyList(),
 ) {
     /** "1 needs you · 3 working · 1 finished", or "Nothing running". */
     val summary: String get() = summaryOf(sessions)
 }
+
+/**
+ * One project Ask offers: the full [directory] the create POST carries, and the chip's [label]
+ * (the last segment, or "<parent>/<last>" when two projects share it).
+ */
+data class AskProject(val directory: String, val label: String)
 
 /** One session as the server sent it; only the fields the board reads. Absent values are null. */
 data class SessionRow(
@@ -141,26 +147,40 @@ object SessionRules {
         val ordered = out
             .sortedWith(compareBy<BoardSession> { it.state.ordinal }.thenByDescending { it.sinceMs })
             .take(MAX_ROWS)
-        return SessionBoard(ordered, fetchedAtElapsedMs, projectsOf(ordered, rows))
+        return SessionBoard(ordered, fetchedAtElapsedMs, projectsOf(rows))
     }
 
     /**
-     * The projects Ask can start in (brief folio-9): the board rows' own directories first, in
-     * board order, then every other root this read landed, newest first. Distinct by directory,
-     * empty directories dropped, at most [MAX_PROJECTS]. Pure.
+     * The projects Ask can start in (brief folio-9b): the unarchived roots this read landed, by
+     * their last update, newest first; one per directory; at most [MAX_PROJECTS]. Agents' scratch
+     * places are not projects: a directory inside `/.claude/worktrees/` or under `/tmp/` is skipped.
+     * Pure.
      */
-    private fun projectsOf(ordered: List<BoardSession>, rows: Map<String, SessionRow>): List<String> {
-        val out = ArrayList<String>(MAX_PROJECTS)
-        fun add(directory: String?) {
-            val path = directory?.trim().orEmpty()
-            if (path.isEmpty() || path in out || out.size >= MAX_PROJECTS) return
-            out += path
+    private fun projectsOf(rows: Map<String, SessionRow>): List<AskProject> {
+        val dirs = ArrayList<String>(MAX_PROJECTS)
+        val roots = rows.values
+            .filter { it.parentId == null && (it.archivedMs ?: 0L) <= 0L }
+            .sortedByDescending { it.updatedMs }
+        for (row in roots) {
+            if (dirs.size >= MAX_PROJECTS) break
+            val path = row.directory.trim().trimEnd('/')
+            if (path.isEmpty() || scratch(path) || path in dirs) continue
+            dirs += path
         }
-        for (row in ordered) add(rows[row.rootId]?.directory)
-        for (row in rows.values.filter { it.parentId == null }.sortedByDescending { it.updatedMs }) {
-            add(row.directory)
-        }
-        return out
+        return dirs.map { AskProject(it, labelFor(it, dirs)) }
+    }
+
+    /** A worktree or a temp directory is an agent's scratch place, not a project to start work in. */
+    private fun scratch(directory: String): Boolean =
+        directory.contains("/.claude/worktrees/") || directory == "/tmp" || directory.startsWith("/tmp/")
+
+    /** The last segment, or "<parent>/<last>" when another offered project ends the same way. */
+    private fun labelFor(directory: String, all: List<String>): String {
+        val last = directory.substringAfterLast('/')
+        val clash = all.any { it != directory && it.substringAfterLast('/') == last }
+        if (!clash) return last
+        val parent = directory.substringBeforeLast('/', "").substringAfterLast('/')
+        return if (parent.isEmpty()) last else "$parent/$last"
     }
 
     /** Rule 8: an age never runs negative (the server's clock can be ahead of the phone's). */

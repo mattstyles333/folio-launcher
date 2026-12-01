@@ -215,7 +215,9 @@ class MainActivity : ComponentActivity() {
                             onOpenPlayer = { viewModel.openPlayer(this@MainActivity) },
                             onHideApp = { viewModel.hideApp(it) },
                             onAskAi = { viewModel.openAi(this@MainActivity, it) },
-                            onAskOpenCode = viewModel::askOpenCode,
+                            onAskOpenCode = { text, project, ticket, token ->
+                                viewModel.askOpenCode(text, project, ticket, token)
+                            },
                             onAskResultShown = { viewModel.clearAskResult() },
                             onOpenGoogleSearch = { viewModel.openGoogleSearch(this@MainActivity) },
                             searchHint = searchHint,

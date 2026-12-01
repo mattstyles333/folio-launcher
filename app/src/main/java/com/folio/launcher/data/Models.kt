@@ -30,24 +30,36 @@ data class RailSlot(
 )
 
 /**
- * What one Ask-with-OpenCode press did (brief folio-9). Nothing is ever retried by itself: a lost
+ * What one Ask-with-OpenCode press did (brief folio-9b). Nothing is ever retried by itself: a lost
  * reply is one GET by id, and the rail's next read shows the truth. No case holds the typed text.
  */
 sealed interface AskStart {
     /** The session exists and the message went: the overlay says so, then closes. */
     data class Started(val project: String) : AskStart
 
-    /** The session exists but the message didn't go. */
-    data class EmptyStarted(val project: String) : AskStart
+    /** The session exists, and the server refused the message with [status]. */
+    data class EmptyRefused(val project: String, val status: Int) : AskStart
 
-    /** The server answered with a status that isn't success. */
+    /** The session exists, and the message was never written (the connection didn't take it). */
+    data class EmptyNotSent(val project: String) : AskStart
+
+    /** The session exists, and the message's reply was lost: it may or may not have arrived. */
+    data class EmptyLost(val project: String) : AskStart
+
+    /** Creating the session was refused with [status]: nothing was created. */
     data class Refused(val status: Int) : AskStart
 
-    /** No answer at all, and no way to tell whether it landed. */
+    /** The create's reply was lost, and the id check couldn't confirm it. */
     data object Unknown : AskStart
 
-    /** 401: the poll stops as it does for any refused password. */
+    /** Nothing was written: DNS, refused, TLS. Nothing was created. */
+    data object Unreachable : AskStart
+
+    /** 401 anywhere: the password is wrong or changed. */
     data object Unauthorized : AskStart
+
+    /** The saved server, the chosen app or the offered projects changed since the chips were drawn. */
+    data object Changed : AskStart
 
     /** No address, password, project or text: nothing was sent. */
     data object NotSet : AskStart
@@ -56,12 +68,23 @@ sealed interface AskStart {
     val line: String
         get() = when (this) {
             is Started -> "Started in ${projectName(project)}."
-            is EmptyStarted -> "Started an empty session in ${projectName(project)}; the message didn't go. Check OpenCode."
+            is EmptyRefused -> "Started an empty session in ${projectName(project)}; OpenCode refused the message ($status)."
+            is EmptyNotSent -> "Started an empty session in ${projectName(project)}; the message didn't go."
+            is EmptyLost -> "Started in ${projectName(project)}, but couldn't tell if the message arrived. Check the rail."
             is Refused -> "OpenCode refused that ($status)."
             Unknown -> "Couldn't tell if it started. Check the rail."
-            Unauthorized, NotSet -> ""
+            Unreachable -> "Couldn't reach OpenCode."
+            Unauthorized -> "OpenCode refused the password. Fix it in Settings."
+            Changed -> "OpenCode's address changed. Open Ask again."
+            NotSet -> ""
         }
 }
+
+/**
+ * One press's outcome, tied to the overlay instance that sent it (brief folio-9b): an overlay that
+ * has since closed and reopened ([token] differs) drops it, while telemetry still records it.
+ */
+data class AskOutcome(val token: Long, val start: AskStart)
 
 /** A project's name as Ask shows it: the directory's last segment ("/home/me/code/folio" → "folio"). */
 fun projectName(directory: String): String =
@@ -123,10 +146,12 @@ data class HomeUiState(
      * and password are saved, and the last board read was Ok. False = the overlay as it was.
      */
     val askOpenCode: Boolean = false,
-    /** The projects Ask can start in, newest first (directories); empty = none known. */
-    val askProjects: List<String> = emptyList(),
+    /** The projects Ask can start in, newest first; empty = none known. */
+    val askProjects: List<AskProject> = emptyList(),
+    /** The board's server identity these chips belong to (an opaque number, never the pair). */
+    val askTicket: Long = 0L,
     /** A Send is on its way: the button is disabled and a second press does nothing. */
     val askSending: Boolean = false,
-    /** What the last press did, until it is shown (or the overlay closes). */
-    val askStart: AskStart? = null,
+    /** What the last press did, with the overlay instance that sent it; null = nothing to show. */
+    val askOutcome: AskOutcome? = null,
 )

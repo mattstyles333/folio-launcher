@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -128,8 +129,11 @@ fun HomeScreen(
     onApprovePeekPermission: (String, String) -> Unit = { _, _ -> },
     /** The peek card's drag down, a tap outside it, Back or Home. */
     onClosePeek: () -> Unit = {},
-    /** Ask's Send with OpenCode chosen: the typed text, and the picked project's directory (brief folio-9). */
-    onAskOpenCode: (String, String) -> Unit = { _, _ -> },
+    /**
+     * Ask's Send with OpenCode chosen (brief folio-9b): the typed text, the picked project's
+     * directory, the ticket the chips were drawn from, and this overlay instance's open token.
+     */
+    onAskOpenCode: (String, String, Long, Long) -> Unit = { _, _, _, _ -> },
     /** The overlay has shown the last Send's line, or closed: it is forgotten. */
     onAskResultShown: () -> Unit = {},
 ) {
@@ -142,6 +146,10 @@ fun HomeScreen(
     var askOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var askQuery by remember { mutableStateOf("") }
+    /** This overlay instance (brief folio-9b): a result from another instance is dropped. */
+    var askToken by remember { mutableLongStateOf(0L) }
+    /** The board's server ticket the chips were drawn from, fixed when the overlay opened. */
+    var askTicket by remember { mutableLongStateOf(0L) }
     var pinSlot by remember { mutableIntStateOf(-1) }
     var lookOverride by remember { mutableStateOf<RingerVisual?>(null) }
     var flashLook by remember { mutableStateOf(false) }
@@ -287,8 +295,11 @@ fun HomeScreen(
             searchOpen = false
             query = ""
             askQuery = ""
-            // A fresh overlay: the last Send's line (and anything typed) is gone.
+            // A fresh overlay: the last Send's line (and anything typed) is gone, and the chips
+            // belong to the board that is on screen now.
             onAskResultShown()
+            askToken += 1
+            askTicket = state.askTicket
             askOpen = true
             if (pull.px > 8f) collapse()
         }
@@ -644,6 +655,9 @@ fun HomeScreen(
         val askChips = remember(state.aiLabel, state.quote) {
             if (state.aiLabel.isEmpty()) emptyList() else AiApps.suggestions(state.aiLabel, state.quote)
         }
+        // Only this overlay instance's own result is shown or acted on (brief folio-9b).
+        val askOutcome = state.askOutcome
+        val askShown = askOutcome?.takeIf { it.token == askToken }?.start
         AskOverlay(
             visible = askOpen,
             aiLabel = state.aiLabel,
@@ -665,16 +679,19 @@ fun HomeScreen(
             openCode = state.askOpenCode,
             projects = state.askProjects,
             sending = state.askSending,
-            note = state.askStart?.line.orEmpty(),
-            onSend = onAskOpenCode,
+            finished = askShown is AskStart.Started,
+            note = askShown?.line.orEmpty(),
+            onSend = { text, directory -> onAskOpenCode(text, directory, askTicket, askToken) },
         )
 
-        // Ask with OpenCode: "Started in <project>." holds for a moment, then the overlay closes
-        // itself and the board's next read puts the new row on the rail (brief folio-9).
-        val askStart = state.askStart
-        LaunchedEffect(askStart) {
-            if (askStart !is AskStart.Started) return@LaunchedEffect
+        // "Started in <project>." holds for a moment, then this overlay closes itself. A result
+        // from an overlay that has since closed and reopened changes nothing here.
+        LaunchedEffect(askOutcome) {
+            if (askOutcome == null || askOutcome.token != askToken) return@LaunchedEffect
+            if (askOutcome.start !is AskStart.Started) return@LaunchedEffect
+            val at = askToken
             delay(1200)
+            if (askToken != at) return@LaunchedEffect
             askOpen = false
             askQuery = ""
             onAskResultShown()

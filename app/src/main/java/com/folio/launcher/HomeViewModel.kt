@@ -13,6 +13,7 @@ import com.folio.launcher.data.AiKind
 import com.folio.launcher.data.AppIndex
 import com.folio.launcher.data.AppShortcut
 import com.folio.launcher.data.AnswerOutcome
+import com.folio.launcher.data.AskOutcome
 import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
@@ -523,38 +524,61 @@ class HomeViewModel(
     }
 
     /**
-     * Ask's Send with OpenCode chosen (brief folio-9): one new session in [project], then the typed
-     * text as its first message. [text] is passed straight to the client and kept nowhere: it is not
-     * in the state, a log or an event. The press is refused while one is on its way.
+     * Ask's Send with OpenCode chosen (brief folio-9b): one new session in [project], then the typed
+     * text as its first message. The press carries the ticket the chips were drawn from — the board's
+     * server pair and the overlay's open token — and nothing goes out unless that pair is still the
+     * saved one, OpenCode is still the chosen app, the directory is still offered, and the ticket is
+     * still the current one. [text] is passed straight to the client and kept nowhere: not in the
+     * state, a log or an event.
      */
-    fun askOpenCode(text: String, project: String) {
+    fun askOpenCode(text: String, project: String, ticket: Long, openToken: Long) {
         val typed = text.trim()
         if (typed.isEmpty() || project.isEmpty() || askInFlight) return
+        // A session has started from this overlay: nothing else is sent until it closes (note 6).
+        if (extra.value.askOutcome?.start is AskStart.Started) return
         askInFlight = true
-        extra.update { it.copy(askSending = true, askStart = null) }
         viewModelScope.launch {
             var outcome: AskStart = AskStart.NotSet
             try {
                 val prefs = prefsStore.data.first()
-                if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@launch
-                val client = clientFor(prefs.openCodeUrl, prefs.openCodePassword)
-                outcome = client.ask(project, typed)
-                when (outcome) {
-                    // The poll's own 401: the password is wrong or changed, so every read would
-                    // fail the same way. Stop, and Ask goes back to launching the app.
-                    AskStart.Unauthorized -> {
-                        openCodeOkAt = null
-                        stopOpenCodePoll()
-                        extra.update {
-                            it.copy(openCodeLink = OpenCodeLink.Unauthorized, openCode = null, openCodeReadAtMs = 0L)
+                val pair = extra.value.openCodePair
+                val packages = appsRepo.apps.value.mapTo(HashSet()) { it.packageName }
+                val chosen = AiApps.resolve(prefs.aiPackage, AiApps.installedFrom(packages))
+                val offered = extra.value.openCode?.projects?.any { it.directory == project } == true
+                // The chips belong to one board on one server: anything else and nothing is sent.
+                val fresh = pair != null && ticket == extra.value.openCodeTicket &&
+                    pair.first == prefs.openCodeUrl && pair.second == prefs.openCodePassword &&
+                    chosen == AiKind.OpenCode && offered
+                if (!fresh) {
+                    outcome = AskStart.Changed
+                } else {
+                    extra.update { it.copy(askSending = true, askOutcome = null) }
+                    val client = clientFor(pair.first, pair.second)
+                    outcome = client.ask(project, typed)
+                    when (outcome) {
+                        // The poll's own 401, but only for the server this press was made to: a
+                        // pair saved in the meantime has its own poll and its own answer.
+                        AskStart.Unauthorized -> {
+                            val latest = prefsStore.data.first()
+                            if (latest.openCodeUrl == pair.first && latest.openCodePassword == pair.second) {
+                                openCodeOkAt = null
+                                stopOpenCodePoll()
+                                extra.update {
+                                    it.copy(
+                                        openCodeLink = OpenCodeLink.Unauthorized,
+                                        openCode = null,
+                                        openCodeReadAtMs = 0L,
+                                        openCodePair = null,
+                                        openCodeTicket = it.openCodeTicket + 1,
+                                    )
+                                }
+                            }
                         }
+                        // The poll's own next tick re-reads the roots: no read of our own, no
+                        // second auth path (brief folio-9b note 8).
+                        is AskStart.Started -> client.refreshBoard()
+                        else -> Unit
                     }
-                    // The row is on the rail as soon as one read lands: ask for it now, not in 5 s.
-                    is AskStart.Started -> {
-                        client.refreshBoard()
-                        viewModelScope.launch { openCodeTick() }
-                    }
-                    else -> Unit
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -563,30 +587,39 @@ class HomeViewModel(
                 outcome = AskStart.Unknown
             } finally {
                 askInFlight = false
-                extra.update { it.copy(askSending = false, askStart = outcome) }
+                extra.update { it.copy(askSending = false, askOutcome = AskOutcome(openToken, outcome)) }
                 noteAsk(outcome)
             }
         }
     }
 
-    /** The overlay has shown (or the user closed it): the last press's line is forgotten. */
+    /** The overlay has shown (or the user closed it): the last press's outcome is forgotten. */
     fun clearAskResult() {
-        extra.update { it.copy(askStart = null) }
+        extra.update { it.copy(askOutcome = null) }
     }
 
-    /** `opencode.ask`: the result and, for a refusal, the status — never the text or a project. */
+    /** `opencode.ask`: the result and, for a status outcome, the status — never the text or a project. */
     private fun noteAsk(outcome: AskStart) {
         val result = when (outcome) {
             is AskStart.Started -> "started"
-            is AskStart.EmptyStarted -> "empty"
+            is AskStart.EmptyRefused -> "empty_refused"
+            is AskStart.EmptyNotSent -> "empty_not_sent"
+            is AskStart.EmptyLost -> "empty_lost"
             is AskStart.Refused -> "refused"
             AskStart.Unknown -> "unknown"
+            AskStart.Unreachable -> "unreachable"
             AskStart.Unauthorized -> "unauthorized"
+            AskStart.Changed -> "changed"
             AskStart.NotSet -> "not_set"
+        }
+        val status = when (outcome) {
+            is AskStart.Refused -> outcome.status
+            is AskStart.EmptyRefused -> outcome.status
+            else -> null
         }
         val attrs = buildMap<String, Any> {
             put("result", result)
-            (outcome as? AskStart.Refused)?.let { put("http_status", it.status) }
+            status?.let { put("http_status", it) }
         }
         if (outcome is AskStart.Started) Telemetry.event("opencode.ask", attrs)
         else Telemetry.warn("opencode.ask", null, attrs)
@@ -1274,7 +1307,16 @@ class HomeViewModel(
         openCodeOkAt = null
         peekJob?.cancel()
         peekJob = null
-        extra.update { it.copy(openCodeLink = null, openCode = null, openCodeReadAtMs = 0L, peek = null) }
+        extra.update {
+            it.copy(
+                openCodeLink = null,
+                openCode = null,
+                openCodeReadAtMs = 0L,
+                peek = null,
+                openCodePair = null,
+                openCodeTicket = it.openCodeTicket + 1,
+            )
+        }
     }
 
     /**
@@ -1366,11 +1408,16 @@ class HomeViewModel(
         when (fetch.link) {
             OpenCodeLink.Ok -> {
                 openCodeOkAt = now
+                val pair = prefs.openCodeUrl to prefs.openCodePassword
                 extra.update {
                     it.copy(
                         openCodeLink = OpenCodeLink.Ok,
                         openCode = fetch.board,
                         openCodeReadAtMs = System.currentTimeMillis(),
+                        // Ask's chips belong to this pair (brief folio-9b): a new one makes every
+                        // chip drawn from the old one refusable.
+                        openCodeTicket = if (it.openCodePair == pair) it.openCodeTicket else it.openCodeTicket + 1,
+                        openCodePair = pair,
                     )
                 }
                 // Brief folio-7: a row that has just started needing you buzzes, once per update.
@@ -1383,7 +1430,15 @@ class HomeViewModel(
             // Contract §3: stop until the address or password changes. Never another server's rows.
             OpenCodeLink.Unauthorized -> {
                 openCodeOkAt = null
-                extra.update { it.copy(openCodeLink = OpenCodeLink.Unauthorized, openCode = null, openCodeReadAtMs = 0L) }
+                extra.update {
+                    it.copy(
+                        openCodeLink = OpenCodeLink.Unauthorized,
+                        openCode = null,
+                        openCodeReadAtMs = 0L,
+                        openCodePair = null,
+                        openCodeTicket = it.openCodeTicket + 1,
+                    )
+                }
                 return@withLock true
             }
             OpenCodeLink.NotSet -> forgetOpenCode()
@@ -1579,8 +1634,9 @@ class HomeViewModel(
             } else {
                 emptyList()
             },
+            askTicket = extraState.openCodeTicket,
             askSending = extraState.askSending,
-            askStart = extraState.askStart,
+            askOutcome = extraState.askOutcome,
             peek = extraState.peek,
         )
     }
@@ -1609,8 +1665,12 @@ class HomeViewModel(
         val peek: SessionPeek? = null,
         /** An Ask press on its way (brief folio-9): the Send is disabled and a second press does nothing. */
         val askSending: Boolean = false,
-        /** What the last press did, until the overlay shows it or closes. */
-        val askStart: AskStart? = null,
+        /** What the last press did, with the overlay instance that sent it, until it is shown. */
+        val askOutcome: AskOutcome? = null,
+        /** The pair the board in [openCode] was read with (brief folio-9b); never in HomeUiState. */
+        val openCodePair: Pair<String, String>? = null,
+        /** Bumped whenever that pair changes: a chip drawn from another pair is refused. */
+        val openCodeTicket: Long = 0L,
     )
 
     companion object {

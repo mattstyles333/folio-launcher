@@ -460,7 +460,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     post.code == 404 -> AnswerOutcome.NotFound(post.code)
                     else -> AnswerOutcome.Refused(post.code)
                 }
-                Post.NoResponse -> AnswerOutcome.Unknown
+                Post.NoReply, Post.NotSent -> AnswerOutcome.Unknown
             }
         } catch (e: CancellationException) {
             throw e
@@ -516,7 +516,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     post.code == 404 -> AnswerOutcome.NotFound(post.code)
                     else -> AnswerOutcome.Refused(post.code)
                 }
-                Post.NoResponse -> AnswerOutcome.Unknown
+                Post.NoReply, Post.NotSent -> AnswerOutcome.Unknown
             }
         } catch (e: CancellationException) {
             throw e
@@ -545,8 +545,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 reply.code == 401 -> return@withContext AskStart.Unauthorized
                 else -> return@withContext AskStart.Refused(reply.code)
             }
-            // No status: the id says whether the session landed. One GET, never another POST.
-            Post.NoResponse -> when (val check = getQuiet("/api/session/$sessionId", "session")) {
+            // Nothing was written: DNS, refused, TLS. No session exists, so say that.
+            Post.NotSent -> return@withContext AskStart.Unreachable
+            // The reply was lost: the id says whether the session landed. One GET, never another POST.
+            Post.NoReply -> when (val check = getQuiet("/api/session/$sessionId", "session")) {
                 is Reply.Body -> parseSession(check.text)?.id == sessionId
                 Reply.Unauthorized -> return@withContext AskStart.Unauthorized
                 else -> false
@@ -558,9 +560,11 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             is Post.Status -> when {
                 reply.code in 200..299 -> AskStart.Started(directory)
                 reply.code == 401 -> AskStart.Unauthorized
-                else -> AskStart.EmptyStarted(directory)
+                else -> AskStart.EmptyRefused(directory, reply.code)
             }
-            Post.NoResponse -> AskStart.EmptyStarted(directory)
+            // The session is there; whether the message went is what the user is told, exactly.
+            Post.NoReply -> AskStart.EmptyLost(directory)
+            Post.NotSent -> AskStart.EmptyNotSent(directory)
         }
     }
 
@@ -585,6 +589,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * only in the header. A fixed-length body is written once, so the platform can't replay it.
      * The status is read and kept whatever happens to the body afterwards (folio-8-fix note 9):
      * the body is drained only to leave the connection clean, and nothing is parsed from it.
+     *
+     * A write that throws is [Post.NotSent] — DNS, refused, TLS: the server never saw a request
+     * (brief folio-9b, so Ask can say "Couldn't reach OpenCode." and know nothing was created). A
+     * write that lands with no status is [Post.NoReply]: it may or may not have arrived.
      */
     private fun post(path: String, body: String): Post {
         val bytes = body.toByteArray(Charsets.UTF_8)
@@ -601,18 +609,39 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 setRequestProperty("Content-Type", "application/json")
             }
         } catch (e: Exception) {
-            return Post.NoResponse
+            return Post.NotSent
+        }
+        try {
+            // DNS, TCP and TLS first: a failure here means no request was ever written.
+            conn.connect()
+        } catch (e: Exception) {
+            try {
+                conn.disconnect()
+            } catch (e: Exception) {
+                // Nothing to do: nothing was written.
+            }
+            return Post.NotSent
+        }
+        try {
+            conn.outputStream.use { it.write(bytes) }
+        } catch (e: Exception) {
+            // Connected, but the body may not have gone whole: the server may or may not have it.
+            try {
+                conn.disconnect()
+            } catch (e: Exception) {
+                // Nothing to do: the outcome is already NoReply.
+            }
+            return Post.NoReply
         }
         var status: Int? = null
         try {
-            conn.outputStream.use { it.write(bytes) }
             val code = conn.responseCode
             status = code
             // Drained on the live connection, after the status is kept; a failure here changes
             // nothing (drain never throws, and nothing is parsed from a reply body).
             drain(conn, code)
         } catch (e: Exception) {
-            // No status (or the write failed): the request may or may not have reached the server.
+            // The request was written and no status came back: it may or may not have arrived.
         } finally {
             try {
                 conn.disconnect()
@@ -620,7 +649,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 // Nothing to do: the status, if read, is already kept.
             }
         }
-        val code = status ?: return Post.NoResponse
+        val code = status ?: return Post.NoReply
         return Post.Status(code)
     }
 
@@ -1240,10 +1269,14 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         data object Failed : Reply
     }
 
-    /** One POST's outcome: a status, or no response at all (it may or may not have arrived). */
+    /**
+     * One POST's outcome: a status; no reply (the request was written and it may have arrived); or
+     * not sent at all (it never left the phone, so nothing was created).
+     */
     private sealed interface Post {
         data class Status(val code: Int) : Post
-        data object NoResponse : Post
+        data object NoReply : Post
+        data object NotSent : Post
     }
 
     /** A wrong or changed password. Never holds one. */
