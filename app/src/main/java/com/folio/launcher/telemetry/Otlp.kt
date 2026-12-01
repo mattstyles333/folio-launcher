@@ -20,7 +20,8 @@ import kotlinx.serialization.json.putJsonObject
  * strings, as the OTLP JSON mapping requires. Built with JsonObject builders: no reflection.
  */
 object Otlp {
-    const val SCOPE = "com.folio.launcher.telemetry"
+    // The wire name kept from before the move out of :hermes: dashboards filter on it.
+    const val SCOPE = "com.folio.hermes.telemetry"
     const val SCOPE_VERSION = "1"
 
     fun payload(resource: Map<String, String>, records: List<TelemetryRecord>, observedMs: Long): JsonObject = buildJsonObject {
