@@ -9,6 +9,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
@@ -36,6 +37,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.folio.launcher.telemetry.Telemetry
+import com.folio.launcher.car.CarBoard
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.home.HomeScreen
@@ -58,6 +60,37 @@ class MainActivity : ComponentActivity() {
 
     /** When the Home role was last asked for (elapsedRealtime). */
     private var roleAskedAt = 0L
+
+    /** The car board's route is showing (brief cb-1): the one landscape screen. */
+    private var carRoute = false
+
+    /** Whether the activity is started: a stopped board never holds landscape or the screen on. */
+    private var started = false
+
+    /**
+     * The car board's enter and leave, and every stop, pass through here (brief cb-1's screen rule):
+     * the board is landscape and keeps the screen on only while it is showing *and* the activity is
+     * started; every other combination is portrait with the screen-on flag cleared.
+     */
+    private fun setCarBoard(visible: Boolean) {
+        carRoute = visible
+        applyCarWindow()
+    }
+
+    private fun applyCarWindow() {
+        if (isDestroyed) return
+        val car = carRoute && started
+        requestedOrientation = if (car) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        if (car) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -271,6 +304,7 @@ class MainActivity : ComponentActivity() {
                                     viewModel.startCarTest()
                                 }
                             },
+                            onCarBoard = { nav.navigate("car") },
                             updateText = updateRow.text,
                             onUpdateTap = {
                                 when (app.updates.onTap()) {
@@ -283,6 +317,19 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onUpdateHold = { app.updates.onHold() },
+                        )
+                    }
+                    // The car board (brief cb-1): the settings row's landscape, large-type board of the
+                    // sessions, for the phone's picture mirrored onto the car screen. Back and Home
+                    // leave it like any other route (Home pops it through followIdle).
+                    composable("car") {
+                        CarBoard(
+                            state = state,
+                            onClose = { nav.popToHome() },
+                            onCarVisible = { setCarBoard(it) },
+                            onOpenPeek = { viewModel.openPeek(it) },
+                            onClosePeek = { viewModel.closePeek() },
+                            onOpenSession = { viewModel.openSession(this@MainActivity, it) },
                         )
                     }
                 }
@@ -331,6 +378,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        started = true
+        // A return to a board that is still the route takes landscape again (onStop gave it up).
+        applyCarWindow()
         // Visible again, in normal and bare mode alike: an update installed from here must never
         // pull Folio over the app in front (see AfterUpdateReceiver).
         HomeInFront.homeStarted = true
@@ -340,6 +390,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // Leaving the board by Home, another app or a call: portrait and no screen-on, whatever the
+        // route still says (brief cb-1's screen rule).
+        started = false
+        applyCarWindow()
         // The display is sleeping on Folio's own home: only then may an update installed asleep
         // bring it back. Both modes, before any bare-mode return. A stop while the phone is in use
         // means the user left for another app, so the in-memory half goes false too.

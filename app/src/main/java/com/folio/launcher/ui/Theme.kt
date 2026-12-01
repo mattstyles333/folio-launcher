@@ -147,6 +147,73 @@ val PassAskStyle = TextStyle(
     platformStyle = CrispText,
 )
 
+/**
+ * The car board's one scale (brief cb-1): every size below is multiplied by it, so the board can be
+ * tuned for a different car screen in one place. Nothing it draws is smaller than 18 sp.
+ */
+const val CarBoardScale = 1f
+
+/** A page's title: two lines at most, and the largest words on the board. */
+val CarPageTitleStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = (30 * CarBoardScale).sp,
+    lineHeight = (36 * CarBoardScale).sp,
+    platformStyle = CrispText,
+)
+
+/** A queue row's title, and the heading of what a waiting session asks. */
+val CarRowTitleStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = (24 * CarBoardScale).sp,
+    lineHeight = (30 * CarBoardScale).sp,
+    platformStyle = CrispText,
+)
+
+/** What a session last said, and its numbered options. */
+val CarBodyStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Normal,
+    fontSize = (24 * CarBoardScale).sp,
+    lineHeight = (30 * CarBoardScale).sp,
+    platformStyle = CrispText,
+)
+
+/** A page's meta line, a queue row's timer, the page number: monospace, so a timer never jumps. */
+val CarMetaStyle = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontWeight = FontWeight.Medium,
+    fontSize = (20 * CarBoardScale).sp,
+    letterSpacing = 0.2.sp,
+    platformStyle = CrispText,
+)
+
+/** The counts line and the ASKS / LAST SAID labels: small caps, wide tracking. */
+val CarCapsStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = (20 * CarBoardScale).sp,
+    letterSpacing = 1.6.sp,
+    platformStyle = CrispText,
+)
+
+/** The counts line's digits: monospace, so the line never shifts while a count changes. */
+val CarCountStyle = CarCapsStyle.copy(
+    fontFamily = FontFamily.Monospace,
+    letterSpacing = 0.6.sp,
+)
+
+/** The empty board's clock: the largest thing on the car screen. */
+val CarClockStyle = TextStyle(
+    fontFamily = FontFamily.Serif,
+    fontWeight = FontWeight.Light,
+    fontSize = (96 * CarBoardScale).sp,
+    letterSpacing = 0.5.sp,
+    fontFeatureSettings = "tnum",
+    platformStyle = CrispText,
+)
+
 @Composable
 fun FolioTheme(content: @Composable () -> Unit) {
     MaterialTheme(

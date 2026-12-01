@@ -84,6 +84,8 @@ fun SettingsScreen(
     onClearOpenCode: () -> Unit = {},
     /** Settings › Car: one test message in 10 s, for Android Auto (briefs car-0, car-0f). */
     onCarTest: () -> Unit = {},
+    /** Settings › Car: the landscape board of the sessions, for a mirrored car screen (brief cb-1). */
+    onCarBoard: () -> Unit = {},
     /** The Updates row's status text (the update package's UpdateRules.row). */
     updateText: String = "",
     onUpdateTap: () -> Unit = {},
@@ -276,6 +278,18 @@ fun SettingsScreen(
                 "Send a test message in 10 s",
                 carTestLine(state.carTest, state.carTestPending, state.canPostNotifications),
             ) { onCarTest() }
+            // The car board (brief cb-1): the phone's own picture, made for a car screen that takes
+            // no touch. It reads no session without OpenCode, so it cannot open before one is set up.
+            SettingsRow(
+                "Car board",
+                if (state.openCodeLink == OpenCodeLink.NotSet) {
+                    "Connect OpenCode first"
+                } else {
+                    "Sessions in landscape, large type; turns its own pages"
+                },
+            ) {
+                if (state.openCodeLink != OpenCodeLink.NotSet) onCarBoard()
+            }
             SettingsRow(
                 "Hidden apps",
                 if (hiddenApps.isEmpty()) {
