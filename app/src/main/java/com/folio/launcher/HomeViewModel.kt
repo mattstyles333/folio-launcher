@@ -1525,10 +1525,9 @@ class HomeViewModel(
                     prefsStore.update { it.copy(openCodeSeenBaseline = System.currentTimeMillis()) }
                 }
                 // Brief sh-1f note 3: an ask's time is settled once and kept, so a restart never
-                // re-reads a newer one; only a changed map is written.
-                if (fetch.askTimes.isNotEmpty()) {
-                    prefsStore.update { it.copy(openCodeAskTimes = fetch.askTimes) }
-                }
+                // re-reads a newer one; only a changed map is written. Brief sh-3f note 4: null is
+                // "unchanged", and an empty map is written like any other change.
+                fetch.askTimes?.let { times -> prefsStore.update { it.copy(openCodeAskTimes = times) } }
                 val pair = prefs.openCodeUrl to prefs.openCodePassword
                 extra.update {
                     it.copy(

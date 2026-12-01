@@ -37,7 +37,12 @@ import kotlinx.serialization.json.put
 data class SessionFetch(
     val link: OpenCodeLink,
     val board: SessionBoard?,
-    val askTimes: Map<String, Long> = emptyMap(),
+    /**
+     * The settled times the store should keep now, or null when they are exactly what it already
+     * has (brief sh-3f note 4). A changed map is handed back even when it empties out — the last
+     * settled time expired — so "unchanged" and "changed to empty" can't be mistaken for each other.
+     */
+    val askTimes: Map<String, Long>? = null,
 )
 
 /**
@@ -943,7 +948,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 fetchedAtElapsedMs = SystemClock.elapsedRealtime(),
                 rootsFull = rootsFull,
             ),
-            askTimes = if (stored == knownAskTimes) emptyMap() else stored,
+            askTimes = if (stored == knownAskTimes) null else stored,
         )
     }
 

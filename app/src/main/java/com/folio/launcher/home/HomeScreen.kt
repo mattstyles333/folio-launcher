@@ -67,6 +67,7 @@ import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
+import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.data.SearchHint
@@ -181,6 +182,17 @@ fun HomeScreen(
     val passStill = sheetOpen || state.peek != null || appMenu.shown != null || pinSlot >= 0
     val passOnScreen = sessions && state.onboarding == null && !searchOpen && !askOpen &&
         (boardOpen || !passStill)
+    // The board behind "+N more" belongs to the pass's rows: a refused password, a disconnect, a
+    // switch to Print or a board that emptied closes it. An empty opaque screen is never a place to
+    // leave someone (brief sh-3f note 3). An outage keeps it: the rows are still there, dimmed.
+    val boardHasRows = state.sessionGroups.let {
+        it.waiting.isNotEmpty() || it.running.isNotEmpty() || it.finished.isNotEmpty()
+    }
+    val boardLive = sessions && boardHasRows && state.openCodeLink != OpenCodeLink.NotSet &&
+        state.openCodeLink != OpenCodeLink.Unauthorized
+    LaunchedEffect(boardOpen, boardLive) {
+        if (boardOpen && !boardLive) boardOpen = false
+    }
     // One ticker for the whole home (brief sh-2a): a second only while a waiting or running row is
     // on the pass or the board and that surface is on screen, a minute otherwise (brief sh-2f
     // note 9: it used to tick every second under the Ask overlay too). Only timer texts read it.
@@ -341,6 +353,42 @@ fun HomeScreen(
             appMenu.open(app, anchor, shortcuts)
         }
 
+        // Home's own gestures on whatever surface the ground is: the print in Print style, the
+        // pass's panel in Sessions style (brief sh-3f note 2: the panel sat over them, so inside
+        // its bounds they were dead). None of the three consumes a tap, so a row in the pass still
+        // handles its own tap first and opens the peek at once, with no triple-tap wait.
+        fun groundGestures(): Modifier = Modifier
+            .detectPrintSwipe(
+                enabled = gesturesEnabled,
+                onSwipeLeft = {
+                    if (pull.px < 8f) {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onAskAi("")
+                    }
+                },
+                onSwipeRight = {
+                    if (pull.px < 8f) {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onOpenGoogleSearch()
+                    }
+                },
+            )
+            .detectPrintTaps(
+                enabled = gesturesEnabled,
+                onDoubleTap = {
+                    // The pass has no print to turn (brief sh-3): a double tap does nothing there.
+                    if (!sessions && pull.px < 8f) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                        onNextBing()
+                    }
+                },
+                onTripleTap = { if (pull.px < 8f) openAsk() },
+            )
+            .detectPrintHold(
+                enabled = gesturesEnabled,
+                onHold = { origin -> cycleRingerFrom(origin) },
+            )
+
         BackHandler(
             enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing || pinSlot >= 0,
         ) {
@@ -465,36 +513,7 @@ fun HomeScreen(
                     },
                 )
                 .then(sheetDrag())
-                .detectPrintSwipe(
-                    enabled = gesturesEnabled,
-                    onSwipeLeft = {
-                        if (pull.px < 8f) {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onAskAi("")
-                        }
-                    },
-                    onSwipeRight = {
-                        if (pull.px < 8f) {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onOpenGoogleSearch()
-                        }
-                    },
-                )
-                .detectPrintTaps(
-                    enabled = gesturesEnabled,
-                    onDoubleTap = {
-                        // The pass has no print to turn (brief sh-3): a double tap does nothing there.
-                        if (!sessions && pull.px < 8f) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                            onNextBing()
-                        }
-                    },
-                    onTripleTap = { if (pull.px < 8f) openAsk() },
-                )
-                .detectPrintHold(
-                    enabled = gesturesEnabled,
-                    onHold = { origin -> cycleRingerFrom(origin) },
-                ),
+                .then(groundGestures()),
         )
 
         val hint = when {
@@ -583,7 +602,11 @@ fun HomeScreen(
                             WindowInsets.safeDrawing.only(
                                 WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
                             ),
-                        ),
+                        )
+                        // The pass's ground takes home's gestures itself (brief sh-3f note 2): its
+                        // rows and the sheet pull are inside, so they see a touch first and keep
+                        // their own taps and drags.
+                        .then(groundGestures()),
                 ) {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         val area = (maxHeight - PassMetrics.BOTTOM_RESERVE.dp).coerceAtLeast(0.dp)
