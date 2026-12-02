@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.folio.launcher.car.CarMediaSwitch
 import com.folio.launcher.car.CarProbe
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AiKind
@@ -262,6 +263,13 @@ class HomeViewModel(
 
     init {
         print.start()
+        viewModelScope.launch {
+            // Brief aa-1: the stored switch is what the row shows, and the media service's own
+            // enabled setting is put back in step with it once per process (a reinstall resets the
+            // component to the manifest's off). Cheap: one read, one idempotent check.
+            val wantCar = prefsStore.data.first().androidAutoApp
+            if (CarMediaSwitch.isEnabled(app) != wantCar) CarMediaSwitch.setEnabled(app, wantCar)
+        }
         viewModelScope.launch {
             // The home style is the one switch (brief sh-3), and the photo follows it wherever it
             // changes: Settings › Home, OpenCode connected or disconnected. Print starts the print
@@ -541,6 +549,27 @@ class HomeViewModel(
 
     fun setShowClock(show: Boolean) {
         viewModelScope.launch { prefsStore.update { it.copy(showClock = show) } }
+    }
+
+    /**
+     * Settings › Car › "Android Auto app" (briefs aa-1, aa-1f note 6): one flag and one component.
+     * The component is what Android Auto reads — the media service is declared
+     * `android:enabled="false"` — and it is flipped with DONT_KILL_APP, so nothing here restarts
+     * Folio. Off first asks a running service to stop (release the session, stop the speech and the
+     * reads, stopSelf), then disables it; on is refused while OpenCode isn't configured, and the
+     * row says "Connect OpenCode first". The row draws the stored flag.
+     */
+    fun setAndroidAutoApp(enabled: Boolean) {
+        viewModelScope.launch {
+            val saved = prefsStore.data.first()
+            val configured = saved.openCodeUrl.isNotEmpty() && saved.openCodePassword.isNotEmpty()
+            if (enabled && !configured) return@launch
+            if (!enabled) CarMediaSwitch.requestStop(app)
+            CarMediaSwitch.setEnabled(app, enabled)
+            // A live instance a controller kept bound was closed by Off; On reopens it (aa-1i 3).
+            if (enabled) CarMediaSwitch.requestOpen()
+            prefsStore.update { it.copy(androidAutoApp = enabled) }
+        }
     }
 
     /**
@@ -1811,6 +1840,7 @@ class HomeViewModel(
             // ViewModel can't schedule a second post, and this only renders what that owner says.
             carTestPending = CarProbe.isWaiting(prefs.carTest.pendingAtMs),
             canPostNotifications = extraState.canPostNotifications,
+            androidAutoApp = prefs.androidAutoApp,
         )
     }
 

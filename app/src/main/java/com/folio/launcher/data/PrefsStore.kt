@@ -131,6 +131,12 @@ data class Prefs(
     val diagnostics: Boolean = true,
     /** Settings › Car's last test message (brief car-0): the one notification Android Auto can take. */
     val carTest: CarTest = CarTest(),
+    /**
+     * Settings › Car › "Android Auto app" (brief aa-1): whether Folio's media service is switched on
+     * for Android Auto. Off by default; it mirrors the component's own enabled setting, which is
+     * what Android Auto reads.
+     */
+    val androidAutoApp: Boolean = false,
 ) {
     val isBingPrint: Boolean get() = bingId.isNotEmpty()
 

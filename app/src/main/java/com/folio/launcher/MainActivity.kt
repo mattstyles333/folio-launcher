@@ -385,6 +385,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onCarBoard = { nav.navigate("car") },
+                            onAndroidAutoApp = viewModel::setAndroidAutoApp,
                             updateText = updateRow.text,
                             onUpdateTap = {
                                 when (app.updates.onTap()) {

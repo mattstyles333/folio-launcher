@@ -13,6 +13,11 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <!-- Android Auto media app (brief aa-1). "An app requires the FOREGROUND_SERVICE and
+         FOREGROUND_SERVICE_MEDIA_PLAYBACK permissions to run a playback foreground service"
+         (developer.android.com/media/media3/session/background-playback#manifest). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Settings › Car's one test message: posted on demand from that row, never by itself
          (Android 13+ asks for it at the row's first tap). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -78,7 +83,12 @@
         </intent>
     </queries>
 
+    <!-- tools:ignore MissingIntentFilterForMediaSearch: lint asks a media browser service for an
+         activity that takes android.media.action.MEDIA_PLAY_FROM_SEARCH. Folio answers "play" only
+         through the session's callback (voice search is the next brief) and has no media activity
+         to land a voice query on, so nothing is declared for it here. -->
     <application
+        tools:ignore="MissingIntentFilterForMediaSearch"
         android:name=".FolioApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -93,10 +103,21 @@
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="35">
 
-        <!-- Android Auto: the one door a sideloaded app gets (Settings › Car). -->
+        <!-- Android Auto: the two doors a sideloaded app gets (Settings › Car). -->
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+
+        <!-- The attribution icon, in the places where media content takes precedence: "This icon
+             must be monochrome. We strongly recommend using a vector asset to avoid a blurry icon",
+             declared as <meta-data android:name="androidx.car.app.TintableAttributionIcon"
+             android:resource="@drawable/ic_status_icon" /> (developer.android.com/training/cars/
+             media/configure-manifest#attribution-icon). The launcher icon the car shows is the
+             app's own android:icon above: "The launcher icon represents your app in the system UI,
+             such as on the launcher and in the tray of icons". -->
+        <meta-data
+            android:name="androidx.car.app.TintableAttributionIcon"
+            android:resource="@drawable/ic_car_attribution" />
 
         <activity
             android:name=".MainActivity"
@@ -135,7 +156,39 @@
              Found by class, so no intent filter. -->
         <receiver
             android:name=".update.UpdateInstallReceiver"
-            android:exported="false" />        <!-- Android Auto's reply and mark-as-read Actions, handled in the background as the
+            android:exported="false" />
+
+        <!-- Android Auto's media app (brief aa-1), off until Settings › Car › "Android Auto app".
+             android:enabled="false" is the switch's off state; the switch flips this one component
+             with PackageManager.setComponentEnabledSetting(DONT_KILL_APP), and while it is off the
+             car can't see or bind it and nothing in it runs.
+
+             What the docs require of this block:
+             - "Declare your media browser service ... <service android:name=".MyMediaBrowserService"
+               android:exported="true"> <intent-filter> <action android:name=
+               "android.media.browse.MediaBrowserService"/> </intent-filter> </service>"
+               (developer.android.com/training/cars/media/configure-manifest#declare-your-media-
+               browser-service) — exported, and the platform browse action is in the filter below.
+             - "You must also declare your Service class in the manifest with an intent filter of
+               MediaSessionService and a foregroundServiceType that includes mediaPlayback"
+               (developer.android.com/media/media3/session/background-playback#manifest).
+             - "If you would like your MediaLibraryService to be compatible with client apps using
+               the platform MediaBrowserService, you need to include <action android:name=
+               "android.media.browse.MediaBrowserService"/> in the intent-filter element" (same
+               page) — both actions, then. -->
+        <service
+            android:name=".car.CarMediaService"
+            android:enabled="false"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <!-- Android Auto's reply and mark-as-read Actions, handled in the background as the
              messaging-notification guide requires: never an Activity, and never exported — only the
              notification's own PendingIntent starts it. Found by class, so no intent filter. -->
         <service

@@ -1,12 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    What Android Auto may do with Folio (brief car-0). A sideloaded app cannot show its own car
-    screens, but the messaging-notification door opens with Android Auto's developer setting
-    "Unknown sources" on: this declares the one capability Folio uses — `notification`, so Android
-    Auto may show, read aloud and take a spoken reply for Folio's MessagingStyle notification
-    (developer.android.com/training/cars/communication/notification-messaging).
-    Nothing else is declared: no templates, no media, no calls.
+    What Android Auto may do with Folio (Settings › Car). A sideloaded app cannot show its own car
+    screens, but two of Android Auto's doors open with its developer setting "Unknown sources" on:
+
+    - `media` (brief aa-1): Folio's MediaLibraryService lists the OpenCode sessions as three tabs
+      and reads one aloud when it is played. Android Auto only treats a sideloaded app as a media
+      app when this is declared: `com.google.android.gms.car.application` -> `@xml/
+      automotive_app_desc` with `<uses name="media"/>` (developer.android.com/training/cars/media/
+      configure-manifest, and the media app guide behind it).
+    - `notification` (brief car-0): the MessagingStyle test conversation Android Auto may show, read
+      aloud and take a spoken reply for (developer.android.com/training/cars/communication/
+      notification-messaging).
+
+    Nothing else is declared: no templates (they need a Play install), no calls, no microphone.
 -->
 <automotiveApp>
     <uses name="notification" />
+    <uses name="media" />
 </automotiveApp>

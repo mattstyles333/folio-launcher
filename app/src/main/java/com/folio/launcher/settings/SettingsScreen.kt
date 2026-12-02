@@ -86,6 +86,8 @@ fun SettingsScreen(
     onCarTest: () -> Unit = {},
     /** Settings › Car: the landscape board of the sessions, for a mirrored car screen (brief cb-1). */
     onCarBoard: () -> Unit = {},
+    /** Settings › Car › "Android Auto app" (brief aa-1): Folio in Android Auto as a media app. */
+    onAndroidAutoApp: (Boolean) -> Unit = {},
     /** The Updates row's status text (the update package's UpdateRules.row). */
     updateText: String = "",
     onUpdateTap: () -> Unit = {},
@@ -262,17 +264,37 @@ fun SettingsScreen(
                     onHomeStyle(if (state.homeStyle == HomeStyle.Sessions) HomeStyle.Print else HomeStyle.Sessions)
                 }
             }
-            // Car (brief car-0): the one Android Auto door a sideloaded app gets is a messaging
-            // notification, and Android Auto only takes it with its developer setting on. Nothing
-            // runs — no notification, no timer — unless this row is tapped. The two settings the
-            // phone can't check for itself are named here (brief car-0f): a blank car screen is as
-            // often Android Auto's own message-notification setting as Unknown sources.
+            // Car (briefs car-0 and aa-1): a sideloaded app gets two Android Auto doors — a
+            // messaging notification and a media app — and Android Auto only takes either with its
+            // developer setting on. Nothing runs — no notification, no timer, no read — unless one
+            // of these rows is used. The two settings the phone can't check for itself are named
+            // here (brief car-0f): a blank car screen is as often Android Auto's own
+            // message-notification setting as Unknown sources.
             Text(
                 "Needs Android Auto > Developer settings > Unknown sources,\n" +
                     "and message notifications on in Android Auto's settings.",
                 color = PrintInk.copy(alpha = 0.4f),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 8.dp),
+            )
+            // Always tappable (brief aa-1f note 6): off must work even after OpenCode was
+            // disconnected, and switching on without it is refused where the row already says why.
+            SwitchRow(
+                "Android Auto app",
+                when {
+                    state.openCodeLink == OpenCodeLink.NotSet && state.androidAutoApp ->
+                        "On, but OpenCode isn't connected. Tap to switch it off."
+                    state.openCodeLink == OpenCodeLink.NotSet -> "Connect OpenCode first"
+                    else ->
+                        // What Android Auto needs before it lists a sideloaded media app (brief aa-1).
+                        "Needs Android Auto > Developer settings > Unknown sources. " +
+                            "Reconnect the car after switching on."
+                },
+                state.androidAutoApp,
+                state.accent,
+                enabled = true,
+                tag = "androidAutoApp",
+                onChange = onAndroidAutoApp,
             )
             SettingsRow(
                 "Send a test message in 10 s",
