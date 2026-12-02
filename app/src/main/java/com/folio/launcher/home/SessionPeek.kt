@@ -308,7 +308,10 @@ fun SessionPeekCard(
     LaunchedEffect(peek.token) {
         snapshotFlow { window.height.floatValue }.collect { height ->
             val (askId, index) = focusedField.value ?: return@collect
-            if (height > 0f) forms[askId]?.where?.get(index)?.let { (top, own) -> reveal(top, own) }
+            if (height > 0f) {
+                val form = forms[askId]
+                (form?.editor?.get(index) ?: form?.where?.get(index))?.let { (top, own) -> reveal(top, own) }
+            }
         }
     }
     // "Read it first": scroll the request's end into the window; the read above notices it (note 1).
@@ -442,17 +445,28 @@ fun SessionPeekCard(
                                 key(ask.id) {
                                     val form = forms.getOrPut(ask.id) { AskFormState() }
                                     // The approve slab waits until the whole request has been in
-                                    // this window (pk-1f note 1); an ask that changes starts
-                                    // unread again. Only a read here, never a recomposition per
-                                    // scrolled pixel.
+                                    // this window (pk-1f note 1): its measured bottom edge between
+                                    // the window's top and foot — a request scrolled past into
+                                    // LAST SAID is not "seen" (pk-1g note 1). An ask whose words or
+                                    // options change starts unread again, since the reset is keyed
+                                    // on its fingerprint. Only a read here, never a recomposition
+                                    // per scrolled pixel.
                                     LaunchedEffect(ask.id, PeekFingerprint.of(ask)) {
                                         form.read = false
                                         form.requestBottom = 0f
+                                        form.requestHeight = 0f
+                                        form.editor.clear()
                                         snapshotFlow {
-                                            Triple(scroll.value, window.height.floatValue, form.requestBottom)
-                                        }.collect { (scrolled, height, bottom) ->
-                                            if (!form.read && height > 0f && bottom > 0f &&
-                                                bottom <= scrolled + height - readPadPx
+                                            ReadWindow(
+                                                scrolled = scroll.value.toFloat(),
+                                                height = window.height.floatValue,
+                                                bottom = form.requestBottom,
+                                                own = form.requestHeight,
+                                            )
+                                        }.collect { seen ->
+                                            if (!form.read && seen.height > 0f && seen.own > 0f &&
+                                                seen.bottom >= seen.scrolled &&
+                                                seen.bottom <= seen.scrolled + seen.height - readPadPx
                                             ) {
                                                 form.read = true
                                             }
@@ -603,6 +617,18 @@ private fun Context.activity(): Activity? {
     }
     return null
 }
+
+/**
+ * The request's measured foot and height against the sheet's scroll window, as one value for the
+ * read flow above (brief pk-1g note 1): a request is seen only while its bottom edge is inside the
+ * window, not merely past its top.
+ */
+private data class ReadWindow(
+    val scrolled: Float,
+    val height: Float,
+    val bottom: Float,
+    val own: Float,
+)
 
 /** The sheet's own visible window in the root's coordinates: where a question is brought into. */
 private class CardWindow {

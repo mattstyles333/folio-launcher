@@ -126,6 +126,12 @@ internal class AskFormState {
     /** The end of this ask's request in the sheet's content: where "Read it first" scrolls to. */
     var requestBottom by mutableFloatStateOf(0f)
 
+    /** The request's own height in the sheet's content; zero until it has been measured. */
+    var requestHeight by mutableFloatStateOf(0f)
+
+    /** Each question's text box, in the sheet's content: where the keyboard's field is revealed. */
+    val editor = mutableMapOf<Int, Pair<Float, Float>>()
+
     /**
      * The whole request (its action, resources and message) has been inside the sheet's scroll
      * window at least once since the ask last changed (brief pk-1f note 1). Only then may the
@@ -169,6 +175,11 @@ internal fun AskBlock(
     onFieldFocus: (Int, Boolean) -> Unit,
 ) {
     val shown = ask.display()
+    // An ask shown as not answerable keeps no picks: if it comes back in its old shape under the
+    // same id there is nothing left to send (brief pk-1g note 6).
+    LaunchedEffect(ask.id, shown.answerable) {
+        if (!shown.answerable) form.inputs.clear()
+    }
     Column(Modifier.fillMaxWidth()) {
         // The request itself — what has to have been read before it can be approved (note 1). The
         // actions under it are not part of it, so a bar never counts as its own reason to act.
@@ -176,6 +187,7 @@ internal fun AskBlock(
             Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned {
+                    form.requestHeight = it.size.height.toFloat()
                     form.requestBottom = contentAt(it.positionInRoot().y + it.size.height.toFloat())
                 },
         ) {
@@ -289,10 +301,14 @@ private fun QuestionFields(
             onImeSend = onImeSend,
             onFocus = { focused ->
                 onFieldFocus(index, focused)
-                // Bring it above the keyboard at once; the sheet reveals it again when the IME's
-                // inset changes the window it is scrolling in.
-                if (focused) form.where[index]?.let { (top, height) -> onReveal(top, height) }
+                // Bring the editor itself above the keyboard at once (brief pk-1g note 4): a tall
+                // option list above it must not leave the caret out of view. The sheet reveals it
+                // again when the IME's inset changes the window it is scrolling in.
+                if (focused) {
+                    (form.editor[index] ?: form.where[index])?.let { (top, height) -> onReveal(top, height) }
+                }
             },
+            onEditorPlace = { top, height -> form.editor[index] = contentAt(top) to height },
             onPlace = { top, height -> form.where[index] = contentAt(top) to height },
             onChange = { next, pick ->
                 val was = PeekNeeds.of(fields, form.inputs).marks.getOrNull(index)?.answered == true
@@ -326,6 +342,7 @@ private fun FieldBlock(
     imeAction: ImeAction,
     onImeSend: () -> Unit,
     onFocus: (Boolean) -> Unit,
+    onEditorPlace: (Float, Float) -> Unit,
     onPlace: (Float, Float) -> Unit,
     onChange: (FieldInput, Boolean) -> Unit,
 ) {
@@ -404,6 +421,7 @@ private fun FieldBlock(
                         imeAction = imeAction,
                         onImeSend = onImeSend,
                         onFocus = onFocus,
+                        onPlace = onEditorPlace,
                         onChange = { onChange(input.copy(text = it), false) },
                     )
                 }
@@ -433,6 +451,7 @@ private fun FieldBlock(
                         imeAction = imeAction,
                         onImeSend = onImeSend,
                         onFocus = onFocus,
+                        onPlace = onEditorPlace,
                         // Typing clears the chosen option, so the two can never disagree.
                         onChange = { onChange(FieldInput(text = it), false) },
                     )
@@ -590,10 +609,18 @@ private fun AnswerField(
     imeAction: ImeAction,
     onImeSend: () -> Unit,
     onFocus: (Boolean) -> Unit,
+    onPlace: (Float, Float) -> Unit,
     onChange: (String) -> Unit,
 ) {
     val focus = LocalFocusManager.current
-    Box(Modifier.fillMaxWidth().pressGuard(armed, enabled)) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .pressGuard(armed, enabled)
+            // The box's own bounds, so the sheet brings the editor (not its question's heading)
+            // above the keyboard (brief pk-1g note 4).
+            .onGloballyPositioned { onPlace(it.positionInRoot().y, it.size.height.toFloat()) },
+    ) {
         BasicTextField(
             value = value,
             onValueChange = onChange,
