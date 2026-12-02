@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.launcher.car.CallPlan
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
@@ -88,6 +89,12 @@ fun SettingsScreen(
     onCarBoard: () -> Unit = {},
     /** Settings › Car › "Android Auto app" (brief aa-1): Folio in Android Auto as a media app. */
     onAndroidAutoApp: (Boolean) -> Unit = {},
+    /** Settings › Car › "OpenCode call" (brief aa-2): the one setup step left, one tap. */
+    onCallAction: () -> Unit = {},
+    /** Settings › Car › "Try it now": press the OpenCode app's own call button, here and now. */
+    onCallPress: () -> Unit = {},
+    /** Settings › Car: release the widget Folio holds and forget the last result. */
+    onCallForget: () -> Unit = {},
     /** The Updates row's status text (the update package's UpdateRules.row). */
     updateText: String = "",
     onUpdateTap: () -> Unit = {},
@@ -296,6 +303,20 @@ fun SettingsScreen(
                 tag = "androidAutoApp",
                 onChange = onAndroidAutoApp,
             )
+            // "Call OpenCode" (brief aa-2): Folio holds the OpenCode app's own Start-call widget and
+            // presses it — from this row, or from the car's one Call row. One step at a time: the
+            // app, the hand-over, then Appear on top (what lets a press from the car start it).
+            // Hold releases the button again. Folio never sees the call start: the row says so.
+            SettingsRow(
+                "OpenCode call",
+                CallPlan.setupLine(state.carCallSetup, state.carCallError),
+                onLongClick = if (state.carCallWidget > 0 || state.carCallPending > 0) {
+                    onCallForget
+                } else {
+                    null
+                },
+            ) { onCallAction() }
+            SettingsRow("Try it now", CallPlan.tryLine(state.carCall)) { onCallPress() }
             SettingsRow(
                 "Send a test message in 10 s",
                 carTestLine(state.carTest, state.carTestPending, state.canPostNotifications),

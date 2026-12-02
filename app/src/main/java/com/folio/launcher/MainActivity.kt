@@ -45,7 +45,11 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.runtime.rememberCoroutineScope
 import com.folio.launcher.telemetry.Telemetry
+import com.folio.launcher.car.CallButton
+import com.folio.launcher.car.CallPlan
+import com.folio.launcher.car.CallStep
 import com.folio.launcher.car.CarBoard
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.RingerController
@@ -60,7 +64,10 @@ import com.folio.launcher.update.HomeInFront
 import com.folio.launcher.update.UpdateTap
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
@@ -258,6 +265,22 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestPermission(),
                 ) { granted -> viewModel.onNotificationPermissionResult(granted) }
 
+                // One "Hold" at a time (note 2): a second tap while one is in flight does nothing,
+                // so two ids can never be allocated and only one of them be settled.
+                var callSetupBusy by remember { mutableStateOf(false) }
+
+                // The platform's own consent screen for holding a widget (brief aa-2f note 2): the
+                // id was persisted (awaited) before this opened, and the result settles that same
+                // id — kept when it is bound, deleted otherwise. Nothing here reads the row.
+                val callBindLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult(),
+                ) { result ->
+                    // The setup attempt ended with the consent screen (note 2).
+                    callSetupBusy = false
+                    viewModel.resolveCallConsent(result.resultCode == android.app.Activity.RESULT_OK)
+                }
+                val callScope = rememberCoroutineScope()
+
                 LaunchedEffect(Unit) {
                     viewModel.accessRequests.collect { screen ->
                         accessLauncher.launch(Intent(screen.settingsAction()))
@@ -282,6 +305,78 @@ class MainActivity : ComponentActivity() {
                             isOrderedSelection = true,
                         ),
                     )
+                }
+
+                /**
+                 * Hold (brief aa-2f notes 1, 2, 8): one attempt at a time, every step wrapped, a
+                 * stored id the widget service no longer knows is released before a fresh one is
+                 * allocated, the pending id is written and awaited before the consent screen opens,
+                 * and any id this attempt allocated is released when it fails.
+                 */
+                fun holdCallButton() {
+                    if (callSetupBusy) return
+                    callSetupBusy = true
+                    callScope.launch {
+                        var allocated = 0
+                        // True once the consent screen has the attempt: its result clears the flag.
+                        var consentOpen = false
+                        try {
+                            val info = withContext(Dispatchers.IO) {
+                                CallButton.provider(this@MainActivity)
+                            }
+                            if (info == null) {
+                                viewModel.setCallError("Couldn't find OpenCode's call widget.")
+                                return@launch
+                            }
+                            val stored = state.carCallWidget
+                            val known = stored > 0 && withContext(Dispatchers.IO) {
+                                CallButton.info(this@MainActivity, stored) != null
+                            }
+                            if (stored > 0 && !known) {
+                                // A dead id is not an unbound one: release it and start again (note 8).
+                                CallButton.forget(this@MainActivity, stored)
+                            }
+                            // An id the service still knows and OpenCode hasn't bound is reused, so a
+                            // refused consent can't leak ids.
+                            val reusable = stored > 0 && known &&
+                                !withContext(Dispatchers.IO) { CallButton.held(this@MainActivity, stored) }
+                            val id = if (reusable) stored else CallButton.allocate(this@MainActivity)
+                            if (!reusable) allocated = id
+                            if (!viewModel.saveCallPending(id)) {
+                                CallButton.forget(this@MainActivity, id)
+                                viewModel.setCallError("Couldn't save that on the phone.")
+                                return@launch
+                            }
+                            if (CallButton.bind(this@MainActivity, id, info)) {
+                                viewModel.callBound(id)
+                            } else {
+                                callBindLauncher.launch(CallButton.bindIntent(id, info))
+                                consentOpen = true
+                            }
+                        } catch (e: Exception) {
+                            if (allocated > 0) CallButton.forget(this@MainActivity, allocated)
+                            viewModel.setCallError(CallPlan.setupError(e.javaClass.simpleName))
+                        } finally {
+                            // The attempt ends here unless the consent screen is now holding it.
+                            if (!consentOpen) callSetupBusy = false
+                        }
+                    }
+                }
+
+                /**
+                 * Settings › Car › "OpenCode call" (brief aa-2): the one step left. Install opens
+                 * OpenCode's store page, Appear on top opens that page for Folio, Update and Ready
+                 * have nothing to do, and Hold goes through [holdCallButton].
+                 */
+                fun setupOpenCodeCall() {
+                    when (CallPlan.step(state.carCallSetup)) {
+                        CallStep.Install -> openOpenCodeStore()
+                        CallStep.Update -> Unit
+                        CallStep.Overlay ->
+                            runCatching { startActivity(CallButton.overlayIntent(this@MainActivity)) }
+                        CallStep.Ready -> Unit
+                        CallStep.Hold -> holdCallButton()
+                    }
                 }
 
                 fun openHomeRole() {
@@ -386,6 +481,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onCarBoard = { nav.navigate("car") },
                             onAndroidAutoApp = viewModel::setAndroidAutoApp,
+                            onCallAction = { setupOpenCodeCall() },
+                            onCallPress = { viewModel.pressCall() },
+                            onCallForget = { viewModel.forgetCallWidget() },
                             updateText = updateRow.text,
                             onUpdateTap = {
                                 when (app.updates.onTap()) {
@@ -465,6 +563,20 @@ class MainActivity : ComponentActivity() {
             .recoverCatching {
                 startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
+    }
+
+    /**
+     * OpenCode's own page in the store (brief aa-2's "Install or update" step): the release build's
+     * id, then the play.google.com page when no store app answers. Never the GitHub dev build: that
+     * one is for emulators, not the owner's phone.
+     */
+    private fun openOpenCodeStore() {
+        val id = "ai.opencode.mobilecode"
+        val market = Intent(Intent.ACTION_VIEW, "market://details?id=$id".toUri())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val web = Intent(Intent.ACTION_VIEW, "https://play.google.com/store/apps/details?id=$id".toUri())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(market) }.recoverCatching { startActivity(web) }
     }
 
     /** The one-time "install unknown apps" allow for Folio (contract 12), on the system's page. */

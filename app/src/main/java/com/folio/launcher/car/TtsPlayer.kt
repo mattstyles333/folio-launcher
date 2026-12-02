@@ -54,6 +54,7 @@ class TtsPlayer(
     private val context: Context,
     private val scope: CoroutineScope,
     private val voice: Voice,
+    private val call: Call,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
 
     /**
@@ -65,6 +66,15 @@ class TtsPlayer(
         suspend fun textFor(mediaId: String): String?
     }
 
+    /**
+     * The Call row was played (brief aa-2f note 6): press the OpenCode app's own button. The row is
+     * an action, never media: while it is armed the timeline is empty and the player idle, so no
+     * audio focus, no buffering state and no notification are involved.
+     */
+    fun interface Call {
+        suspend fun press()
+    }
+
     private var items: List<MediaItem> = emptyList()
     private var currentIndex = 0
     private var playWhenReady = false
@@ -74,6 +84,12 @@ class TtsPlayer(
 
     /** The one line the now-playing metadata shows instead of the subtitle (a failed utterance). */
     private var notice = ""
+
+    /**
+     * The media id of a Call row that was set and is waiting for its play (brief aa-2f note 6). It is
+     * never part of [items]: the row is an action, so the timeline stays empty until it is pressed.
+     */
+    private var armed: String? = null
 
     /** The TTS engine is built on the first utterance, so the service starts fast when the car binds. */
     private var engine: TextToSpeech? = null
@@ -128,6 +144,21 @@ class TtsPlayer(
         startIndex: Int,
         startPositionMs: Long,
     ): ListenableFuture<*> {
+        // The Call row, alone: an action rather than media (brief aa-2f note 6). Setting or
+        // preparing it does nothing; the press waits for a play.
+        val only = mediaItems.singleOrNull()?.takeIf { CarBrowse.isCall(it.mediaId) }
+        if (only != null) {
+            items = emptyList()
+            currentIndex = 0
+            armed = only.mediaId
+            stopSpeech()
+            notice = ""
+            playWhenReady = false
+            playbackState = Player.STATE_IDLE
+            invalidateState()
+            return Futures.immediateVoidFuture()
+        }
+        armed = null
         items = mediaItems.toList()
         currentIndex = if (startIndex in items.indices) startIndex else 0
         stopSpeech()
@@ -139,6 +170,8 @@ class TtsPlayer(
     }
 
     override fun handleAddMediaItems(index: Int, mediaItems: MutableList<MediaItem>): ListenableFuture<*> {
+        // A playlist grew: whatever Call row was armed is no longer the whole timeline (note 5).
+        armed = null
         val at = index.coerceIn(0, items.size)
         items = items.toMutableList().also { it.addAll(at, mediaItems) }
         // An insertion before the current item shifts it along; the item itself is unchanged.
@@ -148,6 +181,7 @@ class TtsPlayer(
     }
 
     override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
+        armed = null
         val from = fromIndex.coerceIn(0, items.size)
         val to = toIndex.coerceIn(from, items.size)
         val removingCurrent = currentIndex in from until to
@@ -166,6 +200,7 @@ class TtsPlayer(
 
     /** Replacing is an add and a remove (media3's own default calls the two above). */
     override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> {
+        armed = null
         val from = fromIndex.coerceIn(0, items.size)
         val to = toIndex.coerceIn(from, items.size)
         val to2 = newIndex.coerceIn(0, items.size - (to - from))
@@ -191,6 +226,22 @@ class TtsPlayer(
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        val action = armed
+        // The press needs the armed Call row *and* an empty timeline (note 5): "set Call, add a
+        // session, play" is a play of the session, never of the call.
+        if (playWhenReady && action != null && items.isEmpty()) {
+            // The play of the Call row: press it on the player's own scope, then stay idle. Nothing
+            // is spoken, no audio focus is taken and the timeline is empty, so media3 posts no
+            // notification and never promotes the service (brief aa-2f note 6).
+            armed = null
+            this.playWhenReady = false
+            playbackState = Player.STATE_IDLE
+            invalidateState()
+            scope.launch { call.press() }
+            return Futures.immediateVoidFuture()
+        }
+        // Any other play is not the Call row's: the arm goes with it (note 5).
+        armed = null
         this.playWhenReady = playWhenReady
         if (playWhenReady) {
             // Play after the end (or after a pause) reads the same session from its beginning.
@@ -199,6 +250,7 @@ class TtsPlayer(
             }
             startSpeaking()
         } else {
+            armed = null
             stopSpeech()
             if (items.isNotEmpty()) playbackState = Player.STATE_READY
         }
@@ -227,6 +279,7 @@ class TtsPlayer(
     }
 
     override fun handleStop(): ListenableFuture<*> {
+        armed = null
         stopSpeech()
         notice = ""
         playWhenReady = false
@@ -246,6 +299,7 @@ class TtsPlayer(
         engineReady = false
         pending = null
         items = emptyList()
+        armed = null
         notice = ""
         playWhenReady = false
         playbackState = Player.STATE_IDLE

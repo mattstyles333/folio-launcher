@@ -3,6 +3,7 @@ package com.folio.launcher.data
 import android.os.UserHandle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import com.folio.launcher.car.CallSetup
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -173,6 +174,16 @@ data class HomeUiState(
     val canPostNotifications: Boolean = true,
     /** Settings › Car › "Android Auto app": Folio's media service is switched on for the car. */
     val androidAutoApp: Boolean = false,
+    /** Settings › Car › "OpenCode call" (brief aa-2): what is there, held and allowed right now. */
+    val carCallSetup: CallSetup = CallSetup(),
+    /** The widget id Folio holds of OpenCode's Start-call widget; 0 = nothing held. */
+    val carCallWidget: Int = 0,
+    /** The last press, as Settings › Car and the car's Call row say it. */
+    val carCall: CarCall = CarCall(),
+    /** The widget id waiting for Android's bind consent; 0 = none (brief aa-2f). */
+    val carCallPending: Int = 0,
+    /** A setup step that threw, for the row; empty = none. */
+    val carCallError: String = "",
 )
 
 /**

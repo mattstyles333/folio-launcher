@@ -8,6 +8,8 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.folio.launcher.car.CallButton
+import com.folio.launcher.car.CallSetup
 import com.folio.launcher.car.CarMediaSwitch
 import com.folio.launcher.car.CarProbe
 import com.folio.launcher.data.AiApps
@@ -19,6 +21,7 @@ import com.folio.launcher.data.AskOutcome
 import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
+import com.folio.launcher.data.CarCall
 import com.folio.launcher.data.ConnectCheck
 import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FieldInput
@@ -270,6 +273,10 @@ class HomeViewModel(
             val wantCar = prefsStore.data.first().androidAutoApp
             if (CarMediaSwitch.isEnabled(app) != wantCar) CarMediaSwitch.setEnabled(app, wantCar)
         }
+        // Brief aa-2: a consent screen a process death left behind is settled first, then what
+        // Settings › Car's call row shows. Nothing is allocated, bound or pressed beyond that.
+        settlePendingCall()
+        refreshCallSetup()
         viewModelScope.launch {
             // The home style is the one switch (brief sh-3), and the photo follows it wherever it
             // changes: Settings › Home, OpenCode connected or disconnected. Print starts the print
@@ -386,6 +393,8 @@ class HomeViewModel(
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
             canPostNotifications = canPostNotifications(),
         )
+        // A return from Appear on top or the widget consent comes back through here.
+        refreshCallSetup()
         app.signals.refresh()
         // Each read makes the system parse every day of events it keeps, and Home resumes all day.
         val now = SystemClock.elapsedRealtime()
@@ -569,6 +578,139 @@ class HomeViewModel(
             // A live instance a controller kept bound was closed by Off; On reopens it (aa-1i 3).
             if (enabled) CarMediaSwitch.requestOpen()
             prefsStore.update { it.copy(androidAutoApp = enabled) }
+        }
+    }
+
+    /**
+     * "Call OpenCode" (brief aa-2), Settings › Car and the car's one row alike: press the OpenCode
+     * app's own Start-call button, else ask OpenCode to open its last session, and record what
+     * happened. Folio cannot see the call start, so the result says only that the button's click went
+     * out. Nothing is pressed unless this runs — no host was listening until now. The car row calls
+     * this through the service instead.
+     */
+    fun pressCall() {
+        viewModelScope.launch {
+            val widgetId = prefsStore.data.first().carCallWidget
+            prefsStore.update { it.copy(carCallError = "") }
+            CallButton.attempt(app, prefsStore, widgetId)
+            refreshCallSetup()
+        }
+    }
+
+    /**
+     * The widget id an attempt allocated and is asking Android to let Folio bind (note 2): written
+     * and **awaited** before the consent screen opens, so a process death leaves the one id the
+     * result can still settle. Returns false when the write failed, and the caller releases the id.
+     */
+    suspend fun saveCallPending(widgetId: Int): Boolean = runCatching {
+        prefsStore.update {
+            it.copy(carCallPending = widgetId, carCallError = "")
+        }
+        true
+    }.getOrDefault(false)
+
+    /** A setup step that failed, said in the row (note 1); the row keeps its action. */
+    fun setCallError(line: String) {
+        viewModelScope.launch {
+            prefsStore.update { it.copy(carCallError = line) }
+        }
+    }
+
+    /**
+     * The bind went through without a consent screen: the pending id is now the held one (note 2).
+     */
+    fun callBound(widgetId: Int) {
+        viewModelScope.launch {
+            prefsStore.update {
+                it.copy(carCallWidget = widgetId, carCallPending = 0, carCallError = "")
+            }
+            refreshCallSetup()
+        }
+    }
+
+    /**
+     * Android's consent screen came back (note 2): RESULT_OK and the pending id bound keeps it — it
+     * becomes the held id; anything else deletes that same id and clears the pending record. The id
+     * resolved is the persisted one, never whatever the row reads now.
+     */
+    fun resolveCallConsent(ok: Boolean) {
+        viewModelScope.launch {
+            val pending = prefsStore.data.first().carCallPending
+            if (pending <= 0) {
+                refreshCallSetup()
+                return@launch
+            }
+            val kept = ok && withContext(Dispatchers.IO) { CallButton.held(app, pending) }
+            if (kept) {
+                prefsStore.update {
+                    it.copy(carCallWidget = pending, carCallPending = 0, carCallError = "")
+                }
+            } else {
+                CallButton.forget(app, pending)
+                prefsStore.update {
+                    it.copy(
+                        carCallPending = 0,
+                        // The row must not keep naming an id that no longer exists (note 8).
+                        carCallWidget = if (it.carCallWidget == pending) 0 else it.carCallWidget,
+                    )
+                }
+            }
+            refreshCallSetup()
+        }
+    }
+
+    /**
+     * A pending id left behind by a process that died before the consent screen returned (note 2):
+     * bound to OpenCode now -> it is the held id; not bound -> it is deleted.
+     */
+    private fun settlePendingCall() {
+        viewModelScope.launch {
+            val pending = prefsStore.data.first().carCallPending
+            if (pending <= 0) return@launch
+            val bound = withContext(Dispatchers.IO) { CallButton.held(app, pending) }
+            if (bound) {
+                prefsStore.update { it.copy(carCallWidget = pending, carCallPending = 0) }
+            } else {
+                CallButton.forget(app, pending)
+                prefsStore.update {
+                    it.copy(
+                        carCallPending = 0,
+                        // The row must not keep naming an id that no longer exists (note 8).
+                        carCallWidget = if (it.carCallWidget == pending) 0 else it.carCallWidget,
+                    )
+                }
+            }
+            refreshCallSetup()
+        }
+    }
+
+    /**
+     * "Forget": release the widget id (the binding goes with it), the pending id, the last result
+     * and any error, and cancel an attempt already under way. The host lives in this process, so
+     * this runs on the app thread, where CallButton expects it.
+     */
+    fun forgetCallWidget() {
+        viewModelScope.launch {
+            val prefs = prefsStore.data.first()
+            val widgetId = prefs.carCallWidget
+            if (prefs.carCallPending > 0) CallButton.forget(app, prefs.carCallPending)
+            CallButton.forget(app, widgetId)
+            prefsStore.update {
+                it.copy(carCallWidget = 0, carCallPending = 0, carCall = CarCall(), carCallError = "")
+            }
+            refreshCallSetup()
+        }
+    }
+
+    /**
+     * Re-read the four steps (installed, provider, held, overlay) off the app thread. Every read is
+     * a query, never a bind: the row can say what is missing without changing anything.
+     */
+    private fun refreshCallSetup() {
+        viewModelScope.launch {
+            val prefs = prefsStore.data.first()
+            val setup = withContext(Dispatchers.IO) { CallButton.setup(app, prefs.carCallWidget) }
+            extra.value = extra.value.copy(callSetup = setup)
         }
     }
 
@@ -1841,6 +1983,11 @@ class HomeViewModel(
             carTestPending = CarProbe.isWaiting(prefs.carTest.pendingAtMs),
             canPostNotifications = extraState.canPostNotifications,
             androidAutoApp = prefs.androidAutoApp,
+            carCallSetup = extraState.callSetup,
+            carCallWidget = prefs.carCallWidget,
+            carCall = prefs.carCall,
+            carCallPending = prefs.carCallPending,
+            carCallError = prefs.carCallError,
         )
     }
 
@@ -1876,6 +2023,8 @@ class HomeViewModel(
         val openCodeTicket: Long = 0L,
         /** A notification would post right now: Android 13+'s permission, checked on resume and at the tap. */
         val canPostNotifications: Boolean = true,
+        /** Brief aa-2: what the OpenCode call row's three steps are up to right now. */
+        val callSetup: CallSetup = CallSetup(),
     )
 
     companion object {

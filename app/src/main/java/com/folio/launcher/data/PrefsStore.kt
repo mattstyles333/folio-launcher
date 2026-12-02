@@ -72,6 +72,23 @@ object CarTestFailure {
     const val MISSING = "missing"
 }
 
+/**
+ * The last "Call OpenCode" attempt (brief aa-2): when it was tried, what the press did, and what
+ * Folio did instead. Folio cannot see the call itself start, so [press] is only ever "the widget's
+ * own button was clicked"; the words in the row come from `CallPlan.result`. Kept across restarts.
+ */
+@Serializable
+data class CarCall(
+    /** Wall clock of the attempt; 0 = never tried. */
+    val atMs: Long = 0L,
+    /** One of the CallPlan words: pressed / not_set_up / didnt_load / failed; empty = nothing tried. */
+    val press: String = "",
+    /** The exception class for a press that threw; empty otherwise. */
+    val type: String = "",
+    /** What was tried instead of the press: opened / maybe_blocked / fallback_failed / not_installed. */
+    val fallback: String = "",
+)
+
 const val DEFAULT_ACCENT: Int = 0xFFC4B8A8.toInt()
 
 @Serializable
@@ -137,6 +154,20 @@ data class Prefs(
      * what Android Auto reads.
      */
     val androidAutoApp: Boolean = false,
+    /**
+     * "Call OpenCode" (brief aa-2): the widget id Folio holds of the OpenCode app's own Start-call
+     * widget, 0 = nothing held. Only Settings › Car sets it, and Forget releases it.
+     */
+    val carCallWidget: Int = 0,
+    /** The last press's result, kept across restarts (brief aa-2). */
+    val carCall: CarCall = CarCall(),
+    /**
+     * The widget id this app allocated and is waiting for Android's consent to bind (brief aa-2f):
+     * 0 = none. Written before the consent screen opens, so a process death can still settle it.
+     */
+    val carCallPending: Int = 0,
+    /** A setup step that threw, one line for the row ("Couldn't ask Android: …"); empty = none. */
+    val carCallError: String = "",
 ) {
     val isBingPrint: Boolean get() = bingId.isNotEmpty()
 
