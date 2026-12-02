@@ -35,8 +35,8 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 ## The fast check
 
 ```bash
-export JAVA_HOME="${JAVA_HOME:-$(mise where java)}"
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+export JAVA_HOME="${JAVA_HOME:-$(mise where java 2>/dev/null || echo "$HOME/.local/opt/jdk-17")}"
+export ANDROID_HOME="${ANDROID_HOME:-$([ -d "$HOME/Android/Sdk" ] && echo "$HOME/Android/Sdk" || echo "$HOME/.android-sdk")}"
 ./gradlew :app:compileDebugKotlin :app:lintDebug
 ```
 
