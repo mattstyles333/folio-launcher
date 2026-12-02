@@ -1,0 +1,48 @@
+# Folio — build and release
+
+Toolchain, signing, the release build's constraints, and the tag flow that ships to the phone.
+
+## Build
+
+```bash
+export JAVA_HOME="${JAVA_HOME:-$(mise where java)}"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+./gradlew :app:compileDebugKotlin :app:lintDebug assembleDebug assembleRelease
+```
+
+JDK 17, AGP 9 (built-in Kotlin, no `kotlin-android` plugin), Gradle 9. compileSdk 37 (latest
+AndroidX needs it), targetSdk 35. Release is signed with the Folio release key
+(`keystore.properties` locally, GitHub Actions secrets in CI). Output:
+`app/build/outputs/apk/release/app-release.apk`. Release runs R8 (minify + resource shrink). Every
+JSON decode uses the compile-time serializer (`decodeFromString<T>()`, or `T.serializer()`); keep it
+that way — a reflective `serializer(KType)` lookup needs new keep rules. `profileinstaller` +
+`src/main/baseline-prof.txt` precompile Folio's code for sideloaded installs. Never commit
+`keystore.properties` or the `.keystore`.
+
+## Ship
+
+The S23 is installed from **GitHub Releases**, not from a local `adb` on this machine. Do not `gh
+release create` by hand. Settings › Updates can also take a release once on the phone: with the row
+set to Ask, Folio checks GitHub once a day, downloads and verifies the release APK, and installs it
+when the row is held; with Automatic it also installs by itself at the first screen-off after the
+release has been known 6 hours (the bare home's Update Folio button covers a crash loop).
+`releases/latest` never lists a prerelease, so a bad release is pulled by marking it prerelease on
+GitHub (or deleting it); it leaves `/latest`, and a phone that already downloaded it drops it at its
+next daily check or at the automatic trigger's ask just before installing, whichever comes first. It
+still installs from GitHub Releases first. After any change meant to be felt on the phone, bump
+`versionCode` / `versionName` in `app/build.gradle.kts`, then:
+
+```bash
+git add -A && git commit && git push origin main
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+The tag must match `versionName` (`v1.2.8` ↔ `1.2.8`). Actions builds (CI runs no tests; see Hard
+rules), signs `folio-X.Y.Z.apk` with the release key, and publishes the GitHub Release plus a
+SHA-256 and R8's map, `folio-X.Y.Z-mapping.txt`; retrace a diagnostics stack trace with that
+release's map (`retrace <map> <trace>`, cmdline-tools). Local `assembleRelease` needs
+`keystore.properties` (see `keystore.properties.example`).
+
+v1.2.7 and earlier were debug-signed. The first release-keyed APK will not overlay those installs —
+uninstall Folio on the phone, then install from the new Release and set Home again.
