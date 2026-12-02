@@ -6,6 +6,7 @@ import android.os.Looper
 import com.folio.launcher.telemetry.DiagnosticsEndpoint
 import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.data.AppRepository
+import com.folio.launcher.data.Connectivity
 import com.folio.launcher.data.PrefsStore
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.UsageStore
@@ -62,6 +63,9 @@ class FolioApp : Application() {
         private set
     lateinit var signals: DeviceSignals
         private set
+    /** The one app-wide view of the default network (brief folio-off-1); the OpenCode poll runs on it. */
+    lateinit var connectivity: Connectivity
+        private set
     lateinit var updates: UpdateController
         private set
 
@@ -96,6 +100,7 @@ class FolioApp : Application() {
         ringer = RingerController(this)
         wallpaper = WallpaperRepository(this)
         signals = DeviceSignals(this)
+        connectivity = Connectivity(this)
         // Once per process, never stopped: a MainActivity going away (Back, or one opened from a
         // drawer or the installer) must not take the app list or ringer away from the home one.
         appRepository.start()

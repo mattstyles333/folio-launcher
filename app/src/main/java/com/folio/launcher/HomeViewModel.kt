@@ -30,6 +30,9 @@ import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
+import com.folio.launcher.data.LinkDecision
+import com.folio.launcher.data.LinkPolicy
+import com.folio.launcher.data.Net
 import com.folio.launcher.data.OnboardingStep
 import com.folio.launcher.data.OpenCodeApp
 import com.folio.launcher.data.OpenCodeAttempt
@@ -166,6 +169,30 @@ class HomeViewModel(
     private var openCodeOkAt: Long? = null
 
     /**
+     * Brief folio-off-1: this start's read failures in a row, and when the last good read landed
+     * (elapsedRealtime). [LinkPolicy] turns them into the home label and the next delay; a network
+     * change resets the count, and a good read sets both.
+     */
+    @Volatile
+    private var consecutiveFailures = 0
+
+    @Volatile
+    private var lastOkAtMs: Long? = null
+
+    /** When the default network last changed (elapsedRealtime); 0 = none since this process began. */
+    @Volatile
+    private var netSinceMs = 0L
+
+    /** The last [Net] the watcher saw, so the first emission (the seed) isn't a change. */
+    private var lastNet: Net? = null
+
+    /** The rebuild that flips the label to Offline once a 3 s network loss has lasted ([LinkPolicy]). */
+    private var offlineTickJob: Job? = null
+
+    /** Bumped whenever the link's label could have changed without a state change of its own. */
+    private val linkTick = MutableStateFlow(0L)
+
+    /**
      * True while home is the sessions pass (brief sh-2a): the last board and the moment it was read
      * are then kept for as long as OpenCode stays configured, however long the link is down, so the
      * pass can say "last seen 34s ago" instead of going blank. Print style keeps today's 60 s rule.
@@ -272,7 +299,8 @@ class HomeViewModel(
         combine(ringer.visual, ringer.needsDndAccess) { visual, dnd -> visual to dnd },
         // The presence tick rides with the board (brief ip-1): a rebuild at least every 5 s while
         // Opagent is up, so the pass's 30 s release lands on time even when nothing else changes.
-        combine(print.state, extra, presenceTick) { p, e, _ -> p to e },
+        // The link tick does the same for the label's 3 s offline debounce (brief folio-off-1).
+        combine(print.state, extra, presenceTick, linkTick) { p, e, _, _ -> p to e },
     ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState) ->
         buildState(prefs, usage, apps, visual, needsDnd, printState, extraState)
     }
@@ -287,6 +315,10 @@ class HomeViewModel(
 
     init {
         print.start()
+        viewModelScope.launch {
+            // Brief folio-off-1: the poll follows the default network, never a dead link.
+            app.connectivity.network.collect { net -> onNetChanged(net) }
+        }
         viewModelScope.launch {
             // Brief aa-1: the stored switch is what the row shows, and the media service's own
             // enabled setting is put back in step with it once per process (a reinstall resets the
@@ -393,6 +425,10 @@ class HomeViewModel(
 
     fun refreshSystemState() {
         ringer.refresh()
+        // Callbacks lag in doze: a return re-reads the network now (brief folio-off-1), and reads
+        // OpenCode again at once, cancelling any pending backoff (brief folio-off-1b note 2).
+        app.connectivity.refresh()
+        pollNow()
         val grants = grants()
         val wasGranted = extra.value.grants.usage
         extra.value = extra.value.copy(
@@ -909,7 +945,11 @@ class HomeViewModel(
             // note 1), and until this start's own read lands the board it was left on is not trusted.
             presenceStart += 1
             presenceFresh = true
-            startOpenCodePoll()
+            // Callbacks lag in doze: a return re-reads the network, and the poll starts again with
+            // no backoff from the stop (brief folio-off-1/off-1b).
+            app.connectivity.refresh()
+            consecutiveFailures = 0
+            reconcilePoll()
             startPresenceTick()
         } else {
             stopOpenCodePoll()
@@ -928,6 +968,9 @@ class HomeViewModel(
             while (true) {
                 delay(OPENCODE_TICK_MS)
                 presenceTick.update { it + 1 }
+                // The heartbeat that guarantees polling can't stay stopped while online, even if a
+                // handover were missed entirely (brief folio-off-1b note 1).
+                reconcilePoll()
             }
         }
     }
@@ -1668,6 +1711,13 @@ class HomeViewModel(
         // Contract §3: only while Opagent is started. A paste while stopped is read on the next start.
         if (!started) return
         if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
+        // Brief folio-off-1: no network, nothing to read, and a dead link is not hammered. Unreachable
+        // now, so the docket and the car stop gating on a live link; the net watcher starts the poll
+        // again the moment one comes back.
+        if (app.connectivity.network.value == Net.None) {
+            openCodeFailed()
+            return
+        }
         // A board outlives a stop only inside the 60 s hold: older than that, it goes before the
         // first read, so home doesn't show yesterday's sessions while the link is being re-read.
         // The pass keeps it across a stop instead (brief sh-2a): it says how old it is. With the
@@ -1694,11 +1744,14 @@ class HomeViewModel(
     }
 
     /**
-     * First read at once, then every 5 s while Opagent is started. Nothing it does may throw into
-     * Home: a failed tick is [openCodeFailed], and the next tick is the retry.
+     * First read at once, then [LinkPolicy]'s delay: 5 s while the link is Ok, a backoff while it
+     * fails, and no tick at all while the phone has no network (the net watcher restarts it). Nothing
+     * it does may throw into Home: a failed tick is [openCodeFailed], and the next tick is the retry.
      */
     private suspend fun pollOpenCode() {
         while (true) {
+            // The gate comes before the read: no network, no request (brief folio-off-1).
+            if (!pollAllowed()) return
             try {
                 if (openCodeTick()) return
             } catch (e: CancellationException) {
@@ -1709,8 +1762,104 @@ class HomeViewModel(
             } catch (e: Exception) {
                 openCodeFailed()
             }
-            delay(OPENCODE_TICK_MS)
+            val delayMs = nextDelayMs() ?: return
+            delay(delayMs)
         }
+    }
+
+    /** Whether the poll may read now: false only when the policy says to stop (no network, not set). */
+    private suspend fun pollAllowed(): Boolean = try {
+        linkDecision(prefsStore.data.first()).nextPollDelayMs != null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // An unreadable store isn't "offline": the tick treats it as a failed read, as before.
+        true
+    }
+
+    /** [LinkPolicy]'s delay after this tick; null ends the poll, and an unreadable store retries at 5 s. */
+    private suspend fun nextDelayMs(): Long? = try {
+        linkDecision(prefsStore.data.first()).nextPollDelayMs
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        LinkPolicy.LIVE_TICK_MS
+    }
+
+    /**
+     * The one place the home's link answer is made (brief folio-off-1): pure, taking the values.
+     * [LinkPolicy.decide] is the rule; the poll takes [LinkDecision.nextPollDelayMs] and
+     * [buildState] takes [LinkDecision.homeLink].
+     */
+    private fun linkDecision(prefs: Prefs, link: OpenCodeLink = openCodeLink(prefs, extra.value.openCodeLink)): LinkDecision =
+        LinkPolicy.decide(
+            configured = prefs.openCodeUrl.isNotEmpty() && prefs.openCodePassword.isNotEmpty(),
+            net = app.connectivity.network.value,
+            netSinceMs = netSinceMs,
+            link = link,
+            consecutiveFailures = consecutiveFailures,
+            lastOkAtMs = lastOkAtMs,
+            now = SystemClock.elapsedRealtime(),
+        )
+
+    /**
+     * The default network moved (brief folio-off-1). None stops the poll at once, so a dead link is
+     * never hammered, and says Unreachable now; any other move reads at once with the backoff reset.
+     * [reconcilePoll] runs on every emission, changed or not (brief folio-off-1b note 1): a conflated
+     * StateFlow can miss a quick None→Validated and must not leave the poll stopped while online.
+     */
+    private fun onNetChanged(net: Net) {
+        val previous = lastNet
+        lastNet = net
+        if (previous != null && previous != net) {
+            netSinceMs = SystemClock.elapsedRealtime()
+            offlineTickJob?.cancel()
+            if (net == Net.None) {
+                if (extra.value.openCodeLink != OpenCodeLink.Unauthorized) openCodeFailed()
+                stopOpenCodePoll()
+                // Live for the handover window, then Offline; reconcile again once it lapses, in
+                // case the network came back without an observed transition.
+                offlineTickJob = viewModelScope.launch {
+                    delay(LinkPolicy.OFFLINE_DEBOUNCE_MS)
+                    linkTick.update { it + 1 }
+                    reconcilePoll()
+                }
+            } else {
+                linkTick.update { it + 1 }
+                pollNow()
+            }
+        }
+        reconcilePoll()
+    }
+
+    /**
+     * One decision that the poll should be running — Opagent started, a pair saved, not refused, a
+     * network — and starts it when no job is active (brief folio-off-1b note 1). Called on every
+     * network emission, on start/resume and on the offline tick, so a missed handover can't leave
+     * polling stopped while the link is usable.
+     */
+    private fun reconcilePoll() {
+        if (!started) return
+        if (openCodeJob?.isActive == true) return
+        if (app.connectivity.network.value == Net.None) return
+        if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
+        viewModelScope.launch {
+            val prefs = prefsStore.data.first()
+            if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@launch
+            // Looked at again after the read: a stop or a new poll may have landed meanwhile.
+            if (openCodeJob?.isActive == true) return@launch
+            startOpenCodePoll()
+        }
+    }
+
+    /**
+     * One read now, whatever delay is pending (brief folio-off-1b note 2): a resume's rule. The
+     * backoff starts over, and the poll's own gates still hold (stopped, refused, no network).
+     */
+    private fun pollNow() {
+        consecutiveFailures = 0
+        stopOpenCodePoll()
+        startOpenCodePoll()
     }
 
     /**
@@ -1722,6 +1871,9 @@ class HomeViewModel(
      * board on home forever.
      */
     private fun openCodeFailed() {
+        // Brief folio-off-1: the count drives the backoff and the label ([LinkPolicy] reads it); a
+        // network change and a good read reset it.
+        consecutiveFailures += 1
         val okAt = openCodeOkAt
         val keep = sessionsHome && presence.showPass
         val held = keep || (okAt != null && SystemClock.elapsedRealtime() - okAt <= OPENCODE_HOLD_MS)
@@ -1756,6 +1908,10 @@ class HomeViewModel(
         when (fetch.link) {
             OpenCodeLink.Ok -> {
                 openCodeOkAt = now
+                // Brief folio-off-1: a good read is Live, whatever the network says, and the
+                // backoff starts over.
+                consecutiveFailures = 0
+                lastOkAtMs = now
                 // Brief sh-1, behaviour 8: the first board fixes the moment before which a finish
                 // is old news. Written once; a session that finishes after it can be unread.
                 if (latest.openCodeSeenBaseline == 0L) {
@@ -1937,6 +2093,8 @@ class HomeViewModel(
 
         val grants = extraState.grants
         val openCode = openCodeLink(prefs, extraState.openCodeLink)
+        // Brief folio-off-1: the link as the policy sees it (net, failures, last good read).
+        val homeLink = linkDecision(prefs, openCode).homeLink
         val roleDone = prefs.skippedRole || extraState.isDefaultHome
         val wallDone = prefs.wallpaperSet || prefs.skippedWallpaper
         val accessDone = prefs.accessOffered || grants.all
@@ -2012,6 +2170,7 @@ class HomeViewModel(
             aiInstalled = aiInstalled,
             brain = brainShown(prefs.openRouterKey, extraState.brain, extraState.pasted),
             openCodeLink = openCode,
+            homeLink = homeLink,
             openCodeAddressSet = prefs.openCodeUrl.isNotEmpty(),
             openCodeSummary = if (openCode == OpenCodeLink.Ok) extraState.openCode?.summary.orEmpty() else "",
             // Contract §6: the rail takes the quote's slot only while there is a board to draw.
