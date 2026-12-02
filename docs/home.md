@@ -182,10 +182,13 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   unlock after midnight quietly fetches a new Bing if the current print is Bing, or shows the next
   of Your photos, offline, if it is one of them (a single local photo stays). The fetch waits while
   the phone has no network and runs once when one comes back; after a failure with a network it
-  waits 30 minutes, or the next network change, so a resume inside that window asks nothing.
-  Caption fades after two seconds.
-- With no network, a press for another print (double-tap, Settings › Bing print) says "No network"
-  for two seconds instead of asking; with a network it tries as ever, ignoring that wait.
+  waits 30 minutes, or the next network change, so a resume inside that window asks nothing. The
+  network coming back runs the same check, so it can also advance Your photos after midnight
+  without a resume. Caption fades after two seconds.
+- With no network, a double-tap whose next print would come from Bing says "No network" on the
+  print for two seconds instead of asking; with a network it tries as ever, ignoring that wait.
+  Settings › Bing print gives no such feedback (its row has a fixed subtitle), and on Your photos a
+  double-tap still advances the roll offline, with no caption.
 - Settings → Previous print restores the one before; a Bing or one of Your photos brought back
   counts as today's print (and the roll goes on from it). Choose photo, Your photos and Previous
   print wait for a print change already on its way instead of being dropped; a second Previous tap
