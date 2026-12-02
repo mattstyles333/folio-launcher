@@ -81,9 +81,9 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - A link down says so quietly (brief folio-off-3): while the home's link is Offline or NotAnswering,
   the counts line's slot becomes one quiet line — "Offline · last seen 4m ago" or "OpenCode not
   answering · last seen 4m ago" (just the state when no read ever landed) — the rows dim, their
-  timers and ages stay at the last read, and nothing moves. One failed read changes nothing (the
-  policy waits out a handover and its own 15 s); the line goes and the timers run again when the
-  server answers.
+  timers and ages stay at the last read, and nothing moves. A failed read that leaves the link Live
+  dims nothing (only a second failure, or one with the last good read already 15 s old, says
+  NotAnswering); the line goes and the timers run again when the server answers.
 - The print is kept current in both styles (brief ip-1): the daily Bing fetch, the roll and the
   resume check run in Sessions style too, and switching styles neither stops nor restarts them. The
   parallax sensor is registered only while the photo is actually on screen. In its photo, Sessions

@@ -124,6 +124,7 @@ fun ClockCluster(
                 Spacer(Modifier.height(6.dp))
                 LinkCue(
                     homeLink = homeLink,
+                    readAtMs = sessionsReadAtMs,
                     clock = linkClock,
                     style = PassCapsStyle.copy(shadow = shadow),
                     colour = PrintInk.copy(alpha = 0.78f),
@@ -157,6 +158,7 @@ fun ClockCluster(
                 Spacer(Modifier.height(4.dp))
                 LinkCue(
                     homeLink = homeLink,
+                    readAtMs = sessionsReadAtMs,
                     clock = linkClock,
                     style = PassCapsStyle.copy(shadow = shadow),
                     colour = PrintInk.copy(alpha = 0.78f),

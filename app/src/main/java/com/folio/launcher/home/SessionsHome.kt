@@ -139,8 +139,8 @@ fun SessionsHome(
     onShowAll: () -> Unit = {},
 ) {
     // Brief folio-off-3: stale is what the link says it is — offline, or a server that should answer
-    // and isn't. LinkPolicy already carries the 15 s and waits out a handover, so one failed read no
-    // longer dims anything (the old read-cold deadline is gone with it).
+    // and isn't. LinkPolicy carries the 15 s itself and waits out a handover, so a failure that
+    // leaves the link Live dims nothing (a second one, or one 15 s after the last good read, does).
     val stale = homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
     val refused = link == OpenCodeLink.Unauthorized
     val hasRows = groups.waiting.isNotEmpty() || groups.running.isNotEmpty() || groups.finished.isNotEmpty()
@@ -196,6 +196,7 @@ fun SessionsHome(
                 stale = stale,
                 refused = refused,
                 homeLink = homeLink,
+                readAtMs = readAtMs,
                 clock = clock,
                 sizes = sizes,
                 onOpenSettings = onOpenSettings,
@@ -246,6 +247,7 @@ private fun PassHeader(
     stale: Boolean,
     refused: Boolean,
     homeLink: HomeLink,
+    readAtMs: Long,
     clock: State<Long>,
     sizes: PassSizes,
     onOpenSettings: () -> Unit,
@@ -297,7 +299,7 @@ private fun PassHeader(
                         },
                 )
             }
-            stale -> LinkCue(homeLink, clock)
+            stale -> LinkCue(homeLink, readAtMs, clock)
             else -> CountsLine(groups, flip)
         }
     }
@@ -343,10 +345,15 @@ private class CountPart(val count: Int, val label: String, val colour: Color)
  * answering · last seen 4m ago", or just what it is when no read ever landed. It takes the pass
  * header's counts slot, and the photo home's line under the rail or the quote. Live, NotSet and
  * Refused draw nothing here.
+ *
+ * [readAtMs] is the home's own last good read (`HomeUiState.openCodeReadAtMs`, epoch), which the
+ * rows age from too: [HomeLink]'s own timestamp is on the uptime clock, so it is never subtracted
+ * from [clock].
  */
 @Composable
 internal fun LinkCue(
     homeLink: HomeLink,
+    readAtMs: Long,
     clock: State<Long>,
     style: TextStyle = PassCapsStyle,
     colour: Color = PrintMute,
@@ -358,21 +365,25 @@ internal fun LinkCue(
         is HomeLink.NotAnswering -> "OpenCode is not answering"
         else -> return
     }
-    TickedText(clock, style, colour, spoken, modifier) { now -> linkCueText(homeLink, now) }
+    TickedText(clock, style, colour, spoken, modifier) { now -> linkCueText(homeLink, readAtMs, now) }
 }
 
-/** The cue's words, from values: the link, then the last read's age in [passSeen]'s shape. */
-internal fun linkCueText(homeLink: HomeLink, nowMs: Long): String = when (homeLink) {
-    is HomeLink.Offline -> linkCueWords("Offline", homeLink.lastSeenAtMs, nowMs)
-    is HomeLink.NotAnswering -> linkCueWords("OpenCode not answering", homeLink.lastSeenAtMs, nowMs)
+/**
+ * The cue's words, from values: the link, then the last good read's age in [passSeen]'s shape.
+ * Both [readAtMs] and [nowMs] are epoch milliseconds; the link only says whether a read ever
+ * landed, never how long ago (that value is uptime-based).
+ */
+internal fun linkCueText(homeLink: HomeLink, readAtMs: Long, nowMs: Long): String = when (homeLink) {
+    is HomeLink.Offline -> linkCueWords("Offline", homeLink.lastSeenAtMs?.let { readAtMs }, nowMs)
+    is HomeLink.NotAnswering -> linkCueWords("OpenCode not answering", homeLink.lastSeenAtMs?.let { readAtMs }, nowMs)
     else -> ""
 }
 
-private fun linkCueWords(label: String, lastSeenAtMs: Long?, nowMs: Long): String =
-    if (lastSeenAtMs == null || lastSeenAtMs <= 0L) {
+private fun linkCueWords(label: String, readAtMs: Long?, nowMs: Long): String =
+    if (readAtMs == null || readAtMs <= 0L) {
         label
     } else {
-        "$label · ${passSeen(nowMs - lastSeenAtMs)}"
+        "$label · ${passSeen(nowMs - readAtMs)}"
     }
 
 /** Nothing waiting, running or finished, and the link is good: a ticket-shaped line and the quote. */
