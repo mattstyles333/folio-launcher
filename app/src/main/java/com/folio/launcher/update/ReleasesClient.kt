@@ -156,7 +156,7 @@ internal class ReleasesClient {
     }
 
     companion object {
-        private const val USER_AGENT = "Opagent"
+        private const val USER_AGENT = "Folio"
         private const val CONNECT_MS = 4_000
         private const val READ_MS = 6_000
         private const val DOWNLOAD_CONNECT_MS = 10_000

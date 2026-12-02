@@ -100,17 +100,20 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   easing, and is simply there under "Remove animations".
 - Its head is the docket number (`№ 4F2A`: four characters of the session id's own arithmetic, so one
   session always reads the same number), the session's name in serif (two lines at most), then the
-  pass's own meta line — `project · needs you · waiting 7:12`, ticking as the rows do. A perforated
-  rule follows, and under it the last answer's line when there is one.
+  pass's own meta line — `project · needs you · waiting 7:12`, ticking as the rows do. The last
+  answer's line, when there is one, sits between the head and the perforated rule.
 - ASKS comes first when the session needs you: each ask's title and description, its options as
   full-width rows (square marks for a multi-select, round for one choice), a box for free text,
   Yes/No, and a permission's action, resources and message in mono. LAST SAID follows: the newest
   assistant message as plain text, and "Reading…" while the read is in flight.
 - The action bar is pinned at the foot, above the navigation and keyboard insets, so a long answer
-  scrolls inside the sheet and the controls never leave the thumb's reach. It holds Send (or, for a
-  permission, Deny and the hold-to-approve-once slab) and **Open in OpenCode**, which opens
-  `opencode://session/<id>` — the launch intent when that doesn't resolve, nothing when the app isn't
-  installed. A session that doesn't need you gets only the way into OpenCode.
+  scrolls inside the sheet and the controls never leave the thumb's reach. For a question it holds
+  **Open in OpenCode** on the left, when OpenCode is installed, and Send on the right; for a
+  permission it holds Deny on the left and the approve control on the right, and **Open in OpenCode**
+  instead sits in the scrolling request, under the permission's action and message.
+  **Open in OpenCode** opens `opencode://session/<id>` — the launch intent when that doesn't resolve,
+  nothing when the app isn't installed. A session that doesn't need you gets only the way into
+  OpenCode.
 - Send is enabled only while `PeekNeeds.of` says the builder would send it. A form of several
   questions numbers them ("2 of 3"), marks each answered one with a tick and "optional" where the
   server let it be skipped, and its words say what it is waiting for ("Answer N more" over the
@@ -118,20 +121,23 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   answer" on a single one); a tap on those words takes the grace and sends nothing — it brings the
   question holding Send up into view with a short buzz. A pick on one question scrolls the next into
   view, and a fade at the sheet's foot says there is more below.
-- A permission has Deny and a hold-to-approve-once (never "always"). The hold reads "Read it first",
-  and a tap on it scrolls the request's end into view, until the whole request has been on screen;
-  then a press held on the slab for 800 ms approves once. It is decided from pointer uptimes — a
-  release on the slab at least 800 ms after its down — has no click action, so TalkBack or a key
-  can't approve, and leaving the slab cancels it. A field shape Opagent can't answer (a number,
-  hidden, `when`, `external`, a constraint) shows "Answer this one in OpenCode." instead.
-- Every control ignores a press that began in the first 350 ms, counted from the sheet coming to
-  rest, and the grace restarts when the asks change. Each press takes its answer at touch-down from
-  the ask it showed and sends only if that id and fingerprint still match.
+- A permission has Deny and a hold-to-approve-once (never "always"). The approve control reads
+  "Read it first" until the END of the request has been on screen, and a tap on it scrolls the
+  request's end into view; then a press held on the slab for 800 ms approves once. It is decided
+  from pointer uptimes — a release on the slab at least 800 ms after its down — has no click action,
+  so TalkBack or a key can't approve, and leaving the slab cancels it. A request Opagent could not
+  show in full draws no approve control at all: it says "Open it in OpenCode to approve." and can
+  only be denied here. A field shape Opagent can't answer (a number, hidden, `when`, `external`, a
+  constraint) shows "Answer this one in OpenCode." instead.
+- Two 350 ms clocks, counted separately. A tap on the dimmed home closes the docket only once
+  350 ms have passed since it opened, checked as the tap ends, so the double tap's second tap lands
+  there without closing it. The controls ignore any press that began less than 350 ms after the
+  sheet came to rest, or after the asks changed, whichever is later. Each press takes its answer at
+  touch-down from the ask it showed and sends only if that id and fingerprint still match.
 - It dismisses on a drag down — on the grab handle, or on the body once its text is at the top (a
   nested-scroll connection takes the drag before the body's scroll, so with the text scrolled down
-  it scrolls up first) — on a tap on the dimmed home after that first 350 ms (the double tap's second
-  tap lands there), or on Back or Home. A press on the sheet is the sheet's, so the dimmed home never
-  sees it, and once the sheet is leaving all of it is inert.
+  it scrolls up first) — on a tap on the dimmed home, or on Back or Home. A press on the sheet is the
+  sheet's, so the dimmed home never sees it, and once the sheet is leaving all of it is inert.
 - A tap is a tap and a hold is a hold, never both, and a press on the rail is the rail's, never the
   print's taps, swipe or pull underneath.
 - Working is PrintInk with a slow left-to-right sweep, needs you is the print's accent with a gentle

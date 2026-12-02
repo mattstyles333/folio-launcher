@@ -63,8 +63,9 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   Sessions while triple-tap Ask, the ringer hold, the swipes and the sheet all stay.
 - A tap on the Pulse Rail opens that session's docket (`home/SessionPeek.kt`, its parts in
   `home/SessionPeekParts.kt`): a bottom sheet in the pass's look over the dimmed home — the docket
-  number, the name in serif, the ticking meta line, ASKS as full-width option rows then LAST SAID,
-  with Send / Deny / hold-to-approve and **Open in OpenCode** pinned at its foot. Detail:
+  number, the name in serif, the ticking meta line, ASKS as full-width option rows then LAST SAID.
+  For a question its foot pins **Open in OpenCode** and Send; for a permission, Deny and the
+  approve control (and **Open in OpenCode** sits in the scrolling request instead). Detail:
   `docs/opencode.md`.
 
 ### State owner, prefs and the ringer policy
