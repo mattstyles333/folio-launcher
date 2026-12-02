@@ -38,6 +38,7 @@ import com.folio.launcher.data.OpenCodeConnectResult
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.data.OpenRouter
+import com.folio.launcher.data.PassPresence
 import com.folio.launcher.data.PeekAnswer
 import com.folio.launcher.data.PeekAnswerResult
 import com.folio.launcher.data.PeekAsk
@@ -175,8 +176,26 @@ class HomeViewModel(
     /** The client for the saved address and password, so its parent cache outlives one read. */
     private var openCodeClient: OpenCodeClient? = null
 
-    /** The home style the last prefs read resolved to; null until the first (start() covers that one). */
-    private var styleSeen: HomeStyle? = null
+    /**
+     * The Sessions home's one decision (brief ip-1), stepped in [buildState] and read by every use of
+     * the old style flag in home. [presenceStart] is the foreground-start counter the step applies
+     * once and remembers; [presenceFresh] says this start hasn't had a board read yet, so a board it
+     * was left on can't bring the pass up before this start's own read (brief ip-1f note 1).
+     */
+    @Volatile
+    private var presence = PassPresence()
+
+    @Volatile
+    private var presenceFresh = false
+
+    /** Bumped on every activity start: a value the presence state hasn't applied yet is a return. */
+    @Volatile
+    private var presenceStart = 0L
+
+    /** The rebuild the pass's 30 s release rides on (brief ip-1): bumped every 5 s while started. */
+    private val presenceTick = MutableStateFlow(0L)
+
+    private var presenceTickJob: Job? = null
 
     /** One board read at a time: the client's parent cache isn't safe to share between ticks. */
     private val openCodeLock = Mutex()
@@ -251,7 +270,9 @@ class HomeViewModel(
         usageStore.data,
         appsRepo.apps,
         combine(ringer.visual, ringer.needsDndAccess) { visual, dnd -> visual to dnd },
-        combine(print.state, extra) { p, e -> p to e },
+        // The presence tick rides with the board (brief ip-1): a rebuild at least every 5 s while
+        // Opagent is up, so the pass's 30 s release lands on time even when nothing else changes.
+        combine(print.state, extra, presenceTick) { p, e, _ -> p to e },
     ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState) ->
         buildState(prefs, usage, apps, visual, needsDnd, printState, extraState)
     }
@@ -277,19 +298,6 @@ class HomeViewModel(
         // Settings › Car's call row shows. Nothing is allocated, bound or pressed beyond that.
         settlePendingCall()
         refreshCallSetup()
-        viewModelScope.launch {
-            // The home style is the one switch (brief sh-3), and the photo follows it wherever it
-            // changes: Settings › Home, OpenCode connected or disconnected. Print starts the print
-            // (the stored photo at once, then today's check); Sessions stops what it had on its way.
-            // The first read is start()'s: only a later change acts here.
-            prefsStore.data.collect { prefs ->
-                val style = prefs.resolvedHomeStyle()
-                val was = styleSeen
-                styleSeen = style
-                if (was == null || was == style) return@collect
-                if (style == HomeStyle.Sessions) print.stop() else print.ensureToday()
-            }
-        }
         viewModelScope.launch {
             combine(prefsStore.data, usageStore.data, appsRepo.apps) { p, u, a -> Triple(p, u, a) }
                 .collect { (prefs, usage, apps) ->
@@ -897,12 +905,36 @@ class HomeViewModel(
         started = isStarted
         // The OpenCode board is read only while Opagent is up: at once, then every 5 s (contract §3).
         if (isStarted) {
+            // Back on screen: the presence applies this start once and drops the hold (brief ip-1f
+            // note 1), and until this start's own read lands the board it was left on is not trusted.
+            presenceStart += 1
+            presenceFresh = true
             startOpenCodePoll()
+            startPresenceTick()
         } else {
             stopOpenCodePoll()
+            stopPresenceTick()
             // The peek's fetch runs only while Opagent is showing too: leaving closes the card.
             closePeek()
         }
+    }
+
+    /** A rebuild at least every 5 s while started, on which the pass's 30 s release lands (brief ip-1). */
+    private fun startPresenceTick() {
+        stopPresenceTick()
+        // Once now, so a return to the foreground swaps to the print before any read answers.
+        presenceTick.update { it + 1 }
+        presenceTickJob = viewModelScope.launch {
+            while (true) {
+                delay(OPENCODE_TICK_MS)
+                presenceTick.update { it + 1 }
+            }
+        }
+    }
+
+    private fun stopPresenceTick() {
+        presenceTickJob?.cancel()
+        presenceTickJob = null
     }
 
     fun openGoogleSearch(host: Context) {
@@ -1638,9 +1670,11 @@ class HomeViewModel(
         if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
         // A board outlives a stop only inside the 60 s hold: older than that, it goes before the
         // first read, so home doesn't show yesterday's sessions while the link is being re-read.
-        // The sessions pass keeps it across a stop instead (brief sh-2a): it says how old it is.
+        // The pass keeps it across a stop instead (brief sh-2a): it says how old it is. With the
+        // photo home, the rail follows Print style's 60 s rule (brief ip-1f note 3).
         val okAt = openCodeOkAt
-        if (!sessionsHome && (okAt == null || SystemClock.elapsedRealtime() - okAt > OPENCODE_HOLD_MS)) {
+        val keepBoard = sessionsHome && presence.showPass
+        if (!keepBoard && (okAt == null || SystemClock.elapsedRealtime() - okAt > OPENCODE_HOLD_MS)) {
             openCodeOkAt = null
             extra.update { it.copy(openCode = null, openCodeReadAtMs = 0L) }
         }
@@ -1681,14 +1715,15 @@ class HomeViewModel(
 
     /**
      * A read that failed, however it failed: the link is [OpenCodeLink.Unreachable] and the last
-     * board is held 60 s after the last Ok one, then let go (contract §3). In the sessions style it
+     * board is held 60 s after the last Ok one, then let go (contract §3). While the pass is home it
      * is never let go while OpenCode stays configured (brief sh-2a): the pass keeps its rows and
-     * their read time and dims them. One function on purpose: a tick that throws must not leave its
+     * their read time and dims them. With the photo home the rail follows the 60 s rule like Print
+     * style (brief ip-1f note 3). One function on purpose: a tick that throws must not leave its
      * board on home forever.
      */
     private fun openCodeFailed() {
         val okAt = openCodeOkAt
-        val keep = sessionsHome
+        val keep = sessionsHome && presence.showPass
         val held = keep || (okAt != null && SystemClock.elapsedRealtime() - okAt <= OPENCODE_HOLD_MS)
         extra.update {
             it.copy(
@@ -1706,6 +1741,8 @@ class HomeViewModel(
         if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
             // Contract §3: no request at all until both are set. The next tick looks again.
             forgetOpenCode()
+            // Nothing to trust at a fresh start either: the style is Print until both are saved.
+            presenceFresh = false
             return@withLock false
         }
         val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch(prefs.openCodeAskTimes)
@@ -1740,6 +1777,9 @@ class HomeViewModel(
                         openCodePair = pair,
                     )
                 }
+                // The board is this start's own answer: it can be trusted again (brief ip-1). After
+                // the update, so a rebuild racing this read sees the new board and the flag together.
+                presenceFresh = false
                 // Brief folio-7: a row that has just started needing you buzzes, once per update.
                 val board = fetch.board
                 if (board != null) {
@@ -1750,6 +1790,8 @@ class HomeViewModel(
             // Contract §3: stop until the address or password changes. Never another server's rows.
             OpenCodeLink.Unauthorized -> {
                 openCodeOkAt = null
+                // Refused is an answer: the pass says so, fresh start or not (brief ip-1).
+                presenceFresh = false
                 extra.update {
                     it.copy(
                         openCodeLink = OpenCodeLink.Unauthorized,
@@ -1921,6 +1963,18 @@ class HomeViewModel(
         }
         val homeStyle = prefs.resolvedHomeStyle()
         sessionsHome = homeStyle == HomeStyle.Sessions
+        // Brief ip-1: the one decision the home reads. Live is a session waiting or running, and this
+        // start's own board is trusted only once a read of it lands (brief ip-1f note 1).
+        val fresh = presenceFresh
+        val live = !fresh && (sessionGroups.waiting.isNotEmpty() || sessionGroups.running.isNotEmpty())
+        val presenceNow = presence.step(
+            style = homeStyle,
+            link = openCode,
+            live = live,
+            nowMs = SystemClock.elapsedRealtime(),
+            startedTag = presenceStart,
+        )
+        presence = presenceNow
 
         return HomeUiState(
             apps = apps,
@@ -1965,6 +2019,7 @@ class HomeViewModel(
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else extraState.openCodeReadAtMs,
             sessionGroups = sessionGroups,
             homeStyle = homeStyle,
+            showPass = presenceNow.showPass,
             // Brief folio-9: only OpenCode chosen, an address and password saved (so a link), and
             // the last board read Ok. Anything else and Ask is exactly as it was.
             askOpenCode = aiKind == AiKind.OpenCode && openCode == OpenCodeLink.Ok,

@@ -48,6 +48,19 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   stored choice while OpenCode is configured, else Sessions once it is, and always Print while it
   isn't (`Prefs.resolvedHomeStyle`, `data/PrefsStore.kt`).
 - Print is the photograph.
+- Sessions is the pass only while it has something to say (brief ip-1): while a session is waiting
+  or running, and for 30 s after the last of them finishes (so a run is seen to land in "finished"),
+  then home is the photograph, drawn exactly as Print style draws it. Leaving the launcher with
+  nothing live drops the 30 s hold: a return starts on the photo. A refused password shows the pass
+  (it carries that line); a server that isn't answering neither brings the pass up nor takes it
+  down — the held board is what is on screen. `data/PassPresence.kt` is the rule, pure and taking
+  values; `HomeViewModel.buildState` steps it once per rebuild and `HomeUiState.showPass` is the one
+  flag home reads. A rebuild lands at least every 5 s while the activity is started (the presence
+  tick), so the release is on time.
+- The switch between the two is one 300 ms cross-fade of home's own content — the ground, the clock
+  slot with the quote or the Pulse Rail, and the pass — in the house's develop easing, or an instant
+  swap under Remove animations (or power saving). Nothing else is choreographed; the sheet, search,
+  Ask, Settings and an open docket carry on over it.
 - Sessions shapes the whole home in `home/SessionsHome.kt` (`home/PassLayout.kt` the fit and fixed
   row heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
   under the clock one counts line, then waiting (orange-edged tickets, oldest first), running (rows
@@ -58,9 +71,12 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Motion: nothing moves on first load or with nothing live; a ticket drops in, a band laps a running
   row, a count splits its flap, an answered ticket tears off, a link down freezes the pass; all of
   it in draw, no composition reads.
-- The Pulse Rail (`home/SessionRail.kt`) and the print with its photo machinery (Bing, the roll, the
-  parallax sensor, the caption) are Print style only, so double-tap and "Next print" do nothing in
-  Sessions while triple-tap Ask, the ringer hold, the swipes and the sheet all stay.
+- The print is kept current in both styles (brief ip-1): the daily Bing fetch, the roll and the
+  resume check run in Sessions style too, and switching styles neither stops nor restarts them. The
+  parallax sensor is registered only while the photo is actually on screen. In its photo, Sessions
+  style shows the Pulse Rail (`home/SessionRail.kt`) in the quote's slot while the board has rows,
+  and double-tap and "Next print" work as in Print style; on the pass they still do nothing, while
+  triple-tap Ask, the ringer hold, the swipes and the sheet all stay.
 - A tap on the Pulse Rail opens that session's docket (`home/SessionPeek.kt`, its parts in
   `home/SessionPeekParts.kt`): a bottom sheet in the pass's look over the dimmed home — the docket
   number, the name in serif, the ticking meta line, ASKS as full-width option rows then LAST SAID.
