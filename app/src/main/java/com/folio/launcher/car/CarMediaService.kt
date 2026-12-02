@@ -486,14 +486,14 @@ class CarMediaService : MediaLibraryService() {
                 val lib = library
                 val wanted = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
                 // The Call row (brief aa-2f notes 5, 6): setting it only arms it — the press happens
-                // on the play the car sends next, in the player. A queue of one, never mixed with
-                // sessions, and only when the car itself set it: a phone-side controller (System UI,
-                // a headset, Folio's own media controls) never starts a call. `car` is the same
-                // ControllerInfo test every read uses — the Android Auto companion package, or an
-                // Automotive OS controller; Android Auto's legacy browser browses and plays from
-                // gearhead, so its set carries that.
+                // on the play that names it next, in the player. A queue of one, never mixed with
+                // sessions, and armed by any controller, as a session's play is (aa-1i): Android
+                // Auto's set can arrive through media3's legacy transport path, whose ControllerInfo
+                // package comes from the framework session and need not be Android Auto's, so a
+                // car-only test could leave the row dead in the one place it is for. Nothing presses
+                // on a set or a prepare, and nothing outside this row's own play (TtsPlayer).
                 if (wanted != null && CarBrowse.isCall(wanted.mediaId)) {
-                    if (lib == null || !car(mediaSession, controller)) {
+                    if (lib == null) {
                         result.setException(UnsupportedOperationException("That is not a Folio session"))
                         return@launch
                     }
