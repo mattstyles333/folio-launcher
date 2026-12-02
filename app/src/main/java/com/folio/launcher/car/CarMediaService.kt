@@ -58,8 +58,9 @@ class CarMediaService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
-        library = CarLibrary(this)
-        val speech = TtsPlayer(this, io)
+        val reader = CarLibrary(this)
+        library = reader
+        val speech = TtsPlayer(this, io, TtsPlayer.Voice { mediaId -> reader.textFor(mediaId) })
         player = speech
         session = MediaLibrarySession.Builder(this, speech, Library()).build()
     }

@@ -13,6 +13,8 @@ import com.folio.launcher.data.PrefsStore
 import com.folio.launcher.data.SessionFetch
 import com.folio.launcher.data.SessionGroups
 import com.folio.launcher.data.SessionRules
+import com.folio.launcher.data.SessionSpeech
+import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -163,6 +165,59 @@ class CarLibrary(private val context: Context) {
         fresh.startSchedule()
         client = fresh
         return fresh
+    }
+
+    /**
+     * The words for one playable media id (behaviour 5): the session's title, what it is asking, and
+     * what it last said, from the existing three-GET peek, cleaned by [SessionSpeech]. Never a
+     * password or the server's address, which are scrubbed from what it says.
+     */
+    suspend fun textFor(mediaId: String): String {
+        val rootId = CarBrowse.rootIdOf(mediaId) ?: return SessionSpeech.OFFLINE
+        val snapshot = board()
+        val session = snapshot.all().firstOrNull { it.rootId == rootId }
+            ?: return SessionSpeech.OFFLINE
+        val prefs = try {
+            prefsStore.data.first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return SessionSpeech.spokenTitle(session)
+        }
+        val redact = secrets(prefs)
+        if (!snapshot.connected) return SessionSpeech.spokenTitle(session, redact)
+        val peek = try {
+            withTimeoutOrNull(READ_TIMEOUT_MS) {
+                clientFor(prefs).peek(session.openId, session.rootId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        val data = peek?.takeIf { it.link == OpenCodeLink.Ok }?.data
+        if (data == null) {
+            return SessionSpeech.spoken(session, emptyList(), "", saidFailed = true, redact = redact)
+        }
+        return SessionSpeech.spoken(
+            session = session,
+            asks = data.asks,
+            saidMarkdown = data.saidMarkdown,
+            saidFailed = data.saidFailed,
+            redact = redact,
+        )
+    }
+
+    /** The strings a session must never be heard saying: the address, its host and the password. */
+    private fun secrets(prefs: Prefs): List<String> {
+        val host = try {
+            URI(prefs.openCodeUrl).host
+        } catch (e: Exception) {
+            null
+        }
+        return listOfNotNull(prefs.openCodeUrl, host, prefs.openCodePassword)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
     }
 
     fun close() {

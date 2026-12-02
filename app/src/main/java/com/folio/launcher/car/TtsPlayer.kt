@@ -1,28 +1,54 @@
 package com.folio.launcher.car
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * The "player" behind Folio's media session (brief aa-1): a [SimpleBasePlayer] whose playlist is a
- * tab of sessions. This half is the list's playback state only — the car gets its items, play and
- * pause, and next/previous as item moves in the tab; the reading aloud (TextToSpeech and audio
- * focus) is the next commit.
+ * The "player" behind Folio's media session (brief aa-1, behaviour 5): Android's TextToSpeech
+ * wrapped as a media3 [SimpleBasePlayer], which media3's maintainers support for exactly this
+ * (github.com/androidx/media/issues/2166). Nothing is decoded and no `AudioTrack` is opened — the
+ * text is spoken by the TTS engine — so this player owns the plumbing a real one would get from
+ * ExoPlayer: the playlist, play/pause, next/previous as item moves, and audio focus.
  *
- * No seeking is advertised: a session has no position to scrub, so [handleSeek] only ever moves
- * between items.
+ * - The playlist is the tab the car played from; next/previous move to the neighbouring session
+ *   and speak it, and at the end of an utterance playback stops (no auto-advance).
+ * - No seeking is advertised: a session has no position to scrub, so there is no progress bar and
+ *   [handleSeek] only ever moves between items. Play after a pause starts the same session from its
+ *   beginning.
+ * - Focus is requested for the utterance ([AudioManager.AUDIOFOCUS_GAIN_TRANSIENT], media usage,
+ *   speech content) so music pauses while a session is read, and abandoned when it ends. A focus
+ *   loss stops the speech. Folio never sends a play command to another app.
  */
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class TtsPlayer(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val voice: Voice,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
+
+    /** What a media id says, read when its playback starts (never on the car's thread). */
+    fun interface Voice {
+        suspend fun textFor(mediaId: String): String
+    }
 
     private var items: List<MediaItem> = emptyList()
     private var currentIndex = 0
@@ -30,6 +56,20 @@ class TtsPlayer(
     private var playbackState = Player.STATE_IDLE
     private var loading = false
     private var released = false
+
+    /** The TTS engine is built on the first utterance, so the service starts fast when the car binds. */
+    private var engine: TextToSpeech? = null
+    private var engineReady = false
+    private var pending: String? = null
+    private var speakJob: Job? = null
+
+    /** The item being spoken (or read for): a repeat call for the same one never speaks it twice. */
+    private var speakingIndex = -1
+    private var currentUtterance = ""
+    private val utteranceSeq = AtomicLong(0)
+
+    private val audio: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private var focusRequest: AudioFocusRequest? = null
 
     override fun getState(): State {
         val builder = State.Builder()
@@ -61,20 +101,32 @@ class TtsPlayer(
     ): ListenableFuture<*> {
         items = mediaItems.toList()
         currentIndex = if (startIndex in items.indices) startIndex else 0
+        stopSpeech()
         playbackState = if (items.isEmpty()) Player.STATE_IDLE else Player.STATE_READY
+        if (playWhenReady && items.isNotEmpty()) startSpeaking()
         invalidateState()
         return Futures.immediateVoidFuture()
     }
 
     override fun handlePrepare(): ListenableFuture<*> {
         if (items.isNotEmpty() && playbackState == Player.STATE_IDLE) playbackState = Player.STATE_READY
+        if (playWhenReady && items.isNotEmpty()) startSpeaking()
         invalidateState()
         return Futures.immediateVoidFuture()
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         this.playWhenReady = playWhenReady
-        if (items.isNotEmpty()) playbackState = Player.STATE_READY
+        if (playWhenReady) {
+            // Play after the end (or after a pause) reads the same session from its beginning.
+            if (items.isNotEmpty() && playbackState != Player.STATE_BUFFERING) {
+                playbackState = Player.STATE_READY
+            }
+            startSpeaking()
+        } else {
+            stopSpeech()
+            if (items.isNotEmpty()) playbackState = Player.STATE_READY
+        }
         invalidateState()
         return Futures.immediateVoidFuture()
     }
@@ -87,14 +139,19 @@ class TtsPlayer(
             mediaItemIndex.coerceIn(0, items.lastIndex)
         }
         // Only item moves exist here; a position inside a session is not a thing to seek to.
-        if (next == currentIndex) return Futures.immediateVoidFuture()
+        if (next == currentIndex && positionMs != 0L && positionMs != C.TIME_UNSET) {
+            return Futures.immediateVoidFuture()
+        }
         currentIndex = next
+        stopSpeech()
         playbackState = Player.STATE_READY
+        if (playWhenReady) startSpeaking()
         invalidateState()
         return Futures.immediateVoidFuture()
     }
 
     override fun handleStop(): ListenableFuture<*> {
+        stopSpeech()
         playWhenReady = false
         playbackState = Player.STATE_IDLE
         invalidateState()
@@ -103,13 +160,176 @@ class TtsPlayer(
 
     override fun handleRelease(): ListenableFuture<*> {
         released = true
+        speakJob?.cancel()
+        speakJob = null
+        stopSpeech()
+        engine?.stop()
+        engine?.shutdown()
+        engine = null
+        engineReady = false
+        pending = null
         items = emptyList()
         playWhenReady = false
         playbackState = Player.STATE_IDLE
         return Futures.immediateVoidFuture()
     }
 
+    /** Resolve the current item's words off the app thread, then speak them here. */
+    private fun startSpeaking() {
+        val item = items.getOrNull(currentIndex) ?: return
+        if (!playWhenReady || released) return
+        if (speakingIndex == currentIndex) return
+        speakingIndex = currentIndex
+        loading = true
+        playbackState = Player.STATE_BUFFERING
+        invalidateState()
+        speakJob?.cancel()
+        speakJob = scope.launch {
+            val text = try {
+                voice.textFor(item.mediaId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ""
+            }
+            withContext(Dispatchers.Main) {
+                if (released || speakingIndex != currentIndex || !playWhenReady) return@withContext
+                loading = false
+                playbackState = Player.STATE_READY
+                say(text)
+                invalidateState()
+            }
+        }
+    }
+
+    /** One utterance: focus, then the engine (built on first use). */
+    private fun say(text: String) {
+        if (text.isBlank()) {
+            finishUtterance()
+            return
+        }
+        val speech = engine()
+        if (speech == null) {
+            finishUtterance()
+            return
+        }
+        if (!engineReady) {
+            pending = text
+            return
+        }
+        pending = null
+        if (!requestFocus()) {
+            finishUtterance()
+            return
+        }
+        currentUtterance = "folio-${utteranceSeq.incrementAndGet()}"
+        speech.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance)
+    }
+
+    private fun engine(): TextToSpeech? {
+        engine?.let { return it }
+        lateinit var created: TextToSpeech
+        created = TextToSpeech(context) { status ->
+            engineReady = status == TextToSpeech.SUCCESS
+            if (!engineReady) {
+                pending = null
+                finishUtterance()
+                invalidateState()
+                return@TextToSpeech
+            }
+            engine?.setOnUtteranceProgressListener(progress)
+            val text = pending
+            pending = null
+            if (text != null && playWhenReady) {
+                say(text)
+                invalidateState()
+            }
+        }
+        engine = created
+        return created
+    }
+
+    /** The end of an utterance: playback stops where it is (no auto-advance), focus goes back. */
+    private fun onSpeechEnded(utteranceId: String?) {
+        if (utteranceId == null || utteranceId != currentUtterance) return
+        scope.launch(Dispatchers.Main) {
+            if (utteranceId != currentUtterance) return@launch
+            finishUtterance()
+            invalidateState()
+        }
+    }
+
+    private fun finishUtterance() {
+        loading = false
+        speakingIndex = -1
+        playWhenReady = false
+        playbackState = if (items.isEmpty()) Player.STATE_IDLE else Player.STATE_ENDED
+        abandonFocus()
+    }
+
+    /** Pause, a new item and a focus loss all stop the sound here; [say] starts it again. */
+    private fun stopSpeech() {
+        speakJob?.cancel()
+        speakJob = null
+        engine?.stop()
+        pending = null
+        loading = false
+        speakingIndex = -1
+        currentUtterance = ""
+        abandonFocus()
+    }
+
+    private fun requestFocus(): Boolean {
+        val manager = audio ?: return true
+        val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(ATTRIBUTES)
+            // A duck request is answered by pausing the reading rather than talking over music.
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+            .also { focusRequest = it }
+        return manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonFocus() {
+        val request = focusRequest ?: return
+        audio?.abandonAudioFocusRequest(request)
+    }
+
+    /**
+     * Another app took the sound (a call, navigation): the reading stops rather than talking over
+     * it, and Folio doesn't take the focus back by itself.
+     */
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            scope.launch(Dispatchers.Main) {
+                stopSpeech()
+                playWhenReady = false
+                if (items.isNotEmpty()) playbackState = Player.STATE_READY
+                invalidateState()
+            }
+        }
+    }
+
+    private val progress = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) = Unit
+
+        override fun onDone(utteranceId: String?) = onSpeechEnded(utteranceId)
+
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) = onSpeechEnded(utteranceId)
+
+        override fun onError(utteranceId: String?, errorCode: Int) = onSpeechEnded(utteranceId)
+
+        override fun onStop(utteranceId: String?, interrupted: Boolean) = Unit
+    }
+
     private companion object {
+        val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
         /**
          * Everything the car needs and nothing to scrub with: no `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM`
          * and no `COMMAND_SEEK_TO_MEDIA_ITEM` (behaviour 5), so no progress bar and no seek.
