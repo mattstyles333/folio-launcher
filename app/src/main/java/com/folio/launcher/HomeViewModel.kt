@@ -425,8 +425,10 @@ class HomeViewModel(
 
     fun refreshSystemState() {
         ringer.refresh()
-        // Callbacks lag in doze: a return re-reads the network now (brief folio-off-1).
+        // Callbacks lag in doze: a return re-reads the network now (brief folio-off-1), and reads
+        // OpenCode again at once, cancelling any pending backoff (brief folio-off-1b note 2).
         app.connectivity.refresh()
+        pollNow()
         val grants = grants()
         val wasGranted = extra.value.grants.usage
         extra.value = extra.value.copy(
@@ -943,11 +945,11 @@ class HomeViewModel(
             // note 1), and until this start's own read lands the board it was left on is not trusted.
             presenceStart += 1
             presenceFresh = true
-            // Callbacks lag in doze: a return re-reads the network, and the read that follows
-            // bypasses any backoff (brief folio-off-1).
+            // Callbacks lag in doze: a return re-reads the network, and the poll starts again with
+            // no backoff from the stop (brief folio-off-1/off-1b).
             app.connectivity.refresh()
             consecutiveFailures = 0
-            startOpenCodePoll()
+            reconcilePoll()
             startPresenceTick()
         } else {
             stopOpenCodePoll()
@@ -966,6 +968,9 @@ class HomeViewModel(
             while (true) {
                 delay(OPENCODE_TICK_MS)
                 presenceTick.update { it + 1 }
+                // The heartbeat that guarantees polling can't stay stopped while online, even if a
+                // handover were missed entirely (brief folio-off-1b note 1).
+                reconcilePoll()
             }
         }
     }
@@ -1799,29 +1804,62 @@ class HomeViewModel(
 
     /**
      * The default network moved (brief folio-off-1). None stops the poll at once, so a dead link is
-     * never hammered, and says Unreachable now; any other move starts the poll over with one
-     * immediate read. Either way the backoff resets, and the label's 3 s debounce is scheduled.
+     * never hammered, and says Unreachable now; any other move reads at once with the backoff reset.
+     * [reconcilePoll] runs on every emission, changed or not (brief folio-off-1b note 1): a conflated
+     * StateFlow can miss a quick None→Validated and must not leave the poll stopped while online.
      */
     private fun onNetChanged(net: Net) {
         val previous = lastNet
         lastNet = net
-        // The seed at cold start is not a move: onStarted decides whether the poll runs.
-        if (previous == null || previous == net) return
-        netSinceMs = SystemClock.elapsedRealtime()
-        consecutiveFailures = 0
-        offlineTickJob?.cancel()
-        if (net == Net.None) {
-            if (extra.value.openCodeLink != OpenCodeLink.Unauthorized) openCodeFailed()
-            stopOpenCodePoll()
-            // Live for the handover window, then Offline: rebuild when it lapses.
-            offlineTickJob = viewModelScope.launch {
-                delay(LinkPolicy.OFFLINE_DEBOUNCE_MS)
+        if (previous != null && previous != net) {
+            netSinceMs = SystemClock.elapsedRealtime()
+            offlineTickJob?.cancel()
+            if (net == Net.None) {
+                if (extra.value.openCodeLink != OpenCodeLink.Unauthorized) openCodeFailed()
+                stopOpenCodePoll()
+                // Live for the handover window, then Offline; reconcile again once it lapses, in
+                // case the network came back without an observed transition.
+                offlineTickJob = viewModelScope.launch {
+                    delay(LinkPolicy.OFFLINE_DEBOUNCE_MS)
+                    linkTick.update { it + 1 }
+                    reconcilePoll()
+                }
+            } else {
                 linkTick.update { it + 1 }
+                pollNow()
             }
-        } else {
-            linkTick.update { it + 1 }
+        }
+        reconcilePoll()
+    }
+
+    /**
+     * One decision that the poll should be running — Opagent started, a pair saved, not refused, a
+     * network — and starts it when no job is active (brief folio-off-1b note 1). Called on every
+     * network emission, on start/resume and on the offline tick, so a missed handover can't leave
+     * polling stopped while the link is usable.
+     */
+    private fun reconcilePoll() {
+        if (!started) return
+        if (openCodeJob?.isActive == true) return
+        if (app.connectivity.network.value == Net.None) return
+        if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
+        viewModelScope.launch {
+            val prefs = prefsStore.data.first()
+            if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@launch
+            // Looked at again after the read: a stop or a new poll may have landed meanwhile.
+            if (openCodeJob?.isActive == true) return@launch
             startOpenCodePoll()
         }
+    }
+
+    /**
+     * One read now, whatever delay is pending (brief folio-off-1b note 2): a resume's rule. The
+     * backoff starts over, and the poll's own gates still hold (stopped, refused, no network).
+     */
+    private fun pollNow() {
+        consecutiveFailures = 0
+        stopOpenCodePoll()
+        startOpenCodePoll()
     }
 
     /**

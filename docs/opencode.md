@@ -58,9 +58,11 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
 ### What OpenCode receives while Opagent is on screen
 
 - With an OpenCode address and password in Settings, plain-https calls to that address only: the
-  active map and the running jobs every 5 s while Opagent is on screen, the roots list on the first
-  tick, when the running ids change and every 6th, and the forms and permissions of the working
-  sessions on the first and every 3rd; nothing at all until both are set.
+  active map and the running jobs every 5 s while Opagent is on screen and the link is healthy — a
+  failed read backs off 5 → 10 → 20 → 40 → 60 s, and with no network at all the poll stops until one
+  comes back (a return or a network change reads at once) — the roots list on the first tick, when
+  the running ids change and every 6th, and the forms and permissions of the working sessions on the
+  first and every 3rd; nothing at all until both are set.
 - Answers and Ask are the only writes: Send on a question, Deny, or a full hold on approve, each
   sends one POST — the form's `answer` (option values, text, numbers, booleans as the form asks) or
   a permission `decision` of once or reject — and only after re-reading that session's asks to check

@@ -25,19 +25,23 @@ enum class Net { None, Unvalidated, Validated }
 class Connectivity(context: Context) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
 
+    /**
+     * Serialises a read and its publish with the callbacks' own (brief folio-off-1b note 3): a
+     * refresh on one thread and a callback on ConnectivityManager's can't interleave, so a stale
+     * snapshot never overwrites a newer one.
+     */
+    private val lock = Any()
+
     private val _network = MutableStateFlow(read())
 
     val network: StateFlow<Net> = _network.asStateFlow()
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            _network.value = classify(capabilities)
-        }
+        // Both callbacks re-read under the lock rather than publish the callback's own snapshot:
+        // a delayed callback then reports what the default network is now, never an older state.
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = update()
 
-        override fun onLost(network: Network) {
-            // A handover may already have made another network the default: read it, not this loss.
-            _network.value = read()
-        }
+        override fun onLost(network: Network) = update()
     }
 
     init {
@@ -46,8 +50,10 @@ class Connectivity(context: Context) {
     }
 
     /** Re-reads the default network now (callbacks lag while the phone sleeps). */
-    fun refresh() {
-        _network.value = read()
+    fun refresh() = update()
+
+    private fun update() {
+        synchronized(lock) { _network.value = read() }
     }
 
     private fun read(): Net {
