@@ -171,6 +171,8 @@ data class HomeUiState(
     val carTestPending: Boolean = false,
     /** Android 13+'s notification permission (or the channel's) is off: a test can't be posted. */
     val canPostNotifications: Boolean = true,
+    /** Settings › Car › "Android Auto app": Folio's media service is switched on for the car. */
+    val androidAutoApp: Boolean = false,
 )
 
 /**

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The attribution icon Android Auto draws where media content takes precedence, such as on a
+    media card (developer.android.com/training/cars/media/configure-manifest#attribution-icon:
+    "This icon must be monochrome. We strongly recommend using a vector asset"), and Folio's own
+    glyph beside a session in the lists. White strokes only: Android Auto tints it, and nothing in
+    it is text, so the system's scrim over artwork can't hide a word.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,5h16v3H4zM4,10.5h16v3H4zM4,16h10v3H4z" />
+</vector>
