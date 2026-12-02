@@ -161,6 +161,13 @@ data class HomeUiState(
      * derived flag — [PassPresence] decides it in `HomeViewModel.buildState`, home only reads it.
      */
     val showPass: Boolean = false,
+    /**
+     * The board is the last one this process holds and older than two minutes, with this start's
+     * first read not landed yet (brief fl-1b): its timers stand at [openCodeReadAtMs] and nothing
+     * moves until a read updates the rows in place. Never dims and never shows a cue — those are
+     * [homeLink]'s for Offline and NotAnswering.
+     */
+    val boardPreRead: Boolean = false,
     /** When those rows were read: a row's age is this minus its `sinceMs`, never below zero. */
     val openCodeReadAtMs: Long = 0L,
     /** The peek card's session and what was last read of it; null = the card is closed. */

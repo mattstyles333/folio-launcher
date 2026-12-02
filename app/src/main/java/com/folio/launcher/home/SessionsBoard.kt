@@ -55,9 +55,11 @@ fun SessionsBoard(
     onClose: () -> Unit,
     /** The link is down (brief folio-off-3): the held rows keep the timers they were read with. */
     stale: Boolean = false,
+    /** An old board before this start's first read (brief fl-1b): the same still rows, undimmed. */
+    preRead: Boolean = false,
 ) {
     val rowClock: State<Long> =
-        if (stale && readAtMs > 0L) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
+        if ((stale || preRead) && readAtMs > 0L) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
     Column(
         Modifier
             .fillMaxSize()

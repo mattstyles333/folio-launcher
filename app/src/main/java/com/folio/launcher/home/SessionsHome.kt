@@ -120,7 +120,8 @@ fun rememberPassClock(live: Boolean, link: Any? = Unit): State<Long> {
  * the rest). [availableDp] is the whole pass's room; the header's height comes off it first.
  * [paused] is the sheet pulled open or an overlay over the home: the pass holds still (brief sh-2b
  * item 6). [onShowAll] is the counts line's way into the full board (item 7): a group that got no
- * room is one tap away.
+ * room is one tap away. [preRead] is a board older than two minutes with this start's first read
+ * still on its way (brief fl-1b): the rows stand still at [readAtMs], undimmed and with no cue.
  */
 @Composable
 fun SessionsHome(
@@ -136,6 +137,7 @@ fun SessionsHome(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     paused: Boolean = false,
+    preRead: Boolean = false,
     onShowAll: () -> Unit = {},
 ) {
     // Brief folio-off-3: stale is what the link says it is — offline, or a server that should answer
@@ -144,10 +146,12 @@ fun SessionsHome(
     val stale = homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
     val refused = link == OpenCodeLink.Unauthorized
     val hasRows = groups.waiting.isNotEmpty() || groups.running.isNotEmpty() || groups.finished.isNotEmpty()
-    // While stale, every row's timer and age is the one the last read left: the rows get a clock that
-    // stands at that read, so a held RUNNING or NEED YOU row does not count up through the outage.
-    // The header's "last seen" keeps the live clock; the frozen rows are no reason to tick a second.
-    val rowClock: State<Long> = if (stale) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
+    // While stale (or before an old board's first read), every row's timer and age is the one the
+    // last read left: the rows get a clock that stands at that read, so a held RUNNING or NEED YOU
+    // row does not count up through the outage. The header's "last seen" keeps the live clock; the
+    // frozen rows are no reason to tick a second.
+    val frozen = stale || preRead
+    val rowClock: State<Long> = if (frozen && readAtMs > 0L) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
     val showHeader = stale || refused || hasRows
     // The heights the rows are actually drawn at, and the plan made from the same set (note 4).
     val sizes = rememberPassSizes()
@@ -158,8 +162,9 @@ fun SessionsHome(
     val allowed = rememberPassMotionAllowed()
     // Item 8, one gate for every effect, infinite and one-shot alike (brief sh-2f note 8): "Remove
     // animations" off, not power saving, the read fresh, nothing covering the home. Under any of
-    // them nothing starts, and anything in flight jumps to its end state.
-    val motionOn = !allowed.still && !stale && !paused
+    // them nothing starts, and anything in flight jumps to its end state. An old board before its
+    // first read is not fresh either (brief fl-1b).
+    val motionOn = !allowed.still && !frozen && !paused
     val motion = rememberPassMotion(
         live = (plan.waitingShown > 0 || plan.runningShown > 0) && motionOn,
     )
@@ -370,12 +375,12 @@ internal fun LinkCue(
 
 /**
  * The cue's words, from values: the link, then the last good read's age in [passSeen]'s shape.
- * Both [readAtMs] and [nowMs] are epoch milliseconds; the link only says whether a read ever
- * landed, never how long ago (that value is uptime-based).
+ * Both [readAtMs] and [nowMs] are epoch milliseconds; a read clock above zero is what says a read
+ * ever landed, whether this process made it or the board on disk did (brief fl-1).
  */
 internal fun linkCueText(homeLink: HomeLink, readAtMs: Long, nowMs: Long): String = when (homeLink) {
-    is HomeLink.Offline -> linkCueWords("Offline", homeLink.lastSeenAtMs?.let { readAtMs }, nowMs)
-    is HomeLink.NotAnswering -> linkCueWords("OpenCode not answering", homeLink.lastSeenAtMs?.let { readAtMs }, nowMs)
+    is HomeLink.Offline -> linkCueWords("Offline", readAtMs.takeIf { it > 0L }, nowMs)
+    is HomeLink.NotAnswering -> linkCueWords("OpenCode not answering", readAtMs.takeIf { it > 0L }, nowMs)
     else -> ""
 }
 
