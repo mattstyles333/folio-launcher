@@ -6,13 +6,13 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 
 /**
- * Whether Folio's home was the screen that went to sleep: the one thing that separates an update
- * installed over Folio's own home (Android force-stops the app and leaves no Home task, so nothing
+ * Whether Opagent's home was the screen that went to sleep: the one thing that separates an update
+ * installed over Opagent's own home (Android force-stops the app and leaves no Home task, so nothing
  * is in front on unlock unless the repair starts it) from one installed while the user was in
- * another app (that app must stay in front; Folio appearing over it would be a fault).
+ * another app (that app must stay in front; Opagent appearing over it would be a fault).
  *
  * [MainActivity.onStop] sets it when the stop is the display sleeping, [MainActivity.onStart]
- * clears it when Folio is visible again, and [AfterUpdateReceiver] consumes it to start the repair
+ * clears it when Opagent is visible again, and [AfterUpdateReceiver] consumes it to start the repair
  * at most once per sleep. Its own small file, never DataStore: the stop it is written in may be the
  * last thing the process does before an install replaces it.
  */
@@ -21,7 +21,7 @@ internal object HomeInFront {
     private const val KEY = "asleep_in_front"
 
     /**
-     * In memory: Folio's home is the started screen. True from `onStart`, false only when a stop
+     * In memory: Opagent's home is the started screen. True from `onStart`, false only when a stop
      * happens while the phone is in use (the user left for another app); a stop while the display
      * sleeps leaves it true, so the automatic install can write the flag before the system kills
      * this process. Written on the main thread, read by the updater's IO coroutine.

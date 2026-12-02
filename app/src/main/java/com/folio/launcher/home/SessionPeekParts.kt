@@ -195,7 +195,7 @@ internal fun AskBlock(
             when (shown.kind) {
                 PeekAskKind.Question -> {
                     if (!shown.answerable) {
-                        // A form Folio doesn't fully understand, or one it had to cap: its text,
+                        // A form Opagent doesn't fully understand, or one it had to cap: its text,
                         // but no way to answer it wrong.
                         for (view in shown.fields) ReadOnlyField(view)
                         Spacer(Modifier.height(8.dp))

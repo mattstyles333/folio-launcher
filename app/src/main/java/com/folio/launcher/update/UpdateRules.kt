@@ -98,7 +98,7 @@ data class ArchiveFacts(
     val signerHashes: Set<String>,
 )
 
-/** The installed Folio's facts, from PackageManager. */
+/** The installed Opagent's facts, from PackageManager. */
 data class InstalledFacts(
     val packageName: String,
     val versionCode: Int,
@@ -259,7 +259,7 @@ object UpdateRules {
      * instructions (the button below it is the one thing to press there).
      */
     fun safeModeStatus(state: UpdateState, now: Long): String {
-        if (!state.canInstall) return "Allow Folio to install updates: tap."
+        if (!state.canInstall) return "Allow Opagent to install updates: tap."
         return when {
             state.phase == UpdatePhase.PendingUserAction -> "Tap to finish the update."
             state.phase == UpdatePhase.Installing -> "Installing ${state.candidateVersion}…"
@@ -273,7 +273,7 @@ object UpdateRules {
                 "The update didn't install: ${state.failure.reason}."
             state.phase == UpdatePhase.Ready -> "${state.candidateVersion} is ready."
             !state.checkedToday -> "Tap to check for updates."
-            else -> "Folio ${state.installedVersionName} is the newest."
+            else -> "Opagent ${state.installedVersionName} is the newest."
         }
     }
 
@@ -284,7 +284,7 @@ object UpdateRules {
     fun didInstall(installedCode: Int, attemptedCode: Int): Boolean = installedCode >= attemptedCode
 
     /**
-     * Rule 5, pure: the file's sha256 matched ([digestMatches]) and the archive is Folio's own
+     * Rule 5, pure: the file's sha256 matched ([digestMatches]) and the archive is Opagent's own
      * package, with a versionCode above the installed one, the tag's versionName and the installed
      * certificates. Null means verified; anything else is the reason it is deleted, never installed.
      */
@@ -364,7 +364,7 @@ object UpdateRules {
             InstallFailure.Blocked -> "the phone blocked it"
             InstallFailure.Aborted -> "it was stopped before it finished"
             InstallFailure.Invalid -> "the download was damaged"
-            InstallFailure.Conflict -> "another Folio is already installed"
+            InstallFailure.Conflict -> "another Opagent is already installed"
             InstallFailure.Storage -> "there wasn't enough room"
             InstallFailure.Incompatible -> "it doesn't suit this phone"
             InstallFailure.Timeout -> "it took too long"
@@ -382,19 +382,19 @@ object UpdateRules {
     fun row(state: UpdateState, now: Long): UpdateRow {
         if (state.mode == UpdateMode.Off) {
             return UpdateRow(
-                "Off. Tap to let Folio check for updates.",
+                "Off. Tap to let Opagent check for updates.",
                 UpdateTap.CycleMode,
                 null,
             )
         }
         // Rule 12: without the one-time "install unknown apps" allow, nothing else is worth saying.
         if (!state.canInstall) {
-            return UpdateRow("Allow Folio to install updates: tap.", UpdateTap.OpenInstallPermission, null)
+            return UpdateRow("Allow Opagent to install updates: tap.", UpdateTap.OpenInstallPermission, null)
         }
         if (state.phase == UpdatePhase.PendingUserAction) {
             return UpdateRow("Tap to finish the update.", UpdateTap.Confirm, null)
         }
-        // The system has accepted the session and is replacing the APK; Folio dies at the end of it.
+        // The system has accepted the session and is replacing the APK; Opagent dies at the end of it.
         if (state.phase == UpdatePhase.Installing) {
             return UpdateRow("Installing ${state.candidateVersion}…", UpdateTap.CycleMode, null)
         }
@@ -457,7 +457,7 @@ object UpdateRules {
         if (state.checkedToday) {
             val how = if (state.mode == UpdateMode.Automatic) "Updates itself." else "Ask first."
             return UpdateRow(
-                "Folio ${state.installedVersionName} is the newest. $how",
+                "Opagent ${state.installedVersionName} is the newest. $how",
                 UpdateTap.CycleMode,
                 UpdateHold.CheckNow,
             )

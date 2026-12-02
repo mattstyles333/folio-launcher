@@ -29,7 +29,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * What Android Auto reads of Folio (brief aa-1, behaviour 4): one read of the session board with
+ * What Android Auto reads of Opagent (brief aa-1, behaviour 4): one read of the session board with
  * the same client the home uses, a cached [SessionGroups], and the session's own three-GET peek for
  * whatever is played. It is the car's reader only — the home's poll runs only while the launcher is
  * on screen, this one only while a car is connected, and both are read-only GETs against the
@@ -91,7 +91,7 @@ class CarLibrary(
      * One read's worth of the board, with the tabs' order already settled by [SessionRules.groups].
      * [live] is false when the read timed out or failed and this is the list from before; the tab
      * titles say so. [connected] is false when there is no address or password, or the server
-     * refused the password: then the root is the one line telling the owner to open Folio.
+     * refused the password: then the root is the one line telling the owner to open Opagent.
      * [identity] is the saved server this list was read from (see [serverIdentity]).
      */
     data class Snapshot(
@@ -176,7 +176,7 @@ class CarLibrary(
             ).also { last = it }
         }
         if (fetched?.link == OpenCodeLink.Unauthorized) {
-            // The password was refused: the car says to open Folio, as the home's rows do.
+            // The password was refused: the car says to open Opagent, as the home's rows do.
             return Snapshot(live = false, connected = false, atElapsedMs = at, identity = identity).also { last = it }
         }
         // Unreachable or still on its way: keep this server's last list, and say on the tabs it

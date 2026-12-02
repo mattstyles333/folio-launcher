@@ -1,7 +1,7 @@
 package com.folio.launcher.data
 
 /**
- * The user's own OpenCode server as Folio last saw it: not set up, being checked, a board, or why
+ * The user's own OpenCode server as Opagent last saw it: not set up, being checked, a board, or why
  * there isn't one. Pure, like the rest of this file.
  */
 enum class OpenCodeLink { NotSet, Checking, Ok, Unreachable, Unauthorized }

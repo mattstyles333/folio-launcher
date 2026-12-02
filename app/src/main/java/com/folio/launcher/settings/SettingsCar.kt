@@ -68,7 +68,7 @@ internal fun ColumnScope.SettingsCarPage(
                 state.androidAutoApp ->
                     // The developer setting is in the hint above, once; the row still says its state.
                     "On. Reconnect the car after switching on."
-                else -> "Off. Folio shows in Android Auto once this is on."
+                else -> "Off. Opagent shows in Android Auto once this is on."
             },
             state.androidAutoApp,
             state.accent,
@@ -76,10 +76,10 @@ internal fun ColumnScope.SettingsCarPage(
             tag = "androidAutoApp",
             onChange = onAndroidAutoApp,
         )
-        // "Call OpenCode" (brief aa-2): Folio holds the OpenCode app's own Start-call widget and
+        // "Call OpenCode" (brief aa-2): Opagent holds the OpenCode app's own Start-call widget and
         // presses it — from this row, or from the car's one Call row. One step at a time: the
         // app, the hand-over, then Appear on top (what lets a press from the car start it).
-        // Hold releases the button again. Folio never sees the call start: the row says so.
+        // Hold releases the button again. Opagent never sees the call start: the row says so.
         SettingsRow(
             "OpenCode call",
             CallPlan.setupLine(state.carCallSetup, state.carCallError),

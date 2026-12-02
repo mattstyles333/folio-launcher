@@ -7,7 +7,7 @@ import android.content.pm.PackageInstaller
 import java.io.File
 
 /**
- * The installer edge (contract facts): a PackageInstaller session for Folio itself, the APK written
+ * The installer edge (contract facts): a PackageInstaller session for Opagent itself, the APK written
  * into it, then commit with an explicit, mutable status broadcast. USER_ACTION_NOT_REQUIRED asks
  * Android to install silently; the system may still answer with a confirmation intent, which the
  * receiver hands to the row. Never throws: false means the session never committed.
@@ -23,7 +23,7 @@ internal class ApkInstaller(private val context: Context) {
         return try {
             val installer = context.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                // Folio updates itself: the system must know whose session this is.
+                // Opagent updates itself: the system must know whose session this is.
                 setAppPackageName(context.packageName)
                 setSize(apk.length())
                 setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
@@ -51,7 +51,7 @@ internal class ApkInstaller(private val context: Context) {
     }
 
     /**
-     * Explicit (the system can only deliver it to Folio) and mutable (the system fills in the
+     * Explicit (the system can only deliver it to Opagent) and mutable (the system fills in the
      * pending confirmation); Android 14 refuses an implicit mutable PendingIntent.
      */
     private fun statusIntent(): PendingIntent {

@@ -304,8 +304,8 @@ object Ranking {
 
     /**
      * Opens per package. With usage access the system's opens are the record: read at [readAt]
-     * (wall clock), they already hold every launch from Folio before then, so adding Folio's own
-     * stamps counts those twice. Folio's stamps still fill in where the system has nothing:
+     * (wall clock), they already hold every launch from Opagent before then, so adding Opagent's own
+     * stamps counts those twice. Opagent's stamps still fill in where the system has nothing:
      * packages it never logged, the days before its oldest event (Android keeps only a week or
      * so), and launches since [readAt] (the system is re-read at most once a minute).
      */

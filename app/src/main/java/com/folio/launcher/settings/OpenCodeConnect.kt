@@ -189,7 +189,7 @@ fun OpenCodeConnectForm(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Your own OpenCode server. Folio reads your sessions from it.",
+                "Your own OpenCode server. Opagent reads your sessions from it.",
                 color = PrintInk.copy(alpha = 0.45f),
                 fontSize = 13.sp,
             )

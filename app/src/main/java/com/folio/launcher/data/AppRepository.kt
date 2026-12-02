@@ -253,7 +253,7 @@ class AppRepository(private val context: Context) {
 
     /**
      * [app]'s own shortcuts for its long-press menu, in [AppShortcuts.pick]'s order, icons drawn for the
-     * menu. Only the Home app may read them: none while Folio isn't Home, nor when that changes mid-call
+     * menu. Only the Home app may read them: none while Opagent isn't Home, nor when that changes mid-call
      * (or the user is locked), which throws. Binder calls: off the main thread.
      */
     fun shortcuts(app: LaunchableApp): List<AppShortcut> {
@@ -288,7 +288,7 @@ class AppRepository(private val context: Context) {
         }
     }
 
-    /** Start [shortcut]; false when the system won't: Folio no longer Home, the user locked, the shortcut gone or disabled. */
+    /** Start [shortcut]; false when the system won't: Opagent no longer Home, the user locked, the shortcut gone or disabled. */
     fun startShortcut(shortcut: AppShortcut, bounds: Rect? = null): Boolean = runCatching {
         launcherApps.startShortcut(shortcut.packageName, shortcut.id, bounds, null, shortcut.user)
         true

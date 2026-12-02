@@ -21,16 +21,16 @@
     <!-- Settings › Car's one test message: posted on demand from that row, never by itself
          (Android 13+ asks for it at the row's first tap). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Settings › Car › "OpenCode call" (brief aa-2): Folio holds the OpenCode app's own Start-call
+    <!-- Settings › Car › "OpenCode call" (brief aa-2): Opagent holds the OpenCode app's own Start-call
          widget and presses it. Android's background-activity-start exemptions include "The app has
          the SYSTEM_ALERT_WINDOW permission granted by the user" and "The launch is initiated by the
          device's launcher app, such as when a user taps an app icon or interacts with a widget"
          (developer.android.com/guide/components/activities/background-starts), and the platform
          sends a hosted widget's click with MODE_BACKGROUND_ACTIVITY_START_ALLOWED, so this grant is
          what lets a press from the car start OpenCode. It is never requested as a popup: the row
-         opens Settings › Appear on top for Folio. Nothing else in Folio draws over other apps. -->
+         opens Settings › Appear on top for Opagent. Nothing else in Opagent draws over other apps. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <!-- Folio updates itself from its own GitHub Release (Settings › Updates): the one-time
+    <!-- Opagent updates itself from its own GitHub Release (Settings › Updates): the one-time
          "install unknown apps" allow, and silent installs for an app updating itself. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
@@ -93,7 +93,7 @@
     </queries>
 
     <!-- tools:ignore MissingIntentFilterForMediaSearch: lint asks a media browser service for an
-         activity that takes android.media.action.MEDIA_PLAY_FROM_SEARCH. Folio answers "play" only
+         activity that takes android.media.action.MEDIA_PLAY_FROM_SEARCH. Opagent answers "play" only
          through the session's callback (voice search is the next brief) and has no media activity
          to land a voice query on, so nothing is declared for it here. -->
     <application
@@ -161,7 +161,7 @@
                 android:value="" />
         </service>
 
-        <!-- The install session's status: explicit from Folio's own PendingIntent, never exported.
+        <!-- The install session's status: explicit from Opagent's own PendingIntent, never exported.
              Found by class, so no intent filter. -->
         <receiver
             android:name=".update.UpdateInstallReceiver"
@@ -205,7 +205,7 @@
             android:exported="false" />
 
         <!-- An update installed with the screen off leaves no Home task behind: the system's own
-             MY_PACKAGE_REPLACED, nothing else, starts Folio again while it is Home. -->
+             MY_PACKAGE_REPLACED, nothing else, starts Opagent again while it is Home. -->
         <receiver
             android:name=".update.AfterUpdateReceiver"
             android:exported="false">

@@ -136,7 +136,7 @@ class MainActivity : ComponentActivity() {
             window.attributes = window.attributes.apply { preferredRefreshRate = 120f }
         }
         // Back on the idle print stays there, as on any home screen (unhandled, the system finishes
-        // Folio). Added before setContent, so the sheet, search, Ask and Settings handlers come first.
+        // Opagent). Added before setContent, so the sheet, search, Ask and Settings handlers come first.
         onBackPressedDispatcher.addCallback {}
 
         // Rules B' and C': every activity create re-arms the crash window and restarts the one
@@ -365,7 +365,7 @@ class MainActivity : ComponentActivity() {
 
                 /**
                  * Settings › Car › "OpenCode call" (brief aa-2): the one step left. Install opens
-                 * OpenCode's store page, Appear on top opens that page for Folio, Update and Ready
+                 * OpenCode's store page, Appear on top opens that page for Opagent, Update and Ready
                  * have nothing to do, and Hold goes through [holdCallButton].
                  */
                 fun setupOpenCodeCall() {
@@ -579,7 +579,7 @@ class MainActivity : ComponentActivity() {
         runCatching { startActivity(market) }.recoverCatching { startActivity(web) }
     }
 
-    /** The one-time "install unknown apps" allow for Folio (contract 12), on the system's page. */
+    /** The one-time "install unknown apps" allow for Opagent (contract 12), on the system's page. */
     private fun openUnknownSources() {
         runCatching {
             startActivity(
@@ -610,7 +610,7 @@ class MainActivity : ComponentActivity() {
         // A return to a board that is still the route takes landscape again (onStop gave it up).
         applyCarWindow()
         // Visible again, in normal and bare mode alike: an update installed from here must never
-        // pull Folio over the app in front (see AfterUpdateReceiver).
+        // pull Opagent over the app in front (see AfterUpdateReceiver).
         HomeInFront.homeStarted = true
         HomeInFront.set(this, false)
         if (bare) return
@@ -622,7 +622,7 @@ class MainActivity : ComponentActivity() {
         // route still says (brief cb-1's screen rule).
         started = false
         applyCarWindow()
-        // The display is sleeping on Folio's own home: only then may an update installed asleep
+        // The display is sleeping on Opagent's own home: only then may an update installed asleep
         // bring it back. Both modes, before any bare-mode return. A stop while the phone is in use
         // means the user left for another app, so the in-memory half goes false too.
         if (isInteractive()) {
@@ -668,7 +668,7 @@ class MainActivity : ComponentActivity() {
 
         /**
          * The one repair instance of this process (main thread only): a later ordinary create
-         * finishes it, so the phone never keeps a non-home Folio task beside the real home one.
+         * finishes it, so the phone never keeps a non-home Opagent task beside the real home one.
          */
         var repairInstance: WeakReference<MainActivity>? = null
     }
@@ -693,7 +693,7 @@ internal suspend fun NavController.followIdle(
 }
 
 /**
- * The Home role request came back with Folio still not Home, sooner than anyone could read the
+ * The Home role request came back with Opagent still not Home, sooner than anyone could read the
  * dialog: the system refused without asking ("Don't ask again").
  */
 internal fun roleRefusedWithoutAsking(isDefaultHome: Boolean, elapsedMs: Long): Boolean =

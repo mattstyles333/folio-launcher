@@ -123,9 +123,9 @@ class FolioApp : Application() {
 
     companion object {
         /**
-         * Folio's diagnostics endpoint: the build's default ([builtIn], from release CI; "" in
+         * Opagent's diagnostics endpoint: the build's default ([builtIn], from release CI; "" in
          * local and debug builds, so off) unless Settings › Diagnostics is off. No override in
-         * Folio; [enabled] is read only when there is a URL.
+         * Opagent; [enabled] is read only when there is a URL.
          */
         fun diagnosticsEndpoint(builtIn: String, enabled: () -> Boolean): String? {
             if (builtIn.isBlank()) return null

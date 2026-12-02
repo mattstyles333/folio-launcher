@@ -1,4 +1,4 @@
-# Folio — updates, safe mode and diagnostics
+# Opagent — updates, safe mode and diagnostics
 
 What keeps the phone starting and up to date: the self-updater and its automatic rules, the crash-loop
 guard, and the diagnostics that carry names and codes only.
@@ -8,7 +8,7 @@ guard, and the diagnostics that carry names and codes only.
 | Area | Where |
 |---|---|
 | Safe mode | `safemode/` — `StartLedger` (the start ledger: its own `folio_safe_mode` SharedPreferences, `commit()`, independent of DataStore, read and written first in `FolioApp.onCreate`), `decideStart` (the pure decision), `SafeModeHome` (the bare home) and `BareApps` (its own `LauncherApps`/`PackageManager` query). |
-| Diagnostics | `app/src/main/java/com/folio/launcher/telemetry/`, installed first in `FolioApp.onCreate` as service `folio`. Endpoint = release `BuildConfig.DIAGNOSTICS_URL` (from the release CI variable `FOLIO_DIAGNOSTICS_URL`; `""` in debug, tests and local builds) unless Settings › Advanced › Diagnostics (`Prefs.diagnostics`, on by default) is off; `FolioApp.diagnosticsEndpoint`. Bare mode uses the Settings › Advanced › Diagnostics copy the last healthy start left in the safe-mode ledger. Events: `home.start` (start_ms), `safe_mode.enter` (failures), `bing.fetch_failed` (what + http_status), `jev.error` (call + http_status/type), `opencode.error` (call + http_status/type), `opencode.answer` (kind + result + http_status), `opencode.ask` (result + http_status; never the text or a project), `prefs.corrupt` / `usage.corrupt` (type: a store file that couldn't be parsed started over empty), `prefs.decode_failed` (type), crashes and previous exits (ANR, native). Names and codes only — never typed text, answers, prompts, keys or URLs. |
+| Diagnostics | `app/src/main/java/com/folio/launcher/telemetry/`, installed first in `FolioApp.onCreate` as service `folio`. Endpoint = release `BuildConfig.DIAGNOSTICS_URL` (from the release CI variable `FOLIO_DIAGNOSTICS_URL`; `""` in debug and local builds) unless Settings › Advanced › Diagnostics (`Prefs.diagnostics`, on by default) is off; `FolioApp.diagnosticsEndpoint`. Bare mode uses the Settings › Advanced › Diagnostics copy the last healthy start left in the safe-mode ledger. Events: `home.start` (start_ms), `safe_mode.enter` (failures), `bing.fetch_failed` (what + http_status), `jev.error` (call + http_status/type), `opencode.error` (call + http_status/type), `opencode.answer` (kind + result + http_status), `opencode.ask` (result + http_status; never the text or a project), `prefs.corrupt` / `usage.corrupt` (type: a store file that couldn't be parsed started over empty), `prefs.decode_failed` (type), crashes and previous exits (ANR, native). Names and codes only — never typed text, answers, prompts, keys or URLs. |
 
 ### Updates
 
@@ -16,7 +16,7 @@ guard, and the diagnostics that carry names and codes only.
   tag/version rules, the Automatic decision, candidate and verify decisions), `ReleasesClient`
   (GitHub `releases/latest` and the release's `folio-X.Y.Z.apk`, https only, 60 MB cap),
   `ApkVerifier` (sha256, archive versions, signer), `ApkInstaller` (a PackageInstaller session for
-  Folio itself), `UpdateStore` (its own `folio_update` SharedPreferences, `commit()`), and one
+  Opagent itself), `UpdateStore` (its own `folio_update` SharedPreferences, `commit()`), and one
   `UpdateController` (the row's `StateFlow`) created in normal **and** bare mode.
 - Checks once a calendar day on resume; a check downloads and verifies; a hold installs (Ask and
   Automatic alike).
@@ -32,17 +32,17 @@ guard, and the diagnostics that carry names and codes only.
   minutes, stored).
 - The non-exported install-status receiver records the result, judged again at the next start.
 - A non-exported `AfterUpdateReceiver` for the system's `MY_PACKAGE_REPLACED` starts MainActivity
-  (explicit, with `AfterUpdateReceiver.EXTRA_AFTER_UPDATE`) only while Folio is the default Home
-  app, the screen is off, and `HomeInFront` says Folio's home was the screen that went to sleep (its
+  (explicit, with `AfterUpdateReceiver.EXTRA_AFTER_UPDATE`) only while Opagent is the default Home
+  app, the screen is off, and `HomeInFront` says Opagent's home was the screen that went to sleep (its
   own small SharedPreferences flag: set in `MainActivity.onStop` when the display is off, cleared on
   every `onStart`, bare mode included, and written by the automatic install in `UpdateController` —
   from the in-memory `homeStarted` — immediately before it commits, so the disk beats the process
-  kill; consumed by the start): an install force-stops Folio and leaves no Home task, so that
+  kill; consumed by the start): an install force-stops Opagent and leaves no Home task, so that
   instance (marked by the extra plus a one-shot flag in the receiver, decided once at create from a
   null saved state) lives like any MainActivity until a create without the mark finishes it with
   `finishAndRemoveTask()`, and an `onNewIntent` carrying the system's own Home start clears the mark
   so it is never finished later.
-- The bare home's Update Folio button is an explicit ask that checks, downloads and installs
+- The bare home's Update Opagent button is an explicit ask that checks, downloads and installs
   whatever the mode is.
 
 ## Safe mode
@@ -66,7 +66,7 @@ guard, and the diagnostics that carry names and codes only.
   version update.
 - Bare mode composes `SafeModeHome` instead of the normal tree and touches no ViewModel or prefs;
   `FolioApp` starts only Telemetry, `RingerController`'s restore of the user's own DND policy and
-  the updater (which checks and downloads there, and whose "Update Folio" button — an explicit ask,
+  the updater (which checks and downloads there, and whose "Update Opagent" button — an explicit ask,
   whatever the mode — checks, downloads, verifies and installs a fixed release), so a crash loop can
   never leave the phone silenced. CI's "Version bump" step fails a PR whose versionName moved
   without a higher versionCode.

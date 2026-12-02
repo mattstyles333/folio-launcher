@@ -1,4 +1,4 @@
-# Folio — home
+# Opagent — home
 
 The print and the Sessions home: the panel it is laid out on, what is on screen, what a gesture does,
 and what is drawn where.
@@ -35,7 +35,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 | Home composition | `home/HomeScreen.kt` |
 | Print + ringer grades | `home/WallpaperLayer.kt` (full colour / 50% sat / grey) |
 | Rail + pull-up sheet | `home/Rail.kt`, `home/Sheet.kt`, `recents/ExpandingDock.kt` — finger-tracked sheet, LazyGrid of every app |
-| App shortcuts | `data/AppShortcuts.kt` (`AppShortcut`; `AppShortcuts.pick`: enabled only, manifest first, then dynamic, each by the app's rank, four at most). `AppRepository.shortcuts` / `startShortcut`: `LauncherApps.getShortcuts` (MATCH_MANIFEST \| MATCH_DYNAMIC, the held icon's own activity) only while `hasShortcutHostPermission()` (Folio is Home); every call in `runCatching`, because a role lost mid-call or a locked user throws. Read off the main thread on each long-press (`HomeViewModel.shortcuts`), no cache. Menu UI: `home/AppMenu.kt` (`AppMenuOverlay`, hosted by `HomeScreen` above search; anchored to the held icon through `MenuAnchor`; VoidBlack card; icons at 24 dp in the ringer's grade). |
+| App shortcuts | `data/AppShortcuts.kt` (`AppShortcut`; `AppShortcuts.pick`: enabled only, manifest first, then dynamic, each by the app's rank, four at most). `AppRepository.shortcuts` / `startShortcut`: `LauncherApps.getShortcuts` (MATCH_MANIFEST \| MATCH_DYNAMIC, the held icon's own activity) only while `hasShortcutHostPermission()` (Opagent is Home); every call in `runCatching`, because a role lost mid-call or a locked user throws. Read off the main thread on each long-press (`HomeViewModel.shortcuts`), no cache. Menu UI: `home/AppMenu.kt` (`AppMenuOverlay`, hosted by `HomeScreen` above search; anchored to the held icon through `MenuAnchor`; VoidBlack card; icons at 24 dp in the ringer's grade). |
 | Ringer develop | Long-press print — `GradeReveal` circular clip in `home/WallpaperLayer.kt` |
 | Onboarding | Role → Bing auto-fetch → one Allow walk (DND, usage, then notification access for Spotify). All skippable. The walk is `onboarding/AccessWalk.kt`, driven by `HomeViewModel` (survives process death); the activity only opens the Settings screen it's asked for. Set as Home (onboarding or Settings) opens the system's Home app settings when the role request comes back refused within 500 ms, i.e. without its dialog ("Don't ask again"). |
 | Bing prints | `data/BingClient.kt` (archive, parallel, cached on disk per day; Bing's print-size crop first), `data/PrintController.kt` (first / daily / next / previous / local photo / Your photos), `data/WallpaperRepository.kt` (region-decodes only the portrait crop; a picked photo is stored as its cover window at print size, `CoverCrop.coverSize`; Your photos live in `files/roll/`). Prefs store the Bing identity (`bingId`; the last ten in `recentBingIds`), never a list position. The roll is stored as file names and positions (`rollFiles`; `rollAt` / `rollPrevAt`, swapped by Previous print as `bingId` / `bingPrevId` are; `rollDay`), never a picker URI. |
@@ -61,6 +61,11 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - The Pulse Rail (`home/SessionRail.kt`) and the print with its photo machinery (Bing, the roll, the
   parallax sensor, the caption) are Print style only, so double-tap and "Next print" do nothing in
   Sessions while triple-tap Ask, the ringer hold, the swipes and the sheet all stay.
+- A tap on the Pulse Rail opens that session's docket (`home/SessionPeek.kt`, its parts in
+  `home/SessionPeekParts.kt`): a bottom sheet in the pass's look over the dimmed home — the docket
+  number, the name in serif, the ticking meta line, ASKS as full-width option rows then LAST SAID,
+  with Send / Deny / hold-to-approve and **Open in OpenCode** pinned at its foot. Detail:
+  `docs/opencode.md`.
 
 ### State owner, prefs and the ringer policy
 
@@ -70,7 +75,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   and never stopped by an activity going away.
 - System usage is re-read on resume at most once a minute (at once when access is granted).
 - Silent stashes the user's own DND policy in `folio_dnd` SharedPreferences before writing its
-  alarms+media policy, and restores it when Folio's DND ends (Sound/Vibrate, or DND turned off
+  alarms+media policy, and restores it when Opagent's DND ends (Sound/Vibrate, or DND turned off
   elsewhere — checked on every ringer/DND broadcast and on resume, so it survives process death).
   Vibrate keeps the ring level there too (committed before the ring is zeroed); Sound puts it back
   when the ring reads lower (stock Android unmutes a zeroed ring at one step). The level is
@@ -100,16 +105,16 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - The grid is most-used first (habit score, last use within 30 days only as a tie-break), then
   unused A–Z in the phone's language. Pull down from the top of the grid to the peek; a hard fling
   down closes. Back steps full → peek → closed; on the idle print Back does nothing.
-- Home (or the home gesture) from Folio's Settings returns to the print. Other home screens are
+- Home (or the home gesture) from Opagent's Settings returns to the print. Other home screens are
   hidden from the grid and the rail (search still finds them) via `HomeApps`; Settings' FallbackHome
   doesn't make Settings one.
 - With usage access, recent system opens (arrivals in an app, read from activity resumes as far back
   as Android keeps them: about ten days, as Settings › Better ranking says) are the record, so
-  Folio's own stamp isn't added on top of a launch the system logged. Back-to-back resumes of one
-  app (a splash screen, then its main one) are one open; Folio's own resume in between starts a new
-  one. On Android 15+ the system hands over only the resumes. Folio's own launches fill in for apps
+  Opagent's own stamp isn't added on top of a launch the system logged. Back-to-back resumes of one
+  app (a splash screen, then its main one) are one open; Opagent's own resume in between starts a new
+  one. On Android 15+ the system hands over only the resumes. Opagent's own launches fill in for apps
   the system didn't log, for older days, and since the last read. Without it, only launches from
-  Folio.
+  Opagent.
 - An app paused by an app timer, Focus mode or an admin is drawn faded; a tap on it shows the
   system's "App paused" and isn't an open.
 
@@ -120,9 +125,9 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Long-press a sheet or search icon: a small menu by the icon (just above it, or below when the top
   is too near; clear of the bars and the keyboard) with up to four of the app's own shortcuts
   (manifest ones first, then dynamic ones, each by the app's rank, enabled only), then App info as
-  the last row. App info is alone when the app has none or Folio isn't Home, since only the Home app
+  the last row. App info is alone when the app has none or Opagent isn't Home, since only the Home app
   may read shortcuts.
-- A tap on a shortcut starts it and counts as an open of that app (Folio's own launch, as a tap on
+- A tap on a shortcut starts it and counts as an open of that app (Opagent's own launch, as a tap on
   its icon), and closes the menu, search and the sheet. App info leaves the sheet or search as it
   was. A touch off the menu as it lifts (it reaches nothing underneath; one the system takes, an
   edge Back or Home swipe, is left to that Back or Home, so a Back swipe closes only the menu), Back
@@ -147,7 +152,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - A flick short of the 18% swipe counts only with 48 dp of travel its way, so backing out of a half
   swipe right never counts as a swipe left. A swipe that starts in the print's outer ~30 dp on
   either side (the system Back strips under gesture navigation) is system Back, not a print swipe:
-  Folio claims no gesture exclusion there, and Back on the idle print does nothing.
+  Opagent claims no gesture exclusion there, and Back on the idle print does nothing.
 
 ### Bing prints and Your photos
 
@@ -191,8 +196,8 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Now playing on home is prev / play / next above the rail, always visible — no album art. Skip
   glyphs are thin strokes in PrintInk with a hard shadow.
 - Tap play to pause anything under way (buffering or skipping too), to resume a paused player, or to
-  start Spotify if nothing is playing: Spotify's own session plays when Folio can see one, otherwise
-  Folio sends Spotify its play button and opens it; never a system-wide PLAY, which could resume
+  start Spotify if nothing is playing: Spotify's own session plays when Opagent can see one, otherwise
+  Opagent sends Spotify its play button and opens it; never a system-wide PLAY, which could resume
   another app. Long-press opens the player's own screen (Spotify when there is no player), with
   Android 14+'s opt-in to start it from the background.
 - Prefer Spotify if several sessions are active. Never mirrored in right-to-left languages. Once the

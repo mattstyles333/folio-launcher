@@ -14,7 +14,7 @@ internal const val START_WINDOW_MS = 20_000L
 
 /**
  * The ledger as the previous process left it (rule A). Every value has a fail-safe default: a
- * ledger that can't be read must never count a failure or hold Folio in bare mode.
+ * ledger that can't be read must never count a failure or hold Opagent in bare mode.
  */
 internal data class LedgerSnapshot(
     /** versionCode of the build that wrote this ledger; 0 = nothing written yet. */
@@ -55,11 +55,11 @@ internal data class StartDecision(
 }
 
 /**
- * Exits that mean Folio's own process was taken down by a crash (rule B'): a JVM crash, a native
+ * Exits that mean Opagent's own process was taken down by a crash (rule B'): a JVM crash, a native
  * crash, an ANR, or a failure while initialising. Force-stop / a user or system kill
  * (`REASON_USER_REQUESTED`, `REASON_USER_STOPPED`, `REASON_SIGNALED`), low memory, an update, a
- * dependency dying (`REASON_DEPENDENCY_DIED`: the system killing Folio because something it was
- * bound to went away, not a crash of Folio) and a normal background death are deliberately absent.
+ * dependency dying (`REASON_DEPENDENCY_DIED`: the system killing Opagent because something it was
+ * bound to went away, not a crash of Opagent) and a normal background death are deliberately absent.
  */
 internal val COUNTED_EXIT_REASONS: Set<Int> = setOf(
     ApplicationExitInfo.REASON_CRASH,

@@ -53,7 +53,7 @@ class WallpaperRepository(private val context: Context) : PrintFiles {
         return (w * PARALLAX_BLEED).roundToInt() to (h * PARALLAX_BLEED).roundToInt()
     }
 
-    // Reading another app's wallpaper needs a permission Folio can't hold on 13+; both reads
+    // Reading another app's wallpaper needs a permission Opagent can't hold on 13+; both reads
     // fail closed (false / no import) and onboarding hides "Use system" when that happens.
     @SuppressLint("MissingPermission")
     fun systemWallpaperReadable(): Boolean {

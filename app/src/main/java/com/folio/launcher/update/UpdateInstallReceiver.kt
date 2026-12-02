@@ -39,7 +39,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        /** The explicit action Folio's own PendingIntent carries; the receiver is found by class. */
+        /** The explicit action Opagent's own PendingIntent carries; the receiver is found by class. */
         const val ACTION_STATUS = "com.folio.launcher.update.INSTALL_STATUS"
     }
 }

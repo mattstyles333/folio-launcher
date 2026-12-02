@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    What Android Auto may do with Folio (Settings › Car). A sideloaded app cannot show its own car
+    What Android Auto may do with Opagent (Settings › Car). A sideloaded app cannot show its own car
     screens, but two of Android Auto's doors open with its developer setting "Unknown sources" on:
 
-    - `media` (brief aa-1): Folio's MediaLibraryService lists the OpenCode sessions as three tabs
+    - `media` (brief aa-1): Opagent's MediaLibraryService lists the OpenCode sessions as three tabs
       and reads one aloud when it is played. Android Auto only treats a sideloaded app as a media
       app when this is declared: `com.google.android.gms.car.application` -> `@xml/
       automotive_app_desc` with `<uses name="media"/>` (developer.android.com/training/cars/media/

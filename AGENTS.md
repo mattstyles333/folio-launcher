@@ -1,6 +1,6 @@
-# Folio — notes for coding agents
+# Opagent — notes for coding agents
 
-Sideloadable Android 12+ (API 31) home-screen launcher. Package `com.folio.launcher`, label Folio. Idle is a print. No ads,
+Sideloadable Android 12+ (API 31) home-screen launcher. Package `com.folio.launcher`, label Opagent. Idle is a print. No ads,
 no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080×2340, 120 Hz AMOLED, centre punch-hole.
 
 ## Hard rules
@@ -11,7 +11,7 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
   change is seen on the owner's phone after release; say "not seen on a device" in reports until then.
 - **Do not add** (full list and reasons: `docs/do-not-add.md`): widget host beyond the one Call OpenCode hold, icon packs,
   news/feed, accounts, ads, Android Auto templates or a microphone, network beyond Bing, GitHub releases and OpenCode.
-- **OpenCode is the only server Folio writes to**, and only on a press: plain-https GETs plus exactly four POSTs
+- **OpenCode is the only server Opagent writes to**, and only on a press: plain-https GETs plus exactly four POSTs
   (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`), each sent once, never retried.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
 - **Nothing of a session's content is logged.** No titles, text, prompts or URLs; telemetry carries names, codes and statuses only.
@@ -23,7 +23,7 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
 
 One package per decision under `app/src/main/java/com/folio/launcher/`:
 
-- `home/` — print and Sessions home, pass layout/motion, Pulse Rail, peek card, sheet, rail, long-press menus.
+- `home/` — print and Sessions home, pass layout/motion, Pulse Rail, the peek docket (`SessionPeek.kt`, `SessionPeekParts.kt`), sheet, rail, long-press menus.
 - `data/` — state and edges: prefs, ranking, Bing, quotes, OpenCode client/board, search brain, ringer and DND.
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.
 - `car/` — car board, Android Auto media service and library, Call OpenCode, the car test.
@@ -56,15 +56,15 @@ release by marking it prerelease (or deleting it); a phone drops it at its next 
 - Home never scrolls; only the sheet's grid and the board behind "+N more" do.
 - Safe mode touches no ViewModel and no prefs, and composes `SafeModeHome` from the ledger alone.
 - The car media service builds its session and player in `onCreate` and releases them only in `onDestroy`.
-- A tap is a tap and a hold is a hold, never both; the peek card ignores presses begun in its first 350 ms.
+- A tap is a tap and a hold is a hold, never both; the peek docket ignores presses begun in its first 350 ms.
 - Silent stashes the owner's DND policy in `folio_dnd` and restores it on every ringer/DND broadcast and resume.
-- The OpenCode poll runs only while Folio is on screen; without both address and password nothing is read.
+- The OpenCode poll runs only while Opagent is on screen; without both address and password nothing is read.
 
 ## Pointers
 
 - `docs/home.md` — panel and insets, print and Sessions home, touch contracts, accessibility.
 - `docs/search-and-ai.md` — local ranking, Jev, Ask providers, what leaves the phone.
-- `docs/opencode.md` — the edge, poll, board, peek card and its four writes, Ask with OpenCode.
+- `docs/opencode.md` — the edge, poll, board, docket and its four writes, Ask with OpenCode.
 - `docs/car.md` — car board, Android Auto media app, Call OpenCode, car test.
 - `docs/system.md` — updater and its automatic rules, safe mode, diagnostics.
 - `docs/build-and-release.md` — toolchain, R8, serializers, keystore, tag flow, pulling a release.

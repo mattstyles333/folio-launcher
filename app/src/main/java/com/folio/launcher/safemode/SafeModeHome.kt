@@ -57,9 +57,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * The bare home (rule F): what Folio shows when two starts in a row died before the real home was
+ * The bare home (rule F): what Opagent shows when two starts in a row died before the real home was
  * up. A plain dark screen, a search field over the installed apps, and four ways out: the updater
- * (rule 10), normal mode, Folio's system App info page, and the system Settings. It shares nothing
+ * (rule 10), normal mode, Opagent's system App info page, and the system Settings. It shares nothing
  * with the normal tree (rule E): no ViewModel, no prefs, no wallpaper; only the updater touches the
  * network, so a fixed release can be fetched and installed from here.
  */
@@ -97,7 +97,7 @@ fun SafeModeHome() {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Folio stopped twice while starting, so it is running bare.",
+            text = "Opagent stopped twice while starting, so it is running bare.",
             color = PrintMute,
             fontSize = 14.sp,
             lineHeight = 19.sp,
@@ -171,7 +171,7 @@ fun SafeModeHome() {
         // and downloaded at once; otherwise the same install function a hold uses runs. Every step
         // is wrapped: nothing in the bare home may crash it.
         Spacer(Modifier.height(12.dp))
-        SafeModeAction("Update Folio") {
+        SafeModeAction("Update Opagent") {
             runCatching {
                 val controller = updates ?: return@runCatching
                 if (!controller.installAllowed()) {

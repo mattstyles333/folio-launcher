@@ -8,7 +8,7 @@ import com.folio.launcher.data.SessionGroups
 import com.folio.launcher.data.SessionSpeech
 
 /**
- * Folio's browse tree for Android Auto (brief aa-1, behaviour 3): the tabs, their sessions as
+ * Opagent's browse tree for Android Auto (brief aa-1, behaviour 3): the tabs, their sessions as
  * playable items, and the media ids the session and the player hand back and forth. Values in,
  * [MediaItem]s out — no Android service, no network, no clock beyond the [nowMs] the caller read.
  *
@@ -99,7 +99,7 @@ object CarBrowse {
         .setMediaId(ROOT)
         .setMediaMetadata(
             MediaMetadata.Builder()
-                .setTitle("Folio")
+                .setTitle("Opagent")
                 .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
@@ -112,7 +112,7 @@ object CarBrowse {
      * The root's children: the tabs with their counts ("Needs you (2)"), each staying even at zero.
      * While the list isn't live the titles say so; when there is no OpenCode to read at all (or the
      * password was refused) the session lists give way to the one line telling the owner to open
-     * Folio. The Call row needs no server, so it stays beside that line (brief aa-2).
+     * Opagent. The Call row needs no server, so it stays beside that line (brief aa-2).
      */
     fun rootChildren(groups: SessionGroups, live: Boolean, connected: Boolean, art: CarArtwork): List<MediaItem> {
         if (!connected) return listOf(offline(art), tabItem(CarTab.Call, 1, live, art))

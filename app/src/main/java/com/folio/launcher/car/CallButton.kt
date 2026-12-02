@@ -24,19 +24,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
- * "Call OpenCode" (brief aa-2): Folio hosts the OpenCode app's own Start-call widget, hidden, and
- * presses it. It is the one widget host in Folio and it draws nothing on the home screen.
+ * "Call OpenCode" (brief aa-2): Opagent hosts the OpenCode app's own Start-call widget, hidden, and
+ * presses it. It is the one widget host in Opagent and it draws nothing on the home screen.
  *
  * Why this works with public APIs only (quoted in the PR): a hosted widget's RemoteViews carry the
  * provider's own click PendingIntent, and the platform sends it with
  * `ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED` on the click, so the host lends its own
- * background-start privilege — Folio's `SYSTEM_ALERT_WINDOW` grant (Settings › Appear on top). The
+ * background-start privilege — Opagent's `SYSTEM_ALERT_WINDOW` grant (Settings › Appear on top). The
  * OpenCode side has no assistant check on that path; it starts its private router itself.
  *
  * The pieces:
  * - [provider] finds OpenCode's Start-call provider (by its class name, and nothing else) among the
  *   installed OpenCode builds. Nothing is listed, allocated or bound until Settings › Car asks.
- * - [allocate], [bind], [bindIntent], [known] and [forget] are the setup: a widget id of Folio's own
+ * - [allocate], [bind], [bindIntent], [known] and [forget] are the setup: a widget id of Opagent's own
  *   host, bound to that provider (the consent screen when the platform wants one), released on Forget.
  * - [press] makes a host view for the stored id, waits up to [WAIT_MS] for its RemoteViews, clicks
  *   its one call button, and stops listening again. The host listens only while that happens.
@@ -44,7 +44,7 @@ import kotlinx.coroutines.withContext
  *   to open its last session, then record the result in Prefs — unless [cancelAttempts] (Off,
  *   Forget, safe mode) ran while it was waiting.
  *
- * Folio cannot see the call start, and a blocked background launch or a cancelled PendingIntent is
+ * Opagent cannot see the call start, and a blocked background launch or a cancelled PendingIntent is
  * swallowed by the platform, so a press is reported as "asked", never as "started".
  *
  * Everything touching an [AppWidgetHost] or a view runs on the main thread; nothing here is ever
@@ -52,7 +52,7 @@ import kotlinx.coroutines.withContext
  */
 @SuppressLint("StaticFieldLeak")
 object CallButton {
-    /** Folio's one host id. Stable across restarts, so a stored widget id keeps its binding. */
+    /** Opagent's one host id. Stable across restarts, so a stored widget id keeps its binding. */
     const val HOST_ID = 0x0FA110
 
     /** How long a press waits for the widget's RemoteViews: the car's tap can't hang. */
@@ -89,7 +89,7 @@ object CallButton {
     @Volatile
     private var token = 0L
 
-    /** Whether an attempt may still act: nothing cancelled it, and Folio is in normal mode. */
+    /** Whether an attempt may still act: nothing cancelled it, and Opagent is in normal mode. */
     fun alive(mine: Long, context: Context): Boolean =
         mine == token && (context.applicationContext as? FolioApp)?.safeMode != true
 
@@ -109,7 +109,7 @@ object CallButton {
     /**
      * OpenCode's Start-call provider, or null when the app isn't installed or its build has no such
      * widget. The class name decides and nothing else: another widget of the same app is never
-     * pressed (note 7), so a rename shows as "call button wasn't found: update Folio".
+     * pressed (note 7), so a rename shows as "call button wasn't found: update Opagent".
      */
     fun provider(context: Context): AppWidgetProviderInfo? {
         val manager = AppWidgetManager.getInstance(context) ?: return null
@@ -150,16 +150,16 @@ object CallButton {
             provider.className.endsWith(START_CALL_CLASS)
     }
 
-    /** Whether Folio may draw over other apps: the one background-start exemption a press needs. */
+    /** Whether Opagent may draw over other apps: the one background-start exemption a press needs. */
     fun overlay(context: Context): Boolean =
         runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
-    /** The system page that grants it, for Folio itself. */
+    /** The system page that grants it, for Opagent itself. */
     fun overlayIntent(context: Context): Intent =
         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /** A fresh widget id of Folio's own host. Main thread only. */
+    /** A fresh widget id of Opagent's own host. Main thread only. */
     fun allocate(context: Context): Int = host(context).allocateAppWidgetId()
 
     /** Binds [widgetId] to [info] straight away; false means the platform wants its consent screen. */
@@ -239,7 +239,7 @@ object CallButton {
         val info = info(context, widgetId) ?: return CallPress.NotSetUp
         // The same provider check [held] makes (note 7): another widget of the same package, or one
         // whose class OpenCode renamed, is never hosted or clicked — the row's own status then says
-        // "OpenCode's call button wasn't found: update Folio".
+        // "OpenCode's call button wasn't found: update Opagent".
         if (!isStartCall(info)) return CallPress.NotSetUp
         return withContext(Dispatchers.Main) {
             val appWidgetHost = host(context)
@@ -266,7 +266,7 @@ object CallButton {
     }
 
     /**
-     * Ask OpenCode to open its last session, the one tap left after a press Folio couldn't make: the
+     * Ask OpenCode to open its last session, the one tap left after a press Opagent couldn't make: the
      * app's own `opencode://last-session`, else its launcher entry. The result says exactly which
      * was asked, and whether "Appear on top" was there to let a background start through (note 9).
      */
@@ -300,7 +300,7 @@ object CallButton {
         }
     }
 
-    /** Folio's one host: made on first use, never listening outside [press]. Main thread only. */
+    /** Opagent's one host: made on first use, never listening outside [press]. Main thread only. */
     private fun host(context: Context): AppWidgetHost =
         host ?: AppWidgetHost(context.applicationContext, HOST_ID).also { host = it }
 

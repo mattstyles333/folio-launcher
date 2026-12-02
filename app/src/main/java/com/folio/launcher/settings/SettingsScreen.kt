@@ -95,13 +95,13 @@ fun SettingsScreen(
     onCarTest: () -> Unit = {},
     /** Settings › Car: the landscape board of the sessions, for a mirrored car screen (brief cb-1). */
     onCarBoard: () -> Unit = {},
-    /** Settings › Car › "Android Auto app" (brief aa-1): Folio in Android Auto as a media app. */
+    /** Settings › Car › "Android Auto app" (brief aa-1): Opagent in Android Auto as a media app. */
     onAndroidAutoApp: (Boolean) -> Unit = {},
     /** Settings › Car › "OpenCode call" (brief aa-2): the one setup step left, one tap. */
     onCallAction: () -> Unit = {},
     /** Settings › Car › "Try the call now": press the OpenCode app's own call button, here and now. */
     onCallPress: () -> Unit = {},
-    /** Settings › Car: release the widget Folio holds and forget the last result. */
+    /** Settings › Car: release the widget Opagent holds and forget the last result. */
     onCallForget: () -> Unit = {},
     /** The Updates row's status text (the update package's UpdateRules.row). */
     updateText: String = "",
@@ -293,8 +293,8 @@ fun SettingsScreen(
                             "Previous, play, next above the four icons. Play starts Spotify."
                         } else {
                             // Android 13+ greys the switch out for an APK installed from a browser or file manager.
-                            "Allow notification access so Folio can see what’s playing. Switch greyed out? " +
-                                "Settings › Apps › Folio › ⋮ › Allow restricted settings."
+                            "Allow notification access so Opagent can see what’s playing. Switch greyed out? " +
+                                "Settings › Apps › Opagent › ⋮ › Allow restricted settings."
                         },
                     ) {
                         context.startActivity(
@@ -305,9 +305,9 @@ fun SettingsScreen(
                     SettingsRow(
                         "Better ranking",
                         if (state.hasUsageAccess) {
-                            "Recent opens (Android keeps about ten days), including before Folio"
+                            "Recent opens (Android keeps about ten days), including before Opagent"
                         } else {
-                            "Without this, ranking is only apps you open from Folio"
+                            "Without this, ranking is only apps you open from Opagent"
                         },
                     ) {
                         context.startActivity(
@@ -316,7 +316,7 @@ fun SettingsScreen(
                     }
                     SettingsRow(
                         "Set as default launcher",
-                        if (state.isDefaultHome) "Folio is Home" else "Open system picker",
+                        if (state.isDefaultHome) "Opagent is Home" else "Open system picker",
                     ) { onSetDefault() }
 
                     SectionLabel("MORE")
@@ -334,7 +334,7 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Folio ${state.versionName}",
+                    "Opagent ${state.versionName}",
                     color = PrintInk.copy(alpha = 0.28f),
                     fontSize = 12.sp,
                 )
