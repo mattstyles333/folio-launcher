@@ -165,9 +165,6 @@ class HomeViewModel(
     /** The OpenCode poll (contract §3): runs only between [onStarted] true and false. */
     private var openCodeJob: Job? = null
 
-    /** When the last board landed (elapsedRealtime): an unreachable link keeps that board 60 s. */
-    private var openCodeOkAt: Long? = null
-
     /**
      * Brief folio-off-1: this start's read failures in a row, and when the last good read landed
      * (elapsedRealtime). [LinkPolicy] turns them into the home label and the next delay; a network
@@ -192,14 +189,6 @@ class HomeViewModel(
     /** Bumped whenever the link's label could have changed without a state change of its own. */
     private val linkTick = MutableStateFlow(0L)
 
-    /**
-     * True while home is the sessions pass (brief sh-2a): the last board and the moment it was read
-     * are then kept for as long as OpenCode stays configured, however long the link is down, so the
-     * pass can say "last seen 34s ago" instead of going blank. Print style keeps today's 60 s rule.
-     */
-    @Volatile
-    private var sessionsHome = false
-
     /** The client for the saved address and password, so its parent cache outlives one read. */
     private var openCodeClient: OpenCodeClient? = null
 
@@ -207,7 +196,8 @@ class HomeViewModel(
      * The Sessions home's one decision (brief ip-1), stepped in [buildState] and read by every use of
      * the old style flag in home. [presenceStart] is the foreground-start counter the step applies
      * once and remembers; [presenceFresh] says this start hasn't had a board read yet, so a board it
-     * was left on can't bring the pass up before this start's own read (brief ip-1f note 1).
+     * was left on can't bring the pass up before this start's own read (brief ip-1f note 1) — except
+     * while the link is down, where the held board is all there is (brief folio-off-2).
      */
     @Volatile
     private var presence = PassPresence()
@@ -864,7 +854,6 @@ class HomeViewModel(
                             AskStart.Unauthorized -> {
                                 val latest = prefsStore.data.first()
                                 if (latest.openCodeUrl == pair.first && latest.openCodePassword == pair.second) {
-                                    openCodeOkAt = null
                                     stopOpenCodePoll()
                                     extra.update {
                                         it.copy(
@@ -1529,7 +1518,6 @@ class HomeViewModel(
 
     /** A refused password anywhere (a read or an answer): stop, as the poll does, until a new paste. */
     private fun noteUnauthorized() {
-        openCodeOkAt = null
         extra.update {
             it.copy(
                 openCodeLink = OpenCodeLink.Unauthorized,
@@ -1686,7 +1674,6 @@ class HomeViewModel(
 
     /** Leaves the board and its status empty: nothing set up, nothing to show. */
     private fun forgetOpenCode() {
-        openCodeOkAt = null
         peekJob?.cancel()
         peekJob = null
         extra.update {
@@ -1718,16 +1705,9 @@ class HomeViewModel(
             openCodeFailed()
             return
         }
-        // A board outlives a stop only inside the 60 s hold: older than that, it goes before the
-        // first read, so home doesn't show yesterday's sessions while the link is being re-read.
-        // The pass keeps it across a stop instead (brief sh-2a): it says how old it is. With the
-        // photo home, the rail follows Print style's 60 s rule (brief ip-1f note 3).
-        val okAt = openCodeOkAt
-        val keepBoard = sessionsHome && presence.showPass
-        if (!keepBoard && (okAt == null || SystemClock.elapsedRealtime() - okAt > OPENCODE_HOLD_MS)) {
-            openCodeOkAt = null
-            extra.update { it.copy(openCode = null, openCodeReadAtMs = 0L) }
-        }
+        // Brief folio-off-2: the last board is never dropped for age. It is replaced by the next
+        // good read, and only a 401 or a change of server/password clears it, so every look (the
+        // pass, the Sessions photo's rail, Print style's rail) keeps what the server last said.
         openCodeClient?.startSchedule()
         openCodeJob = viewModelScope.launch { pollOpenCode() }
     }
@@ -1863,28 +1843,18 @@ class HomeViewModel(
     }
 
     /**
-     * A read that failed, however it failed: the link is [OpenCodeLink.Unreachable] and the last
-     * board is held 60 s after the last Ok one, then let go (contract §3). While the pass is home it
-     * is never let go while OpenCode stays configured (brief sh-2a): the pass keeps its rows and
-     * their read time and dims them. With the photo home the rail follows the 60 s rule like Print
-     * style (brief ip-1f note 3). One function on purpose: a tick that throws must not leave its
-     * board on home forever.
+     * A read that failed, however it failed: the link is [OpenCodeLink.Unreachable], and the last
+     * board stays, however long, until a good read replaces it or a 401 or a change of
+     * server/password clears it (brief folio-off-2). Every look keeps it — the pass, the Sessions
+     * photo's rail, Print style's rail — and its rows are judged at the moment it was read, so
+     * nothing ages out during an outage. One function on purpose: a tick that throws must not
+     * leave its board on home forever, and must not take it away either.
      */
     private fun openCodeFailed() {
         // Brief folio-off-1: the count drives the backoff and the label ([LinkPolicy] reads it); a
         // network change and a good read reset it.
         consecutiveFailures += 1
-        val okAt = openCodeOkAt
-        val keep = sessionsHome && presence.showPass
-        val held = keep || (okAt != null && SystemClock.elapsedRealtime() - okAt <= OPENCODE_HOLD_MS)
-        extra.update {
-            it.copy(
-                openCodeLink = OpenCodeLink.Unreachable,
-                openCode = if (held) it.openCode else null,
-                openCodeReadAtMs = if (held) it.openCodeReadAtMs else 0L,
-            )
-        }
-        if (!held) openCodeOkAt = null
+        extra.update { it.copy(openCodeLink = OpenCodeLink.Unreachable) }
     }
 
     /** One read. True ends the loop, after a refused password; every other outcome goes on. */
@@ -1907,7 +1877,6 @@ class HomeViewModel(
         val now = SystemClock.elapsedRealtime()
         when (fetch.link) {
             OpenCodeLink.Ok -> {
-                openCodeOkAt = now
                 // Brief folio-off-1: a good read is Live, whatever the network says, and the
                 // backoff starts over.
                 consecutiveFailures = 0
@@ -1945,7 +1914,6 @@ class HomeViewModel(
             }
             // Contract §3: stop until the address or password changes. Never another server's rows.
             OpenCodeLink.Unauthorized -> {
-                openCodeOkAt = null
                 // Refused is an answer: the pass says so, fresh start or not (brief ip-1).
                 presenceFresh = false
                 extra.update {
@@ -2106,24 +2074,32 @@ class HomeViewModel(
         }
 
         // Brief sh-1: the same board grouped for the sessions home, and the home style resolved
-        // only as a value (nothing reads it yet). Timers and windows are clamped by SessionRules.
+        // only as a value. Timers and windows are clamped by SessionRules.
         val board = extraState.openCode
+        // Brief folio-off-2: while the link isn't Ok the held board is judged at the moment it was
+        // read, never the wall clock, so no row ages out during an outage. Ok is the wall clock.
+        val readAtMs = extraState.openCodeReadAtMs
+        val windowsNow = if (openCode != OpenCodeLink.Ok && readAtMs > 0L) readAtMs else System.currentTimeMillis()
         val sessionGroups = if (openCode == OpenCodeLink.NotSet || board == null) {
             SessionGroups()
         } else {
             SessionRules.groups(
                 sessions = board.all,
-                nowMs = System.currentTimeMillis(),
+                nowMs = windowsNow,
                 seen = prefs.openCodeSeen,
                 baselineMs = prefs.openCodeSeenBaseline,
                 more = board.more,
             )
         }
         val homeStyle = prefs.resolvedHomeStyle()
-        sessionsHome = homeStyle == HomeStyle.Sessions
         // Brief ip-1: the one decision the home reads. Live is a session waiting or running, and this
-        // start's own board is trusted only once a read of it lands (brief ip-1f note 1).
-        val fresh = presenceFresh
+        // start's own board is trusted only once a read of it lands (brief ip-1f note 1). Brief
+        // folio-off-2: while the link isn't Ok that refusal goes — the held board as of its last read
+        // decides pass or photo (a waiting or running row, else the photograph), so a return offline
+        // or to a server that isn't answering keeps what was on screen. A failed read never switches
+        // it, and with no board at all (a process restarted offline) it stays the photograph.
+        val heldBoard = openCode != OpenCodeLink.Ok && board != null
+        val fresh = presenceFresh && !heldBoard
         val live = !fresh && (sessionGroups.waiting.isNotEmpty() || sessionGroups.running.isNotEmpty())
         val presenceNow = presence.step(
             style = homeStyle,
@@ -2221,7 +2197,7 @@ class HomeViewModel(
         val pasted: BrainStatus? = null,
         /** What the last OpenCode read found this session; null = not checked yet (or being checked). */
         val openCodeLink: OpenCodeLink? = null,
-        /** The board that read produced, kept until a later read replaces it (or 60 s without one). */
+        /** The board that read produced, kept until a later read replaces it, a 401 or a settings change clears it. */
         val openCode: SessionBoard? = null,
         /** Wall clock of that read: each row's age is this minus its `sinceMs`, clamped at 0. */
         val openCodeReadAtMs: Long = 0L,
@@ -2247,9 +2223,8 @@ class HomeViewModel(
         private const val USAGE_RECHECK_MS = 60_000L
         private const val JEV_PAUSE_MS = 60_000L
 
-        /** Contract §3: a tick every 5 s, and the last board kept 60 s after the link stops answering. */
+        /** Contract §3: a tick every 5 s; the last board is held for as long as the link is down. */
         private const val OPENCODE_TICK_MS = 5_000L
-        private const val OPENCODE_HOLD_MS = 60_000L
 
         /** Brief folio-7c: a buzzed openId is forgotten only after this long off the NeedsYou rows. */
         private const val BUZZ_GRACE_MS = 60_000L
