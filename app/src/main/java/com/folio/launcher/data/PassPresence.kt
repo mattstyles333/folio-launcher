@@ -35,6 +35,11 @@ data class PassPresence(
      * not inherited — with nothing live the print is home at once, and no 30 s hold survives the time
      * away.
      *
+     * [live] is what the board says: a waiting or running row. With a working link that is this
+     * start's own read; while the link is down (the home's Offline or NotAnswering, or no network)
+     * it is the held board as of its last read, and the caller passes it even on a return, so an
+     * outage keeps whatever was on screen (brief folio-off-2).
+     *
      * A read that fails changes nothing: the held board is what is on screen, so nothing turns on
      * staleness alone. The first read that answers again after an outage is a first idle observation
      * like any other, so a run that finished while the server was out is still seen to land.

@@ -35,7 +35,8 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   never in the background: at once, then every 5 s while the link is Ok; a failed read backs off
   5 → 10 → 20 → 40 → 60 s; with no network at all it stops until one comes back, and a return or a
   network change reads at once (`data/LinkPolicy.kt`, pure). A 401 stops the reads until the
-  Settings form saves a pair OpenCode accepts, and any other failure keeps the last board 60 s.
+  Settings form saves a pair OpenCode accepts; any other failure keeps the last board, however long,
+  until a read answers, a 401, or a change of server or password (brief folio-off-2).
 - A board row that starts needing you buzzes once per process while Opagent is showing
   (`HomeViewModel.noteBuzz`), never twice for the same session until it stops needing you and asks
   again.
@@ -147,4 +148,5 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
 - Working is PrintInk with a slow left-to-right sweep, needs you is the print's accent with a gentle
   pulse, failed is a PrintInk outline with a cross, finished is PrintMute fading with its age; one
   shared `rememberInfiniteTransition`, none at all when nothing is working or waiting.
-- Empty board, no address or password, or no answer for 60 s: the quote exactly as before.
+- Empty board, no address or password: the quote exactly as before. While the server isn't
+  answering, the last board stays on the rail, aged as of its last read (brief folio-off-2).
