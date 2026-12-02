@@ -41,7 +41,7 @@ data class SavedDndPolicy(
             return SavedDndPolicy(parts[0]!!, parts[1]!!, parts[2]!!, parts[3]!!, parts[4]!!)
         }
 
-        /** True when the live policy is still the one Folio's Silent wrote. */
+        /** True when the live policy is still the one Opagent's Silent wrote. */
         fun isFolioSilent(priorityCategories: Int): Boolean =
             priorityCategories == FOLIO_SILENT_CATEGORIES
     }

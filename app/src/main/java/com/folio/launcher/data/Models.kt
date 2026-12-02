@@ -172,11 +172,11 @@ data class HomeUiState(
     val carTestPending: Boolean = false,
     /** Android 13+'s notification permission (or the channel's) is off: a test can't be posted. */
     val canPostNotifications: Boolean = true,
-    /** Settings › Car › "Android Auto app": Folio's media service is switched on for the car. */
+    /** Settings › Car › "Android Auto app": Opagent's media service is switched on for the car. */
     val androidAutoApp: Boolean = false,
     /** Settings › Car › "OpenCode call" (brief aa-2): what is there, held and allowed right now. */
     val carCallSetup: CallSetup = CallSetup(),
-    /** The widget id Folio holds of OpenCode's Start-call widget; 0 = nothing held. */
+    /** The widget id Opagent holds of OpenCode's Start-call widget; 0 = nothing held. */
     val carCallWidget: Int = 0,
     /** The last press, as Settings › Car and the car's Call row say it. */
     val carCall: CarCall = CarCall(),
@@ -205,7 +205,7 @@ fun carTestLine(test: CarTest, waiting: Boolean, canPostNotifications: Boolean):
             "Sent ${carClock(test.sentAtMs)}. It is in the phone's notifications; the car should show and read it."
         else -> "Not run yet"
     }
-    val warning = "Notifications are off for Folio"
+    val warning = "Notifications are off for Opagent"
     return if (!canPostNotifications && !line.startsWith(warning)) "$line\n$warning" else line
 }
 
@@ -214,8 +214,8 @@ const val CAR_LATE_MS = 5_000L
 
 /** Why the last attempt posted nothing, in the row's own words. */
 private fun carTestFailureLine(failure: String): String = when (failure) {
-    CarTestFailure.PERMISSION -> "Notifications are off for Folio"
-    CarTestFailure.CHANNEL -> "The Car notification channel is off for Folio"
+    CarTestFailure.PERMISSION -> "Notifications are off for Opagent"
+    CarTestFailure.CHANNEL -> "The Car notification channel is off for Opagent"
     CarTestFailure.MISSING -> "Couldn't post: the notification didn't appear"
     else -> "Couldn't post: $failure"
 }

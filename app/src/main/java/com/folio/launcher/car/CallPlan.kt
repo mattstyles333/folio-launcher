@@ -11,7 +11,7 @@ import java.util.Locale
  * and the car row say, and the one line each press leaves behind. Values in, strings out — no
  * Context, no widget, no clock beyond the moment the caller already read.
  *
- * Folio never sees the call itself start: the OpenCode app's Start-call widget runs it, and all this
+ * Opagent never sees the call itself start: the OpenCode app's Start-call widget runs it, and all this
  * side can know is that the button's click went out ([CallPress.Pressed]). Android drops a blocked
  * background launch without telling anyone, and RemoteViews swallows a cancelled PendingIntent, so
  * the row says "Asked", never "started" — and carries [HINT].
@@ -21,9 +21,9 @@ data class CallSetup(
     val installed: Boolean = false,
     /** An installed OpenCode publishes its own Start-call widget. */
     val provider: Boolean = false,
-    /** Folio holds a widget id bound to that provider (the widget id is stored in Prefs). */
+    /** Opagent holds a widget id bound to that provider (the widget id is stored in Prefs). */
     val held: Boolean = false,
-    /** Folio may draw over other apps: the background-start exemption a press from the car needs. */
+    /** Opagent may draw over other apps: the background-start exemption a press from the car needs. */
     val overlay: Boolean = false,
 )
 
@@ -32,13 +32,13 @@ enum class CallStep {
     /** No OpenCode app at all. */
     Install,
 
-    /** OpenCode is installed but has no Start-call widget: it was renamed, so Folio needs its own update. */
+    /** OpenCode is installed but has no Start-call widget: it was renamed, so Opagent needs its own update. */
     Update,
 
     /** The widget is there; nothing is bound to it yet. */
     Hold,
 
-    /** Held, but a press from the car is a background start Folio isn't exempt from yet. */
+    /** Held, but a press from the car is a background start Opagent isn't exempt from yet. */
     Overlay,
 
     /** All three done. */
@@ -66,9 +66,9 @@ sealed interface CallPress {
     data class Failed(val type: String) : CallPress
 }
 
-/** What Folio asked OpenCode to do instead of pressing its button, and whether that could be blocked. */
+/** What Opagent asked OpenCode to do instead of pressing its button, and whether that could be blocked. */
 enum class CallFallback {
-    /** `opencode://last-session` went out while Folio may draw over other apps. */
+    /** `opencode://last-session` went out while Opagent may draw over other apps. */
     LastSession,
 
     /** Only the app's own front door resolved, with the same grant. */
@@ -88,15 +88,15 @@ enum class CallFallback {
 }
 
 object CallPlan {
-    /** Under the press result, always: Folio cannot see whether the call really started. */
+    /** Under the press result, always: Opagent cannot see whether the call really started. */
     const val HINT =
         "If nothing happens within a few seconds, unlock the phone and tap the call button in OpenCode."
 
     /** The car row while there is nothing to press: the setup happens on the phone. */
-    const val SET_UP_ON_PHONE = "Set up the call in Folio on the phone"
+    const val SET_UP_ON_PHONE = "Set up the call in Opagent on the phone"
 
     /** The car row when the widget is held but the background-start grant is missing (note 9). */
-    const val OVERLAY_ON_PHONE = "Allow 'Appear on top' in Folio on the phone"
+    const val OVERLAY_ON_PHONE = "Allow 'Appear on top' in Opagent on the phone"
 
     /** The step the owner has to do next, in order: app, its widget, the hold, appear on top. */
     fun step(setup: CallSetup): CallStep = when {
@@ -110,9 +110,9 @@ object CallPlan {
     /** The one status line: what is true now. */
     fun status(setup: CallSetup): String = when (step(setup)) {
         CallStep.Install -> "OpenCode app with a Start-call widget not found"
-        CallStep.Update -> "OpenCode's call button wasn't found: update Folio"
+        CallStep.Update -> "OpenCode's call button wasn't found: update Opagent"
         CallStep.Hold -> "OpenCode's call button isn't held yet"
-        CallStep.Overlay -> "Appear on top isn't allowed, so Folio can't press it from the car"
+        CallStep.Overlay -> "Appear on top isn't allowed, so Opagent can't press it from the car"
         CallStep.Ready -> "Ready"
     }
 
@@ -120,8 +120,8 @@ object CallPlan {
     fun action(setup: CallSetup): String = when (step(setup)) {
         CallStep.Install -> "Install or update the OpenCode app"
         CallStep.Update -> ""
-        CallStep.Hold -> "Tap to let Folio hold the call button"
-        CallStep.Overlay -> "Tap to allow Folio to appear on top"
+        CallStep.Hold -> "Tap to let Opagent hold the call button"
+        CallStep.Overlay -> "Tap to allow Opagent to appear on top"
         CallStep.Ready -> ""
     }
 

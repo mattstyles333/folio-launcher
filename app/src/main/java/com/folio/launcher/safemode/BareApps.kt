@@ -20,7 +20,7 @@ internal data class BareApp(
 )
 
 /**
- * The installed launcher apps, alphabetical, for the bare home's own list. Folio is the Home app,
+ * The installed launcher apps, alphabetical, for the bare home's own list. Opagent is the Home app,
  * so `LauncherApps` answers without extra access; the PackageManager query is the fallback (the
  * manifest already declares the `MAIN`/`LAUNCHER` query). Every step is wrapped: an empty list is
  * still a usable safe-mode home, a throw here isn't (rule E, F).

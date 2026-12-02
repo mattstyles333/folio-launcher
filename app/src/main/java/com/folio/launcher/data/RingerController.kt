@@ -117,7 +117,7 @@ class RingerController(private val context: Context) {
         apply(visual)
         val sys = readSystem()
         // Only a refused Silent is held: it has a hint to explain it. A Sound or Vibrate the system
-        // refused (a DND Folio can't end) shows the ringer as it is, not a ringing look on a muted phone.
+        // refused (a DND Opagent can't end) shows the ringer as it is, not a ringing look on a muted phone.
         if (visual == RingerVisual.Silent) overrideFrom = sys else overrideVisual = null
         follow(sys)
     }
@@ -183,7 +183,7 @@ class RingerController(private val context: Context) {
     }
 
     /**
-     * The phone rings again ([sys] is Sound), by Folio's Sound or another way (volume keys, Quick
+     * The phone rings again ([sys] is Sound), by Opagent's Sound or another way (volume keys, Quick
      * Settings): the level Vibrate zeroed is spent. Left behind, a later Sound would raise the ring
      * over a level the user set since.
      */
@@ -193,7 +193,7 @@ class RingerController(private val context: Context) {
 
     private val saved = context.getSharedPreferences("folio_dnd", Context.MODE_PRIVATE)
 
-    /** The user's own DND policy, stashed while Folio's Silent owns DND. Survives process death. */
+    /** The user's own DND policy, stashed while Opagent's Silent owns DND. Survives process death. */
     private fun loadSavedPolicy(): SavedDndPolicy? =
         SavedDndPolicy.decode(saved.getString(KEY_SAVED_POLICY, null))
 
@@ -213,7 +213,7 @@ class RingerController(private val context: Context) {
         }.commit()
     }
 
-    /** Hand DND back to the user once Folio's Silent is no longer in force. */
+    /** Hand DND back to the user once Opagent's Silent is no longer in force. */
     private fun restoreUserPolicyIfIdle() {
         val stash = loadSavedPolicy() ?: return
         if (!hasPolicyAccess()) return
@@ -271,7 +271,7 @@ class RingerController(private val context: Context) {
 
     fun readSystem(): RingerVisual {
         // The policy in force, every active mode merged. On Android 15+ notificationPolicy is only
-        // Folio's own rule; the stash and restore above still read and write that one.
+        // Opagent's own rule; the stash and restore above still read and write that one.
         val policy = runCatching { notifications.consolidatedNotificationPolicy }.getOrNull()
         return ringerVisual(
             interruptionFilter = notifications.currentInterruptionFilter,
@@ -338,7 +338,7 @@ class RingerController(private val context: Context) {
             }
         }
 
-        /** Nothing that rings gets through. Media doesn't matter: alarms-only is as silent as Folio's own. */
+        /** Nothing that rings gets through. Media doesn't matter: alarms-only is as silent as Opagent's own. */
         internal fun isRingerSilentPolicy(priorityCategories: Int): Boolean {
             val rings = NotificationManager.Policy.PRIORITY_CATEGORY_CALLS or
                 NotificationManager.Policy.PRIORITY_CATEGORY_REPEAT_CALLERS or
@@ -400,7 +400,7 @@ class RingerController(private val context: Context) {
             }.getOrDefault(emptyMap())
         }
 
-        /** Activity resumes. On Android 15+ the system leaves out every other event type before they reach Folio. */
+        /** Activity resumes. On Android 15+ the system leaves out every other event type before they reach Opagent. */
         private fun resumeEvents(usm: UsageStatsManager, from: Long, to: Long): UsageEvents? {
             if (Build.VERSION.SDK_INT >= 35) {
                 val query = UsageEventsQuery.Builder(from, to)
@@ -414,7 +414,7 @@ class RingerController(private val context: Context) {
         /**
          * Opens from activity resumes in time order: a resume counts only when the app resumed
          * before it was another one, so moving between one app's own screens is a single open.
-         * Folio's resumes are never counted but still part of the order, so Home → app always counts.
+         * Opagent's resumes are never counted but still part of the order, so Home → app always counts.
          */
         internal fun foldOpens(resumes: List<Pair<String, Long>>, self: String): Map<String, List<Long>> {
             val opens = HashMap<String, MutableList<Long>>()

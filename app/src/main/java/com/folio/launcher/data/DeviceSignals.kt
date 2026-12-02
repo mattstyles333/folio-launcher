@@ -111,7 +111,7 @@ class DeviceSignals(private val context: Context) {
 
     /**
      * Since Android 14 a PendingIntent starts its activity only if the sender opts in, and send()
-     * reports success either way. Folio, the visible home screen, opts in.
+     * reports success either way. Opagent, the visible home screen, opts in.
      */
     private fun sendFromHome(pi: PendingIntent) {
         if (Build.VERSION.SDK_INT < 34) {
@@ -128,7 +128,7 @@ class DeviceSignals(private val context: Context) {
     }
 
     /**
-     * Straight to Spotify's own session when Folio can see one, in any state. Never a system-wide
+     * Straight to Spotify's own session when Opagent can see one, in any state. Never a system-wide
      * PLAY: that resumes whichever app played last, which may not be Spotify.
      */
     private fun startSpotify(host: Context) {

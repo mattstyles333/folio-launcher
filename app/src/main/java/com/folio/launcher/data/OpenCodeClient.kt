@@ -303,7 +303,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         val outcome = try {
             tick(knownAskTimes)
         } catch (e: CancellationException) {
-            // Folio stopped, or a new poll replaced this one: not a failure, and nothing to report.
+            // Opagent stopped, or a new poll replaced this one: not a failure, and nothing to report.
             throw e
         } catch (e: AuthFailure) {
             lastFail = mapOf("call" to "auth", "http_status" to "401")
@@ -376,7 +376,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /**
      * Telemetry (contract §3, names and codes only): one event when the link changes into a failure,
      * not one per failed GET — with a 5 s poll a dead server used to report every few seconds. Ok and
-     * NotSet say nothing, and a read cancelled because Folio stopped never gets here.
+     * NotSet say nothing, and a read cancelled because Opagent stopped never gets here.
      */
     private fun noteLink(link: OpenCodeLink) {
         val failed = link == OpenCodeLink.Unreachable || link == OpenCodeLink.Unauthorized
@@ -404,7 +404,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         try {
             peekRead(sessionId, rootId)
         } catch (e: CancellationException) {
-            // Closed, Folio stopped, or a new card replaced this one: not a failure.
+            // Closed, Opagent stopped, or a new card replaced this one: not a failure.
             throw e
         } catch (e: AuthFailure) {
             PeekFetch(OpenCodeLink.Unauthorized, null)
@@ -561,7 +561,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /**
      * One Ask press (brief folio-9): a new session in [project] (a directory from the board), then
      * the typed text as its first message — two POSTs, each sent once, never retried here. Both ids
-     * are Folio's own and idempotent by the server's spec, so a lost create reply is settled by one
+     * are Opagent's own and idempotent by the server's spec, so a lost create reply is settled by one
      * `GET /api/session/<id>`, never a second POST. The default agent and model are the server's.
      * Nothing typed goes anywhere but the prompt body.
      */
@@ -1552,7 +1552,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val MAX_IN_FLIGHT = 4
         private const val MAX_BODY_BYTES = 1_048_576
 
-        /** A field carrying any of these is a rule Folio won't check: read-only, not answered. */
+        /** A field carrying any of these is a rule Opagent won't check: read-only, not answered. */
         private val CONSTRAINTS = listOf("format", "pattern", "minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum")
 
         /** Contract §3's fetch budget: the roots list every 6th tick, the asks every 3rd. */

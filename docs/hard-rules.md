@@ -1,4 +1,4 @@
-# Folio — hard rules
+# Opagent — hard rules
 
 The two absolutes, and where they came from. Everything else about verification and release is in
 `build-and-release.md`.

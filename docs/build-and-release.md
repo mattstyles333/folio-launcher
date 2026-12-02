@@ -1,4 +1,4 @@
-# Folio — build and release
+# Opagent — build and release
 
 Toolchain, signing, the release build's constraints, and the tag flow that ships to the phone.
 
@@ -11,21 +11,21 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 ```
 
 JDK 17, AGP 9 (built-in Kotlin, no `kotlin-android` plugin), Gradle 9. compileSdk 37 (latest
-AndroidX needs it), targetSdk 35. Release is signed with the Folio release key
+AndroidX needs it), targetSdk 35. Release is signed with the Opagent release key
 (`keystore.properties` locally, GitHub Actions secrets in CI). Output:
 `app/build/outputs/apk/release/app-release.apk`. Release runs R8 (minify + resource shrink). Every
 JSON decode uses the compile-time serializer (`decodeFromString<T>()`, or `T.serializer()`); keep it
 that way — a reflective `serializer(KType)` lookup needs new keep rules. `profileinstaller` +
-`src/main/baseline-prof.txt` precompile Folio's code for sideloaded installs. Never commit
+`src/main/baseline-prof.txt` precompile Opagent's code for sideloaded installs. Never commit
 `keystore.properties` or the `.keystore`.
 
 ## Ship
 
 The S23 is installed from **GitHub Releases**, not from a local `adb` on this machine. Do not `gh
 release create` by hand. Settings › Updates can also take a release once on the phone: with the row
-set to Ask, Folio checks GitHub once a day, downloads and verifies the release APK, and installs it
+set to Ask, Opagent checks GitHub once a day, downloads and verifies the release APK, and installs it
 when the row is held; with Automatic it also installs by itself at the first screen-off after the
-release has been known 6 hours (the bare home's Update Folio button covers a crash loop).
+release has been known 6 hours (the bare home's Update Opagent button covers a crash loop).
 `releases/latest` never lists a prerelease, so a bad release is pulled by marking it prerelease on
 GitHub (or deleting it); it leaves `/latest`, and a phone that already downloaded it drops it at its
 next daily check or at the automatic trigger's ask just before installing, whichever comes first. It
@@ -45,4 +45,4 @@ release's map (`retrace <map> <trace>`, cmdline-tools). Local `assembleRelease` 
 `keystore.properties` (see `keystore.properties.example`).
 
 v1.2.7 and earlier were debug-signed. The first release-keyed APK will not overlay those installs —
-uninstall Folio on the phone, then install from the new Release and set Home again.
+uninstall Opagent on the phone, then install from the new Release and set Home again.

@@ -9,7 +9,7 @@ import java.security.MessageDigest
 
 /**
  * Reads what rule 5 compares: the download's sha256, the archive's package/versions/signers, and
- * the installed Folio's own. Every call is wrapped: an unreadable file or archive is facts the
+ * the installed Opagent's own. Every call is wrapped: an unreadable file or archive is facts the
  * verifier can't give (null), which the caller treats as "that download didn't check out".
  */
 internal class ApkVerifier(context: Context) {
@@ -47,7 +47,7 @@ internal class ApkVerifier(context: Context) {
         null
     }
 
-    /** The installed Folio, as the system has it (the running build is this same app). */
+    /** The installed Opagent, as the system has it (the running build is this same app). */
     fun installedFacts(): InstalledFacts? = try {
         val info = packageInfo(app.packageName)
         info?.let {

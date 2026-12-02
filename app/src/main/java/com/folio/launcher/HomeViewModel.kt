@@ -188,7 +188,7 @@ class HomeViewModel(
      */
     private val peekLock = Mutex()
 
-    /** The peek card's own read: cancelled when the card closes and when Folio stops. */
+    /** The peek card's own read: cancelled when the card closes and when Opagent stops. */
     private var peekJob: Job? = null
 
     /**
@@ -401,7 +401,7 @@ class HomeViewModel(
         val readUsage = grants.usage && usageQueryDue(now, usageQueriedAt, justGranted = !wasGranted)
         if (readUsage) usageQueriedAt = now
         viewModelScope.launch {
-            // Wall clock, as Folio's own launch stamps are: a launch after it is not in this read.
+            // Wall clock, as Opagent's own launch stamps are: a launch after it is not in this read.
             val readAt = System.currentTimeMillis()
             val stats = when {
                 readUsage -> withContext(Dispatchers.IO) { RingerController.queryUsageTimestamps(app, now = readAt) }
@@ -510,7 +510,7 @@ class HomeViewModel(
         return appsRepo.openAppInfo(app, bounds)
     }
 
-    /** A held app's shortcuts for its menu: none unless Folio is Home. Binder calls, read off the main thread. */
+    /** A held app's shortcuts for its menu: none unless Opagent is Home. Binder calls, read off the main thread. */
     suspend fun shortcuts(app: LaunchableApp): List<AppShortcut> =
         withContext(Dispatchers.IO) { appsRepo.shortcuts(app) }
 
@@ -564,7 +564,7 @@ class HomeViewModel(
      * Settings › Car › "Android Auto app" (briefs aa-1, aa-1f note 6): one flag and one component.
      * The component is what Android Auto reads — the media service is declared
      * `android:enabled="false"` — and it is flipped with DONT_KILL_APP, so nothing here restarts
-     * Folio. Off first asks a running service to stop (release the session, stop the speech and the
+     * Opagent. Off first asks a running service to stop (release the session, stop the speech and the
      * reads, stopSelf), then disables it; on is refused while OpenCode isn't configured, and the
      * row says "Connect OpenCode first". The row draws the stored flag.
      */
@@ -584,7 +584,7 @@ class HomeViewModel(
     /**
      * "Call OpenCode" (brief aa-2), Settings › Car and the car's one row alike: press the OpenCode
      * app's own Start-call button, else ask OpenCode to open its last session, and record what
-     * happened. Folio cannot see the call start, so the result says only that the button's click went
+     * happened. Opagent cannot see the call start, so the result says only that the button's click went
      * out. Nothing is pressed unless this runs — no host was listening until now. The car row calls
      * this through the service instead.
      */
@@ -598,7 +598,7 @@ class HomeViewModel(
     }
 
     /**
-     * The widget id an attempt allocated and is asking Android to let Folio bind (note 2): written
+     * The widget id an attempt allocated and is asking Android to let Opagent bind (note 2): written
      * and **awaited** before the consent screen opens, so a process death leaves the one id the
      * result can still settle. Returns false when the write failed, and the caller releases the id.
      */
@@ -732,7 +732,7 @@ class HomeViewModel(
         viewModelScope.launch { prefsStore.update { it.copy(diagnostics = on) } }
     }
 
-    /** True when the app itself may post: the runtime permission and Folio's notifications, not the channel. */
+    /** True when the app itself may post: the runtime permission and Opagent's notifications, not the channel. */
     fun canPostNotifications(): Boolean = CarProbe.appBlockedReason(app) == null
 
     /**
@@ -895,12 +895,12 @@ class HomeViewModel(
 
     fun onStarted(isStarted: Boolean) {
         started = isStarted
-        // The OpenCode board is read only while Folio is up: at once, then every 5 s (contract §3).
+        // The OpenCode board is read only while Opagent is up: at once, then every 5 s (contract §3).
         if (isStarted) {
             startOpenCodePoll()
         } else {
             stopOpenCodePoll()
-            // The peek's fetch runs only while Folio is showing too: leaving closes the card.
+            // The peek's fetch runs only while Opagent is showing too: leaving closes the card.
             closePeek()
         }
     }
@@ -1590,7 +1590,7 @@ class HomeViewModel(
     /**
      * Brief folio-7, behaviour 1, with folio-7c's grace: a board row that needs you, whose openId
      * hasn't buzzed in this process, buzzes once. One buzz per board update at most, never for
-     * Working/Failed/Done, never while Folio is stopped. An openId that stops needing you is
+     * Working/Failed/Done, never while Opagent is stopped. An openId that stops needing you is
      * forgotten only after [BUZZ_GRACE_MS] of board updates without a NeedsYou row for it, so a
      * short flicker to Working and back does not buzz again, while a session answered at the desk
      * that asks again a minute later does.
@@ -1633,7 +1633,7 @@ class HomeViewModel(
      */
     private fun startOpenCodePoll() {
         stopOpenCodePoll()
-        // Contract §3: only while Folio is started. A paste while stopped is read on the next start.
+        // Contract §3: only while Opagent is started. A paste while stopped is read on the next start.
         if (!started) return
         if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
         // A board outlives a stop only inside the 60 s hold: older than that, it goes before the
@@ -1660,7 +1660,7 @@ class HomeViewModel(
     }
 
     /**
-     * First read at once, then every 5 s while Folio is started. Nothing it does may throw into
+     * First read at once, then every 5 s while Opagent is started. Nothing it does may throw into
      * Home: a failed tick is [openCodeFailed], and the next tick is the retry.
      */
     private suspend fun pollOpenCode() {
@@ -1668,7 +1668,7 @@ class HomeViewModel(
             try {
                 if (openCodeTick()) return
             } catch (e: CancellationException) {
-                // Our own job cancelled (Folio stopped, or a new poll replaced this one) ends the
+                // Our own job cancelled (Opagent stopped, or a new poll replaced this one) ends the
                 // loop; a timeout inside the tick is not that, and is a failed read like any other.
                 currentCoroutineContext().ensureActive()
                 openCodeFailed()
@@ -1996,7 +1996,7 @@ class HomeViewModel(
         val grants: AccessGrants = AccessGrants(dnd = false, usage = false, media = false),
         val systemWallpaperReadable: Boolean = false,
         val usageTimestamps: Map<String, List<Long>> = emptyMap(),
-        /** When [usageTimestamps] was read (wall clock): launches from Folio since then aren't in it. */
+        /** When [usageTimestamps] was read (wall clock): launches from Opagent since then aren't in it. */
         val usageReadAt: Long = 0L,
         val charging: Boolean = false,
         val charge: Float = 0f,

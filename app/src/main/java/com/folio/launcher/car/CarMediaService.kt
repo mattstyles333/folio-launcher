@@ -41,7 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Folio's Android Auto media app (brief aa-1): a [MediaLibraryService] whose library is the session
+ * Opagent's Android Auto media app (brief aa-1): a [MediaLibraryService] whose library is the session
  * board — three tabs the car's knob walks (Needs you, Running, Finished) and one playable item per
  * session — and whose [TtsPlayer] reads a session aloud when it is played.
  *
@@ -63,7 +63,7 @@ import kotlinx.coroutines.withContext
  * It is off until Settings › Car › "Android Auto app" is switched on ([CarMediaSwitch]), which only
  * flips this component's enabled state: while it is off Android Auto can't see or bind it.
  *
- * In Folio's bare safe mode ([FolioApp.safeMode]) the service is inert: [onGetSession] returns null
+ * In Opagent's bare safe mode ([FolioApp.safeMode]) the service is inert: [onGetSession] returns null
  * and nothing — library, engine or session — is built. The bare home must never touch prefs or
  * normal code, so the media app stays out of it until a normal start.
  *
@@ -103,7 +103,7 @@ class CarMediaService : MediaLibraryService() {
 
     /**
      * When each parent was last announced (elapsedRealtime). The legacy browser reloads a tab when
-     * Folio notifies it, and that reload must not count as the car asking again (brief aa-1i 1).
+     * Opagent notifies it, and that reload must not count as the car asking again (brief aa-1i 1).
      */
     private val announcedAt = HashMap<String, Long>()
 
@@ -119,7 +119,7 @@ class CarMediaService : MediaLibraryService() {
         setMediaNotificationProvider(LibraryNotification(this))
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
         // If the system refuses to promote the service to the foreground (the car asked to play
-        // while Folio is in the background and Android says no), the play ends cleanly instead of
+        // while Opagent is in the background and Android says no), the play ends cleanly instead of
         // crashing: media3 reports it here.
         setListener(
             object : Listener {
@@ -250,7 +250,7 @@ class CarMediaService : MediaLibraryService() {
      * whether the given ControllerInfo belongs to an Android Auto companion app controller" /
      * "belongs to an Automotive OS controller") match the package names
      * `com.google.android.projection.gearhead`, `com.android.car.media` and
-     * `com.android.car.carlauncher`; System UI, Bluetooth, an assistant and Folio itself are none
+     * `com.android.car.carlauncher`; System UI, Bluetooth, an assistant and Opagent itself are none
      * of them, so they never start a read (brief aa-1g note 5).
      */
     private fun car(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean =
@@ -272,7 +272,7 @@ class CarMediaService : MediaLibraryService() {
     }
 
     /**
-     * The board a play is answered from (brief aa-1i 2): a play of one of Folio's sessions is the
+     * The board a play is answered from (brief aa-1i 2): a play of one of Opagent's sessions is the
      * car's request whatever controller carried it (the legacy transport controller's package is
      * not always Android Auto's), so it opens the window and reads when the snapshot is older than
      * that window. Browsing by any other controller stays cache-only.
@@ -469,7 +469,7 @@ class CarMediaService : MediaLibraryService() {
         }
 
         /**
-         * The car played one of Folio's items: the queue becomes the tab that session is in **now**,
+         * The car played one of Opagent's items: the queue becomes the tab that session is in **now**,
          * starting at the session itself (behaviour 5), so next/previous walk its neighbours. If
          * the session has left the board since the car drew it, nothing plays and the controller
          * gets the documented failure, rather than reading a different session under that tap.
@@ -498,7 +498,7 @@ class CarMediaService : MediaLibraryService() {
                 // on a set or a prepare, and nothing outside this row's own play (TtsPlayer).
                 if (wanted != null && CarBrowse.isCall(wanted.mediaId)) {
                     if (lib == null) {
-                        result.setException(UnsupportedOperationException("That is not a Folio session"))
+                        result.setException(UnsupportedOperationException("That is not an Opagent session"))
                         return@launch
                     }
                     val item = CarBrowse.callItem(callSubtitle(), lib.art)
@@ -507,10 +507,10 @@ class CarMediaService : MediaLibraryService() {
                 }
                 val rootId = wanted?.let { CarBrowse.rootIdOf(it.mediaId) }
                 if (lib == null || wanted == null || rootId == null) {
-                    result.setException(UnsupportedOperationException("That is not a Folio session"))
+                    result.setException(UnsupportedOperationException("That is not an Opagent session"))
                     return@launch
                 }
-                // A play of one of Folio's sessions counts as activity whatever controller sent it.
+                // A play of one of Opagent's sessions counts as activity whatever controller sent it.
                 val snapshot = playSnapshot(lib)
                 val found = if (snapshot == null) null else findSession(snapshot, wanted.mediaId)
                 if (snapshot == null || found == null) {
@@ -576,7 +576,7 @@ class CarMediaService : MediaLibraryService() {
             return result
         }
 
-        /** The car's own request; never one from Folio itself, System UI, a headset or an assistant. */
+        /** The car's own request; never one from Opagent itself, System UI, a headset or an assistant. */
         private fun isCar(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean =
             !closed && car(session, controller)
     }
@@ -699,7 +699,7 @@ class CarMediaService : MediaLibraryService() {
         const val WINDOW_MS = 2L * 60L * 1000L
 
         /** The public version of the media notification: never a session's title. */
-        const val PUBLIC_TITLE = "Folio · reading a session"
+        const val PUBLIC_TITLE = "Opagent · reading a session"
 
         /** A tab reload this soon after our own announcement is its echo (brief aa-1i 1). */
         const val ECHO_MS = 3_000L
@@ -711,7 +711,7 @@ class CarMediaService : MediaLibraryService() {
  * declared `android:enabled="false"`, and this is the only thing that turns it on or off. Switching
  * it off first closes a running service (no new reads, speech stopped, the window shut, the read in
  * flight cancelled, the service stopped), then disables the component; the write is `DONT_KILL_APP`,
- * so switching never restarts Folio, and the session itself goes with the service's [onDestroy].
+ * so switching never restarts Opagent, and the session itself goes with the service's [onDestroy].
  */
 object CarMediaSwitch {
     /** The one component the switch owns. */
@@ -741,7 +741,7 @@ object CarMediaSwitch {
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
 
     /**
-     * Asks a running service to close (brief aa-1h E). The service runs in Folio's own process, so
+     * Asks a running service to close (brief aa-1h E). The service runs in Opagent's own process, so
      * the live instance is called directly; the intent is only the fallback for when no instance is
      * reachable. The component is disabled by the caller right after.
      */
@@ -761,7 +761,7 @@ object CarMediaSwitch {
         live?.let { service -> service.reopen() }
     }
 
-    /** Turns the media app on or off; DONT_KILL_APP keeps Folio running through the change. */
+    /** Turns the media app on or off; DONT_KILL_APP keeps Opagent running through the change. */
     fun setEnabled(context: Context, enabled: Boolean) {
         context.packageManager.setComponentEnabledSetting(
             COMPONENT,

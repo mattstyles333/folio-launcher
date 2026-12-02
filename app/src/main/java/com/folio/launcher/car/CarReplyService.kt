@@ -92,7 +92,7 @@ class CarReplyService : Service() {
 
     /**
      * Records what was heard, then posts the conversation again with the owner's own message and
-     * "Folio heard: …": the update is what ends the car's spinner, and the new line is what it reads.
+     * "Opagent heard: …": the update is what ends the car's spinner, and the new line is what it reads.
      */
     private suspend fun reply(spoken: String?) {
         if (spoken == null) return

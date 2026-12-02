@@ -222,7 +222,7 @@ fun CarBoard(
     }
 
     // The page's read: the existing peek, opened for the page that is showing and closed on leaving.
-    // Stopping Folio closes it too (HomeViewModel.onStarted), so it is opened again on the next start.
+    // Stopping Opagent closes it too (HomeViewModel.onStarted), so it is opened again on the next start.
     // A refused password reads nothing and pages nowhere (note 6).
     val openPeekNow = rememberUpdatedState(onOpenPeek)
     val closePeekNow = rememberUpdatedState(onClosePeek)

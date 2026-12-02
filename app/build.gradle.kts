@@ -49,8 +49,8 @@ android {
         applicationId = "com.folio.launcher"
         minSdk = 31
         targetSdk = 35
-        versionCode = 63
-        versionName = "2.6.6"
+        versionCode = 64
+        versionName = "2.6.7"
     }
 
     signingConfigs {

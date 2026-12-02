@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
 /**
- * Crash and error reporting for Folio, as OTLP logs (SigNoz or any OTLP/HTTP
+ * Crash and error reporting for Opagent, as OTLP logs (SigNoz or any OTLP/HTTP
  * collector). No content, ever: callers pass event names and safe attributes (codes, enum
  * reasons, durations, counts, booleans), and everything passes through [Scrub].
  *

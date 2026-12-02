@@ -863,7 +863,7 @@ class UpdateController(context: Context) {
                     } else {
                         // The automatic install ends with the system killing this process: the
                         // sleep flag must be on disk before that, not left to the activity's stop
-                        // (which may not have been delivered yet). Only when Folio's home was the
+                        // (which may not have been delivered yet). Only when Opagent's home was the
                         // started screen; another app in front writes nothing.
                         if (trigger == UpdateTrigger.Auto && HomeInFront.homeStarted) {
                             HomeInFront.markSleepingInFront(app)

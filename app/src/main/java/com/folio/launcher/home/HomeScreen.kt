@@ -124,7 +124,7 @@ fun HomeScreen(
     onSearchRoute: (SearchRoute, String) -> Unit = { _, _ -> },
     /** Swipe down on idle: the notification shade, unless a test listens in. */
     onExpandShade: (() -> Unit)? = null,
-    /** A held app's shortcuts for its menu (none unless Folio is Home); read off the main thread. */
+    /** A held app's shortcuts for its menu (none unless Opagent is Home); read off the main thread. */
     shortcuts: suspend (LaunchableApp) -> List<AppShortcut> = { emptyList() },
     onShortcut: (AppShortcut) -> Unit = {},
     /** A tap on the OpenCode rail: the peek card for that row's session (brief folio-7). */
@@ -537,7 +537,7 @@ fun HomeScreen(
                 !searchOpen &&
                 !askOpen &&
                 !pull.showing ->
-                "Tap so Folio can see what’s playing." to onMediaHint
+                "Tap so Opagent can see what’s playing." to onMediaHint
             else -> null
         }
         // The hint stacks under the clock: on the clock's own top anchor it covered the quote.

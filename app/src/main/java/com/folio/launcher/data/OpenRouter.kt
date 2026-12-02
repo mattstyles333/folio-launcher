@@ -195,7 +195,7 @@ class OpenRouter internal constructor(private val key: String, private val base:
             setRequestProperty("Authorization", "Bearer $key")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("HTTP-Referer", REFERER)
-            setRequestProperty("X-Title", "Folio")
+            setRequestProperty("X-Title", "Opagent")
         }
 
     companion object {

@@ -1,4 +1,4 @@
-# Folio — non-goals
+# Opagent — non-goals
 
 The full "do not add" list. The short form and its pointer are in `AGENTS.md`; this is the detail.
 
@@ -9,20 +9,21 @@ of its own — `androidx.car.app` templates need a Play install — so no templa
 (no `RECORD_AUDIO`, no voice search beyond the session's empty default). The media service
 (`car/CarMediaService.kt`) and the mediaPlayback foreground service it becomes while playing are the
 only media3 and foreground-service use allowed, the probe's `MessagingStyle` notification is the
-only notification Folio posts itself, and a session's title or text is never logged: outside Android
+only notification Opagent posts itself, and a session's title or text is never logged: outside Android
 Auto's own browse lists, the now-playing metadata and the media notification the system posts while
 it plays, session data goes nowhere, and the probe carries fixed test text only.
 
 - Widget host beyond the one "Call OpenCode" holds (brief aa-2: `car/CallButton.kt` hosts the
   OpenCode app's own Start-call widget, unattached and listening only while a press is in progress,
   and nothing is ever drawn on the home screen; `SYSTEM_ALERT_WINDOW` is declared for it and is what
-  lets a press from the car start the call, and it is the only overlay Folio asks for), icon packs,
-  news/feed, accounts, ads, network beyond Bing wallpaper, GitHub's releases API and Folio's own
+  lets a press from the car start the call, and it is the only overlay Opagent asks for), icon packs,
+  news/feed, accounts, ads, network beyond Bing wallpaper, GitHub's releases API and Opagent's own
   release APK (self-update only, Settings › Updates and its `update/` package), OpenRouter (Jev +
   DeepSeek, only with the user's own key), the user's own OpenCode server — only the https address
-  and password entered in Settings → OpenCode, plain-https GETs plus exactly two reply POSTs (a form
-  answer, a permission decision once or reject — never "always"), only when Send, Deny or a full
-  approve-hold is pressed on the peek card, with Basic auth — and the diagnostics endpoint baked in
+  and password entered in Settings → OpenCode, plain-https GETs plus exactly four POSTs (a form
+  answer, a permission decision once or reject — never "always" — a session create and its prompt),
+  only on a press: Send, Deny or a full approve-hold on the docket, or Ask's Send with OpenCode
+  chosen, with Basic auth — and the diagnostics endpoint baked in
   by release CI (`FOLIO_DIAGNOSTICS_URL`; crash reports, errors and start-up time only, no content,
   no keys; off via Settings › Advanced › Diagnostics).
 - Never write that URL in code, tests, docs or commits. Never build an API key or server credential
@@ -34,4 +35,4 @@ it plays, session data goes nowhere, and the probe carries fixed test text only.
   alone (no `*.ts.net` exception).
 - `ACCESS_NETWORK_STATE` is in the merged manifest because `androidx.media3:media3-common` declares
   it; it is kept deliberately (removing a library's own permission risks a SecurityException inside
-  media3) and Folio reads nothing from it.
+  media3) and Opagent reads nothing from it.

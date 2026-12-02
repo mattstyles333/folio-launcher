@@ -94,7 +94,7 @@ internal const val PASS_STALE_MS = 15_000L
 private val TicketPerforation = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
 
 /**
- * The whole home's one ticker (brief sh-2a): once a second while Folio is started and a waiting or
+ * The whole home's one ticker (brief sh-2a): once a second while Opagent is started and a waiting or
  * a running row is on show, otherwise once a minute. It is a [State] so nothing but the timer and
  * "last seen" texts reads it — the rows themselves never recompose on a tick.
  */

@@ -68,7 +68,7 @@ fun Onboarding(
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
             Column {
                 Text(
-                    "Folio",
+                    "Opagent",
                     color = PrintInk,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Light,
@@ -91,7 +91,7 @@ fun Onboarding(
                                 else -> "Choose a print."
                             }
                             OnboardingStep.Access ->
-                                "Find Folio in the next list, switch it on, press Back. Silent, ranking, then Spotify."
+                                "Find Opagent in the next list, switch it on, press Back. Silent, ranking, then Spotify."
                         },
                         color = PrintInk.copy(alpha = 0.58f),
                         fontSize = 16.sp,
@@ -191,7 +191,7 @@ fun Onboarding(
 
 private fun accessStatus(dnd: Boolean, usage: Boolean, media: Boolean): String {
     val mute = if (dnd) "Silent mutes the ringer" else "Silent needs Do Not Disturb"
-    val rank = if (usage) "Ranking uses your recent opens" else "Ranking starts from Folio until usage access"
+    val rank = if (usage) "Ranking uses your recent opens" else "Ranking starts from Opagent until usage access"
     val spotify = if (media) "Spotify can sit on the print" else "Spotify needs notification access"
     return "$mute. $rank. $spotify."
 }

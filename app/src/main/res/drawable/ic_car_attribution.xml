@@ -2,7 +2,7 @@
 <!--
     The attribution icon Android Auto draws where media content takes precedence, such as on a
     media card (developer.android.com/training/cars/media/configure-manifest#attribution-icon:
-    "This icon must be monochrome. We strongly recommend using a vector asset"), and Folio's own
+    "This icon must be monochrome. We strongly recommend using a vector asset"), and Opagent's own
     glyph beside a session in the lists. White strokes only: Android Auto tints it, and nothing in
     it is text, so the system's scrim over artwork can't hide a word.
 -->

@@ -81,7 +81,7 @@ internal fun ColumnScope.SettingsAdvancedPage(
     }
     Spacer(Modifier.height(12.dp))
     Text(
-        "Folio ${state.versionName} (${BuildConfig.VERSION_CODE})",
+        "Opagent ${state.versionName} (${BuildConfig.VERSION_CODE})",
         color = PrintInk.copy(alpha = 0.28f),
         fontSize = 12.sp,
     )

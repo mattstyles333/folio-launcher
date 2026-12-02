@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The "player" behind Folio's media session (brief aa-1, behaviour 5): Android's TextToSpeech
+ * The "player" behind Opagent's media session (brief aa-1, behaviour 5): Android's TextToSpeech
  * wrapped as a media3 [SimpleBasePlayer], which media3's maintainers support for exactly this
  * (github.com/androidx/media/issues/2166). Nothing is decoded and no `AudioTrack` is opened — the
  * text is spoken by the TTS engine — so this player owns the plumbing a real one would get from
@@ -45,7 +45,7 @@ import kotlinx.coroutines.withContext
  *   session from its beginning; a skip to a neighbour reads it even after an utterance ended.
  * - Focus is requested for the utterance ([AudioManager.AUDIOFOCUS_GAIN_TRANSIENT], media usage,
  *   speech content) so music pauses while a session is read, and abandoned when it ends. A focus
- *   loss stops the speech. Folio never sends a play command to another app.
+ *   loss stops the speech. Opagent never sends a play command to another app.
  * - An utterance that cannot be spoken (no engine, a rejected `speak`, nothing to read) ends the
  *   play cleanly and says [SessionSpeech.COULD_NOT_READ] on the now-playing line.
  */
@@ -508,7 +508,7 @@ class TtsPlayer(
 
     /**
      * Another app took the sound (a call, navigation): the reading stops rather than talking over
-     * it, and Folio doesn't take the focus back by itself.
+     * it, and Opagent doesn't take the focus back by itself.
      */
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {

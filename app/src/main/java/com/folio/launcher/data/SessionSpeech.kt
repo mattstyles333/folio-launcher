@@ -17,7 +17,7 @@ package com.folio.launcher.data
  */
 object SessionSpeech {
     /** The root's one line when there is no OpenCode to read (brief aa-1, behaviour 3). */
-    const val OFFLINE = "Open Folio on the phone: OpenCode is not connected"
+    const val OFFLINE = "Open Opagent on the phone: OpenCode is not connected"
 
     /** The now-playing card's album, so every session sits under one collection. */
     const val ALBUM = "OpenCode"

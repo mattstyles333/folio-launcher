@@ -23,7 +23,7 @@ val Context.folioPrefs by preferencesDataStore(name = "folio_prefs", corruptionH
 
 /**
  * A store file that can't be parsed (flash damage, say) starts over empty instead of throwing:
- * Folio is the home app, and an error escaping its state would crash it on every start.
+ * Opagent is the home app, and an error escaping its state would crash it on every start.
  */
 internal fun startOver(event: String) = ReplaceFileCorruptionHandler { e ->
     Telemetry.warn(event, null, mapOf("type" to (e.cause ?: e).javaClass.simpleName))
@@ -74,7 +74,7 @@ object CarTestFailure {
 
 /**
  * The last "Call OpenCode" attempt (brief aa-2): when it was tried, what the press did, and what
- * Folio did instead. Folio cannot see the call itself start, so [press] is only ever "the widget's
+ * Opagent did instead. Opagent cannot see the call itself start, so [press] is only ever "the widget's
  * own button was clicked"; the words in the row come from `CallPlan.result`. Kept across restarts.
  */
 @Serializable
@@ -110,7 +110,7 @@ data class Prefs(
     val bingDay: Int = -1,
     /** The last Bing prints, newest first (the current one too): a random pick stays away from them. */
     val recentBingIds: List<String> = emptyList(),
-    /** Your photos: the roll's files in Folio's own storage, in the order picked; empty when there's none. */
+    /** Your photos: the roll's files in Opagent's own storage, in the order picked; empty when there's none. */
     val rollFiles: List<String> = emptyList(),
     /** Position in [rollFiles] of the current print; -1 when it isn't one of your photos. */
     val rollAt: Int = -1,
@@ -149,13 +149,13 @@ data class Prefs(
     /** Settings › Car's last test message (brief car-0): the one notification Android Auto can take. */
     val carTest: CarTest = CarTest(),
     /**
-     * Settings › Car › "Android Auto app" (brief aa-1): whether Folio's media service is switched on
+     * Settings › Car › "Android Auto app" (brief aa-1): whether Opagent's media service is switched on
      * for Android Auto. Off by default; it mirrors the component's own enabled setting, which is
      * what Android Auto reads.
      */
     val androidAutoApp: Boolean = false,
     /**
-     * "Call OpenCode" (brief aa-2): the widget id Folio holds of the OpenCode app's own Start-call
+     * "Call OpenCode" (brief aa-2): the widget id Opagent holds of the OpenCode app's own Start-call
      * widget, 0 = nothing held. Only Settings › Car sets it, and Forget releases it.
      */
     val carCallWidget: Int = 0,

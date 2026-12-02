@@ -53,8 +53,8 @@ object CarProbe {
     const val REMOTE_INPUT_KEY = "car_reply"
 
     /** Who the test speaks as, and the one line it opens with: plain and short, it is read aloud. */
-    const val SENDER_NAME = "Folio test"
-    const val FIRST_TEXT = "This is Folio's car test. Reply with any short phrase."
+    const val SENDER_NAME = "Opagent test"
+    const val FIRST_TEXT = "This is Opagent's car test. Reply with any short phrase."
 
     /**
      * How long the row waits, so there is time to be parked and looking at the car screen. Ten
@@ -178,7 +178,7 @@ object CarProbe {
      * The test's notification: a [NotificationCompat.MessagingStyle] conversation from [SENDER_NAME],
      * with the reply Action (RemoteInput, semantic reply, no UI) and the mark-as-read Action
      * (semantic mark-as-read, no UI) the guide requires. After a reply the owner's own words and
-     * "Folio heard: …" join the thread, which is what ends the system's spinner and what the car
+     * "Opagent heard: …" join the thread, which is what ends the system's spinner and what the car
      * reads back.
      */
     fun build(context: Context, test: CarTest): Notification {
@@ -192,7 +192,7 @@ object CarProbe {
             .addMessage(FIRST_TEXT, sentAt, sender)
         if (test.reply.isNotEmpty() && test.replyAtMs > 0L) {
             style.addMessage(test.reply, test.replyAtMs, owner)
-            style.addMessage("Folio heard: ${test.reply}", test.replyAtMs, sender)
+            style.addMessage("Opagent heard: ${test.reply}", test.replyAtMs, sender)
         }
 
         return NotificationCompat.Builder(context, CHANNEL_ID)
@@ -267,7 +267,7 @@ object CarProbe {
         blockedReason(context)?.let { return it }
         channel(context)
         // Only this path cancels. The reply's re-post goes through [post] below, which never does:
-        // it belongs to the same run, later, and must leave the conversation (and its "Folio
+        // it belongs to the same run, later, and must leave the conversation (and its "Opagent
         // heard: …" line) in place.
         cancel(context)
         try {

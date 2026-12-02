@@ -48,7 +48,7 @@ interface PrintFiles {
 
     /**
      * Your photos: the photo at [uri], fitted to the print as [importFromUri] fits one, kept in
-     * Folio's own storage. Its name there, or null if it can't be read.
+     * Opagent's own storage. Its name there, or null if it can't be read.
      */
     suspend fun addToRoll(uri: Uri): String?
 
@@ -220,7 +220,7 @@ class PrintController(
     fun useSystem() = importLocal { repo.importSystem() }
 
     /**
-     * Settings › Your photos, in the order picked: each one fitted to the print and kept in Folio's
+     * Settings › Your photos, in the order picked: each one fitted to the print and kept in Opagent's
      * own storage (a picker URI lasts only as long as its grant), the first now the print. One that
      * can't be read is skipped and counted. Two or more are a roll, replacing the one before; a
      * single photo is a print of its own, as Choose photo makes.

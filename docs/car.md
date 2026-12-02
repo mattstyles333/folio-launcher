@@ -1,6 +1,6 @@
-# Folio — car
+# Opagent — car
 
-The car board on the phone, and Folio as an Android Auto media app: browse tabs, reading a session
+The car board on the phone, and Opagent as an Android Auto media app: browse tabs, reading a session
 aloud, the Call OpenCode button and the car test.
 
 ## Architecture
@@ -12,11 +12,11 @@ aloud, the Call OpenCode button and the car test.
 ### Car (Android Auto)
 
 - `car/CarProbe.kt` (brief car-0: the probe — one high-importance "Car" channel, one
-  `MessagingStyle` conversation from "Folio test", the reply Action with a single `RemoteInput`
+  `MessagingStyle` conversation from "Opagent test", the reply Action with a single `RemoteInput`
   (semantic reply, no UI, mutable `PendingIntent.getService`) and the mark-as-read Action (semantic
   mark-as-read, no UI, immutable), both as
   developer.android.com/training/cars/communication/notification-messaging requires; a reply posts
-  the conversation again with the owner's own message and "Folio heard: …", which is what ends the
+  the conversation again with the owner's own message and "Opagent heard: …", which is what ends the
   car's spinner) and `car/CarReplyService.kt` (the non-exported Service — never an Activity — that
   records the reply text and time, or the mark-as-read time, in `Prefs.carTest`).
 - `res/xml/automotive_app_desc.xml` declares `notification` and `media`, through the
@@ -34,7 +34,7 @@ aloud, the Call OpenCode button and the car test.
   ask capped at 5 s, the last list marked "(not live)" when a read fails or times out, a read only
   inside a request from an Android Auto controller
   (`MediaSession.isAutoCompanionController`/`isAutomotiveController` on the ControllerInfo the
-  callback was given — never System UI, Bluetooth, an assistant or Folio; a legacy MediaBrowser
+  callback was given — never System UI, Bluetooth, an assistant or Opagent; a legacy MediaBrowser
   browse never calls `onPostConnect`, so nothing depends on it), each such request opening a
   2-minute activity window during which one loop re-reads every 10 s and announces a tab whose list
   changed, the loop ending by itself when the window lapses, a snapshot younger than 5 s reused,
@@ -71,8 +71,8 @@ aloud, the Call OpenCode button and the car test.
 - Nothing of a session's content is logged (a failed read reports the existing content-free
   `opencode.error` event, never a title, text or URL); the only notification is the media
   notification media3 posts while a session plays, private on the lock screen with a neutral public
-  version ("Folio · reading a session"), and gone once the utterance ends or is stopped.
-- In Folio's bare safe mode the service is inert: no session, no library, no engine. The switch's
+  version ("Opagent · reading a session"), and gone once the utterance ends or is stopped.
+- In Opagent's bare safe mode the service is inert: no session, no library, no engine. The switch's
   Off asks a running service to stop (`stopEverything`) before disabling the component, and stays
   tappable when OpenCode is disconnected.
 - Settings › Advanced's test row is the only caller: no notification and no timer otherwise, and its
@@ -84,4 +84,6 @@ aloud, the Call OpenCode button and the car test.
   after checking the app permission and the Car channel both before the wait and at the post;
   anything else is stored as `CarTest.failure` and said in words (`Models.carTestLine`). The service
   handles reply and mark-as-read on one queue in arrival order and stops only after it drains.
-- Not seen on a device: the owner's parked check is the first proof.
+- Not seen in a car, as of 2.6.7, for any of it: the car board, the Android Auto media app's lists
+  and reading, Call OpenCode and the car test have not run in a car. The owner's parked check is
+  the first proof.
