@@ -59,9 +59,8 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   tick), so the release is on time.
 - The switch between the two is one 300 ms cross-fade of home's own content — the ground, the clock
   slot with the quote or the Pulse Rail, and the pass — in the house's develop easing, or an instant
-  swap under Remove animations (or power saving). Nothing else is choreographed; the side that is
-  leaving takes no press, the switch waits while the sheet is off its rest (so a drag on the pass
-  always ends in a settle), and search, Ask, Settings and an open docket carry on over it.
+  swap under Remove animations (or power saving). Nothing else is choreographed; the sheet, search,
+  Ask, Settings and an open docket carry on over it.
 - Sessions shapes the whole home in `home/SessionsHome.kt` (`home/PassLayout.kt` the fit and fixed
   row heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
   under the clock one counts line, then waiting (orange-edged tickets, oldest first), running (rows
