@@ -27,6 +27,7 @@ import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.FolioBuzz
 import com.folio.launcher.data.GoogleSearch
+import com.folio.launcher.data.HomeLink
 import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
@@ -2094,11 +2095,16 @@ class HomeViewModel(
         val homeStyle = prefs.resolvedHomeStyle()
         // Brief ip-1: the one decision the home reads. Live is a session waiting or running, and this
         // start's own board is trusted only once a read of it lands (brief ip-1f note 1). Brief
-        // folio-off-2: while the link isn't Ok that refusal goes — the held board as of its last read
+        // folio-off-2: while the link is down that refusal goes — the held board as of its last read
         // decides pass or photo (a waiting or running row, else the photograph), so a return offline
         // or to a server that isn't answering keeps what was on screen. A failed read never switches
-        // it, and with no board at all (a process restarted offline) it stays the photograph.
-        val heldBoard = openCode != OpenCodeLink.Ok && board != null
+        // it, and with no board at all (a process restarted offline) it stays the photograph. Brief
+        // folio-off-2b: "down" is the home's own label — Offline or NotAnswering, or no network at
+        // all — never a stale Unreachable carried onto a working network, where a return keeps the
+        // fresh rule and waits for this start's read.
+        val linkDown = app.connectivity.network.value == Net.None ||
+            homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
+        val heldBoard = linkDown && openCode != OpenCodeLink.Ok && board != null
         val fresh = presenceFresh && !heldBoard
         val live = !fresh && (sessionGroups.waiting.isNotEmpty() || sessionGroups.running.isNotEmpty())
         val presenceNow = presence.step(

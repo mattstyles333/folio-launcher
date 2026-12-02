@@ -57,9 +57,10 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   (its windows are judged at the moment it was read), and every look keeps it — the pass, the
   Sessions photo's rail, Print style's rail — until a read answers, a 401, or a new server or
   password. Pass or photograph then follows that held board as of its last read (a waiting or
-  running row; the photograph when there was none), and a return while it is down keeps whichever
-  it was, where a return with a working link still starts on the photo until this start's own read
-  lands (brief folio-off-2). `data/PassPresence.kt` is the rule, pure and taking values;
+  running row; the photograph when there was none), and a return while it is down — Offline or
+  NotAnswering, or no network — keeps whichever it was, where a return with a working link still
+  starts on the photo until this start's own read lands (brief folio-off-2). `data/PassPresence.kt`
+  is the rule, pure and taking values;
   `HomeViewModel.buildState` steps it once per rebuild and `HomeUiState.showPass` is the one flag
   home reads. A rebuild lands at least every 5 s while the activity is started (the presence tick),
   so the release is on time.
