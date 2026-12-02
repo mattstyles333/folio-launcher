@@ -7,9 +7,13 @@ package com.folio.launcher.data
  *
  * The subtitle is worded at read time (`waiting 7m`, `finished 12m ago`), because the car's list
  * does not tick; the next read words it again. The spoken text is the title, what the session is
- * asking, and what it last said, cleaned: fenced code is dropped as [CODE], links and file paths
- * become [LINK] and [FILE], markdown goes, and it stops at a sentence end around [MAX_SPOKEN]
- * characters. Secrets handed in are never spoken.
+ * asking, and what it last said.
+ *
+ * Every field goes through one cleaner, [clean], so nothing that is not speech reaches the car: a
+ * fenced block becomes [CODE], inline code its plain word (else [CODE]), URLs [LINK], Unix and
+ * Windows paths [FILE], any token longer than [MAX_TOKEN] characters [LONG], markdown goes, and the
+ * saved address and password are never spoken. The one utterance stops at a sentence end around
+ * [MAX_SPOKEN] characters.
  */
 object SessionSpeech {
     /** The root's one line when there is no OpenCode to read (brief aa-1, behaviour 3). */
@@ -27,19 +31,49 @@ object SessionSpeech {
     /** A path or a file name, said rather than spelled out. */
     const val FILE = "a file"
 
-    /** Roughly how much of a last message is spoken: it ends at a sentence, not the middle. */
+    /** A token too long to be anything but an id, a hash or a base64 blob. */
+    const val LONG = "a long value"
+
+    /** Roughly how much of one session is spoken: it ends at a sentence, not the middle. */
     const val MAX_SPOKEN = 900
 
-    /** A secret shorter than this is still redacted, but the redaction word is what is said. */
+    /** What the now-playing line says when the utterance could not be spoken. */
+    const val COULD_NOT_READ = "Couldn't read this aloud"
+
     private const val REDACTED = "hidden"
+
+    /** A token longer than this, with no space in it, is never read out. */
+    private const val MAX_TOKEN = 40
+
+    /**
+     * The one cleaner every spoken and shown field goes through: fenced blocks, inline code, URLs,
+     * paths and over-long tokens are said in words, markdown is stripped, [redact] strings (the
+     * saved address, its host, the password) are removed, and whitespace is collapsed to one line.
+     */
+    fun clean(text: String, redact: List<String> = emptyList()): String {
+        if (text.isEmpty()) return ""
+        var out = if (text.contains("```") || text.contains("~~~")) dropFences(text) else text
+        if (out.contains('`')) out = INLINE.replace(out) { match -> inlineWord(match.groupValues[1]) }
+        if (out.contains("://")) out = URL.replace(out, LINK)
+        out = WINDOWS.replace(out, FILE)
+        out = UNIX.replace(out, FILE)
+        out = PeekText.plain(out)
+        out = LONG_TOKEN.replace(out, LONG)
+        for (secret in redact) {
+            if (secret.isNotBlank()) out = out.replace(secret, REDACTED)
+        }
+        return SPACES.replace(out, " ").trim()
+    }
 
     /**
      * The line under a session's title in a tab: "project · asks: Add a test · waiting 7m",
      * "project · 2 questions · waiting 3m", "project · permission: bash · waiting 1m",
      * "project · running 12m · 4 agents", "project · finished 12m ago", "project · failed 3h ago".
      * A missing project or time simply leaves its part out. [nowMs] is the wall clock of the read.
+     * [redact] holds the saved server's address, its host and the password: the car shows this
+     * line, so none of them is ever in it either.
      */
-    fun subtitle(session: BoardSession, nowMs: Long): String {
+    fun subtitle(session: BoardSession, nowMs: Long, redact: List<String> = emptyList()): String {
         val parts = ArrayList<String>(3)
         session.project?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
         when (session.state) {
@@ -57,7 +91,8 @@ object SessionSpeech {
             SessionState.Failed ->
                 parts += "failed ${ago(SessionRules.ageMs(nowMs, session.finishedMs ?: session.sinceMs))}"
         }
-        return parts.joinToString(" · ")
+        // The headline is the session's own text: it goes through the same cleaner as speech.
+        return clean(parts.joinToString(" · "), redact)
     }
 
     /**
@@ -76,18 +111,17 @@ object SessionSpeech {
         redact: List<String> = emptyList(),
     ): String {
         val text = StringBuilder()
-        text.append(session.title.trim().ifEmpty { "Untitled" })
+        text.append(clean(session.title.trim().ifEmpty { "Untitled" }, redact))
         if (session.state == SessionState.NeedsYou) {
-            text.append(' ').append(askSpeech(asks))
+            text.append(' ').append(clean(askSpeech(asks), redact))
         }
-        text.append(" It last said: ").append(said(saidMarkdown, saidFailed))
-        // One utterance for the car: it ends at a sentence, so a long message never stops mid-word.
-        return clipToSentence(scrub(text.toString(), redact))
+        text.append(" It last said: ").append(clean(saidBody(saidMarkdown, saidFailed), redact))
+        return clipToSentence(SPACES.replace(text.toString(), " ").trim())
     }
 
-    /** The title alone, for a session whose peek couldn't be read. */
+    /** The title alone, cleaned the same way, for a session whose peek couldn't be read. */
     fun spokenTitle(session: BoardSession, redact: List<String> = emptyList()): String =
-        scrub(session.title.trim().ifEmpty { "Untitled" }, redact)
+        clean(session.title.trim().ifEmpty { "Untitled" }, redact)
 
     /** An age as a subtitle writes it: "7m", "1h 05m", "2d". */
     fun span(ageMs: Long): String {
@@ -137,7 +171,7 @@ object SessionSpeech {
     private fun askSpeech(asks: List<PeekAsk>): String {
         val first = asks.firstOrNull() ?: return "It is waiting for you."
         val head = if (first.kind == PeekAskKind.Permission) {
-            val action = first.title.trim()
+            val action = clean(first.title)
             if (action.isEmpty()) "It wants permission." else "It wants permission for $action."
         } else {
             val options = first.fields.flatMap { field ->
@@ -146,8 +180,8 @@ object SessionSpeech {
                 } else {
                     listOfNotNull(field.title.takeIf { it.isNotBlank() })
                 }
-            }.map { it.trim() }.filter { it.isNotEmpty() }
-            val header = first.title.trim()
+            }.map { clean(it) }.filter { it.isNotEmpty() }
+            val header = clean(first.title)
             buildString {
                 append(if (header.isEmpty()) "It asks a question." else sentence("It asks: $header"))
                 if (options.isNotEmpty()) {
@@ -162,21 +196,29 @@ object SessionSpeech {
     }
 
     /** The last message, cleaned to what can be read aloud in a car. */
-    private fun said(markdown: String, failed: Boolean): String {
+    private fun saidBody(markdown: String, failed: Boolean): String {
         if (failed) return "it couldn't be read."
         if (markdown.isBlank()) return "nothing yet."
-        val body = if (markdown.contains("```") || markdown.contains("~~~")) dropFences(markdown) else markdown
-        var text = PeekText.plain(body)
-        if (text.contains("://")) text = URL.replace(text, LINK)
-        text = PATH.replace(text, FILE)
-        text = FILE_NAME.replace(text, FILE)
-        text = SPACES.replace(text, " ").trim()
-        if (text.isEmpty()) return "nothing that can be read aloud."
-        return text
+        return markdown
     }
 
     /**
-     * [markdown] with each fenced block replaced by one [CODE] word. A block opens on a line whose
+     * Inline code is said as its word when it is one (a number, an option, a short name), and as
+     * [CODE] when it is an expression, a path or anything else that is not a word.
+     */
+    private fun inlineWord(code: String): String =
+        if (PLAIN_WORD.matches(code.trim())) code.trim() else "code"
+
+    /**
+     * [text] with a full stop of its own, unless it already ends in one (or a question or a bang).
+     */
+    private fun sentence(text: String): String = when (text.lastOrNull()) {
+        null, '.', '?', '!' -> text
+        else -> "$text."
+    }
+
+    /**
+     * [markdown] with each fenced block replaced by one [CODE] phrase. A block opens on a line whose
      * first non-space run is three or more of ` or ~ (an info string may follow) and closes on a
      * line of the same character at least as long as the opening run; an unterminated block runs to
      * the end.
@@ -220,22 +262,6 @@ object SessionSpeech {
         return cut.trimEnd() + "…"
     }
 
-    /** [text] with a full stop of its own, unless it already ends in one (or a question or a bang). */
-    private fun sentence(text: String): String = when (text.lastOrNull()) {
-        null, '.', '?', '!' -> text
-        else -> "$text."
-    }
-
-    /** The text with every secret it was handed taken out, never spoken. */
-    private fun scrub(text: String, redact: List<String>): String {
-        var out = text
-        for (secret in redact) {
-            if (secret.isBlank()) continue
-            out = out.replace(secret, REDACTED)
-        }
-        return SPACES.replace(out, " ").trim()
-    }
-
     private fun ordinal(index: Int): String = when (index) {
         0 -> "one"
         1 -> "two"
@@ -265,15 +291,13 @@ object SessionSpeech {
     }
 
     // Bounded runs only: no pattern here walks an unbounded line more than once.
-    private val URL = Regex("(?:https?|ftp)://[^\\s<>()\\[\\]]{1,500}")
-    private val PATH = Regex("(?<![\\w./-])(?:~|/)[\\w.@%+-]{0,120}(?:/[\\w.@%+-]{1,120})+/?")
-
-    private val FILE_NAME = Regex(
-        "(?<![\\w.])[\\w-]{1,80}(?:\\.[\\w-]{1,40})*\\." +
-            "(?:kt|kts|java|xml|json|md|txt|gradle|toml|ya?ml|sh|py|js|ts|tsx|rs|go|c|h|cpp|sql|" +
-            "apk|png|jpe?g|webp|svg|pdf|log|properties)\\b",
-        RegexOption.IGNORE_CASE,
-    )
-
+    private val INLINE = Regex("`([^`\\n]{1,200})`")
+    private val PLAIN_WORD = Regex("[\\p{L}\\p{N}_-]{1,40}")
+    private val URL = Regex("""[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^\s<>()\[\]]{1,500}""")
+    // "C:\Users\me" and "\\server\share", but never inside a word.
+    private val WINDOWS = Regex("""(?<![\w])(?:[A-Za-z]:\\|\\\\)[^\s<>"|?*]{0,300}""")
+    // "/tmp", "/srv/app/x.kt", not "and/or" and not the "//" of a URL (already replaced above).
+    private val UNIX = Regex("""(?<![\w./@-])/[\w.@%+-]{1,120}(?:/[\w.@%+-]{1,120})*""")
+    private val LONG_TOKEN = Regex("""\S{41,}""")
     private val SPACES = Regex("[\\s\\u00A0]+")
 }

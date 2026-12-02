@@ -34,9 +34,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * on screen, this one only while a car is connected, and both are read-only GETs against the
  * owner's own server, so running both at once costs one extra set of reads and nothing else.
  *
- * Nothing here reads unless a controller asked or the 10 s refresh is running: the service owns
- * that timer and stops it when the last controller goes. Every value it needs comes from the saved
- * address and password in `Prefs`; nothing of a session is ever logged.
+ * Every snapshot remembers the address and password it came from ([Snapshot.identity]): a change of
+ * either drops it, and the read in flight with it, so a row from one server is never read or
+ * played with another's client. Nothing here reads unless a controller asked or the 10 s refresh is
+ * running: the service owns that timer and stops it when the last controller goes. Nothing of a
+ * session's content is logged.
  */
 class CarLibrary(private val context: Context) {
     private val prefsStore = PrefsStore(context)
@@ -48,6 +50,9 @@ class CarLibrary(private val context: Context) {
 
     /** The read in flight, if any: a second caller waits on it instead of starting another tick. */
     private var inFlight: Deferred<SessionFetch>? = null
+
+    /** Which saved server the read in flight belongs to: a changed pair cancels it. */
+    private var inFlightIdentity: String? = null
 
     /** The last board the car was shown, live or not. */
     @Volatile
@@ -79,47 +84,57 @@ class CarLibrary(private val context: Context) {
      * [live] is false when the read timed out or failed and this is the list from before; the tab
      * titles say so. [connected] is false when there is no address or password, or the server
      * refused the password: then the root is the one line telling the owner to open Folio.
+     * [identity] is the saved server this list was read from (see [serverIdentity]).
      */
     data class Snapshot(
         val groups: SessionGroups = SessionGroups(),
         val live: Boolean = false,
         val connected: Boolean = false,
         val atElapsedMs: Long = 0L,
+        val identity: String = "",
+        /** The saved address, host and password: never on the car's screen or in a spoken word. */
+        val redact: List<String> = emptyList(),
     ) {
         /** Every session the tabs hold, in tab order. */
         fun all(): List<BoardSession> =
             groups.waiting + groups.running + groups.finished
     }
 
-    /** The board for the car: the last read while it is fresh, else one new read (at most 5 s). */
+    /** The board for the car, from the saved server as it is now. */
     suspend fun board(force: Boolean = false): Snapshot {
-        val current = last
+        val prefs = prefs()
+        if (prefs == null) {
+            return Snapshot(live = false, connected = false, atElapsedMs = SystemClock.elapsedRealtime())
+        }
+        return board(prefs, force)
+    }
+
+    /**
+     * The board for the car, read from exactly [prefs]: the last read while it is fresh and from the
+     * same server, else one new read (at most 5 s). A list from another address or password is
+     * never handed back.
+     */
+    suspend fun board(prefs: Prefs, force: Boolean = false): Snapshot {
+        val identity = serverIdentity(prefs)
         val now = SystemClock.elapsedRealtime()
+        val current = last?.takeIf { it.identity == identity }
         if (!force && current != null && now - current.atElapsedMs < CarBrowse.FRESH_MS) return current
         return lock.withLock {
-            val again = last
+            val again = last?.takeIf { it.identity == identity }
             if (!force && again != null && SystemClock.elapsedRealtime() - again.atElapsedMs < CarBrowse.FRESH_MS) {
                 return again
             }
-            read()
+            read(prefs, identity)
         }
     }
 
     /** One read, off the calling thread; a stale list is handed back marked not live. */
-    private suspend fun read(): Snapshot {
+    private suspend fun read(prefs: Prefs, identity: String): Snapshot {
         val at = SystemClock.elapsedRealtime()
-        val prefs = try {
-            prefsStore.data.first()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // A prefs read that failed is no configuration, not a crash in the car.
-            return Snapshot(live = false, connected = false, atElapsedMs = at).also { last = it }
-        }
         if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
-            return Snapshot(live = false, connected = false, atElapsedMs = at).also { last = it }
+            return Snapshot(live = false, connected = false, atElapsedMs = at, identity = identity).also { last = it }
         }
-        val fetched = fetch(prefs)
+        val fetched = fetch(prefs, identity)
         val board = fetched?.board
         if (fetched?.link == OpenCodeLink.Ok && board != null) {
             val groups = SessionRules.groups(
@@ -129,14 +144,24 @@ class CarLibrary(private val context: Context) {
                 baselineMs = prefs.openCodeSeenBaseline,
                 more = board.more,
             )
-            return Snapshot(groups = groups, live = true, connected = true, atElapsedMs = at).also { last = it }
+            return Snapshot(
+                groups = groups,
+                live = true,
+                connected = true,
+                atElapsedMs = at,
+                identity = identity,
+                redact = secrets(prefs),
+            ).also { last = it }
         }
         if (fetched?.link == OpenCodeLink.Unauthorized) {
             // The password was refused: the car says to open Folio, as the home's rows do.
-            return Snapshot(live = false, connected = false, atElapsedMs = at).also { last = it }
+            return Snapshot(live = false, connected = false, atElapsedMs = at, identity = identity).also { last = it }
         }
-        // Unreachable or still on its way: keep the last list, and say on the tabs it isn't live.
-        val stale = (last ?: Snapshot(connected = true)).copy(live = false, atElapsedMs = at)
+        // Unreachable or still on its way: keep this server's last list, and say on the tabs it
+        // isn't live. Another server's list is never reused.
+        val previous = last?.takeIf { it.identity == identity }
+        val stale = (previous ?: Snapshot(connected = true, identity = identity))
+            .copy(live = false, atElapsedMs = at)
         last = stale
         return stale
     }
@@ -146,16 +171,22 @@ class CarLibrary(private val context: Context) {
      * cancelled tick would leave the client's own caches half-written, so a slow one finishes in
      * the background and the caller gets the stale list.
      */
-    private suspend fun fetch(prefs: Prefs): SessionFetch? {
-        val job = startFetch(prefs)
+    private suspend fun fetch(prefs: Prefs, identity: String): SessionFetch? {
+        val job = startFetch(prefs, identity)
         return withTimeoutOrNull(READ_TIMEOUT_MS) { job.await() }
     }
 
-    private fun startFetch(prefs: Prefs): Deferred<SessionFetch> {
-        inFlight?.takeIf { !it.isCompleted }?.let { return it }
+    private fun startFetch(prefs: Prefs, identity: String): Deferred<SessionFetch> {
+        val running = inFlight
+        if (running != null && !running.isCompleted && inFlightIdentity == identity) return running
+        // The saved server changed: the old read's answer belongs to a server this card no longer is.
+        if (running != null && inFlightIdentity != identity) running.cancel()
         val reader = clientFor(prefs)
         val times = prefs.openCodeAskTimes
-        return scope.async { reader.fetch(times) }.also { inFlight = it }
+        return scope.async { reader.fetch(times) }.also {
+            inFlight = it
+            inFlightIdentity = identity
+        }
     }
 
     private fun clientFor(prefs: Prefs): OpenCodeClient {
@@ -169,21 +200,22 @@ class CarLibrary(private val context: Context) {
 
     /**
      * The words for one playable media id (behaviour 5): the session's title, what it is asking, and
-     * what it last said, from the existing three-GET peek, cleaned by [SessionSpeech]. Never a
-     * password or the server's address, which are scrubbed from what it says.
+     * what it last said, from the existing three-GET peek, cleaned by [SessionSpeech]. Browse and
+     * play read the same saved server: the board comes from the same [Prefs] this read used, and
+     * the peek from the client for it. Never a password or the server's address, which are scrubbed
+     * from what it says.
      */
     suspend fun textFor(mediaId: String): String {
         val rootId = CarBrowse.rootIdOf(mediaId) ?: return SessionSpeech.OFFLINE
-        val snapshot = board()
+        val prefs = prefs()
+        if (prefs == null) {
+            // The saved address couldn't be read at all: the title, cleaned, and nothing else.
+            val known = last?.all()?.firstOrNull { it.rootId == rootId } ?: return SessionSpeech.OFFLINE
+            return SessionSpeech.spokenTitle(known)
+        }
+        val snapshot = board(prefs)
         val session = snapshot.all().firstOrNull { it.rootId == rootId }
             ?: return SessionSpeech.OFFLINE
-        val prefs = try {
-            prefsStore.data.first()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return SessionSpeech.spokenTitle(session)
-        }
         val redact = secrets(prefs)
         if (!snapshot.connected) return SessionSpeech.spokenTitle(session, redact)
         val peek = try {
@@ -220,9 +252,19 @@ class CarLibrary(private val context: Context) {
             .filter { it.isNotEmpty() }
     }
 
+    private suspend fun prefs(): Prefs? = try {
+        prefsStore.data.first()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // A prefs read that failed is no configuration, not a crash in the car.
+        null
+    }
+
     fun close() {
         inFlight?.cancel()
         inFlight = null
+        inFlightIdentity = null
         client = null
         scope.cancel()
     }
@@ -230,5 +272,12 @@ class CarLibrary(private val context: Context) {
     private companion object {
         /** The car waits this long for one read before being shown the last list (behaviour 4). */
         const val READ_TIMEOUT_MS = 5_000L
+
+        /**
+         * Which saved server a snapshot came from: the address as the client normalises it, and the
+         * password, so a change of either is a different server.
+         */
+        fun serverIdentity(prefs: Prefs): String =
+            prefs.openCodeUrl.trim().trimEnd('/') + '\u0000' + prefs.openCodePassword
     }
 }

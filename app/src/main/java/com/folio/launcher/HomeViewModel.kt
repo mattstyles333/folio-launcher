@@ -552,13 +552,22 @@ class HomeViewModel(
     }
 
     /**
-     * Settings › Car › "Android Auto app" (brief aa-1): one flag and one component. The component is
-     * what Android Auto reads — the media service is declared `android:enabled="false"` — and it is
-     * flipped with DONT_KILL_APP, so nothing here restarts Folio. The row draws the stored flag.
+     * Settings › Car › "Android Auto app" (briefs aa-1, aa-1f note 6): one flag and one component.
+     * The component is what Android Auto reads — the media service is declared
+     * `android:enabled="false"` — and it is flipped with DONT_KILL_APP, so nothing here restarts
+     * Folio. Off first asks a running service to stop (release the session, stop the speech and the
+     * reads, stopSelf), then disables it; on is refused while OpenCode isn't configured, and the
+     * row says "Connect OpenCode first". The row draws the stored flag.
      */
     fun setAndroidAutoApp(enabled: Boolean) {
-        CarMediaSwitch.setEnabled(app, enabled)
-        viewModelScope.launch { prefsStore.update { it.copy(androidAutoApp = enabled) } }
+        viewModelScope.launch {
+            val saved = prefsStore.data.first()
+            val configured = saved.openCodeUrl.isNotEmpty() && saved.openCodePassword.isNotEmpty()
+            if (enabled && !configured) return@launch
+            if (!enabled) CarMediaSwitch.requestStop(app)
+            CarMediaSwitch.setEnabled(app, enabled)
+            prefsStore.update { it.copy(androidAutoApp = enabled) }
+        }
     }
 
     /**

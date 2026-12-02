@@ -277,18 +277,22 @@ fun SettingsScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 8.dp),
             )
+            // Always tappable (brief aa-1f note 6): off must work even after OpenCode was
+            // disconnected, and switching on without it is refused where the row already says why.
             SwitchRow(
                 "Android Auto app",
-                if (state.openCodeLink == OpenCodeLink.NotSet) {
-                    "Connect OpenCode first"
-                } else {
-                    // What Android Auto needs before it lists a sideloaded media app (brief aa-1).
-                    "Needs Android Auto > Developer settings > Unknown sources. " +
-                        "Reconnect the car after switching on."
+                when {
+                    state.openCodeLink == OpenCodeLink.NotSet && state.androidAutoApp ->
+                        "On, but OpenCode isn't connected. Tap to switch it off."
+                    state.openCodeLink == OpenCodeLink.NotSet -> "Connect OpenCode first"
+                    else ->
+                        // What Android Auto needs before it lists a sideloaded media app (brief aa-1).
+                        "Needs Android Auto > Developer settings > Unknown sources. " +
+                            "Reconnect the car after switching on."
                 },
                 state.androidAutoApp,
                 state.accent,
-                enabled = state.openCodeLink != OpenCodeLink.NotSet,
+                enabled = true,
                 tag = "androidAutoApp",
                 onChange = onAndroidAutoApp,
             )

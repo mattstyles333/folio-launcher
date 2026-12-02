@@ -87,6 +87,7 @@ object CarBrowse {
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle("Folio")
+                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
                 .setArtworkUri(art.session)
@@ -112,6 +113,7 @@ object CarBrowse {
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(title)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
                     .setIsBrowsable(true)
                     .setIsPlayable(false)
                     .setArtworkUri(art.tab(tab))
@@ -126,11 +128,24 @@ object CarBrowse {
         groups: SessionGroups,
         nowMs: Long,
         art: CarArtwork,
+        redact: List<String> = emptyList(),
     ): List<MediaItem> {
         val sessions = sessions(tab, groups)
         if (sessions.isEmpty()) return listOf(empty(art))
-        return sessions.map { session -> sessionItem(tab, session, nowMs, art) }
+        return sessions.map { session -> sessionItem(tab, session, nowMs, art, redact) }
     }
+
+    /**
+     * One tab's queue for playback: its sessions only, never the "Nothing here" placeholder, in the
+     * board's order. A skip walks this list; a tab with no sessions queues nothing.
+     */
+    fun queue(
+        tab: CarTab,
+        groups: SessionGroups,
+        nowMs: Long,
+        art: CarArtwork,
+        redact: List<String> = emptyList(),
+    ): List<MediaItem> = sessions(tab, groups).map { session -> sessionItem(tab, session, nowMs, art, redact) }
 
     /** The sessions one tab lists, in the order [SessionGroups] already sorted them. */
     fun sessions(tab: CarTab, groups: SessionGroups): List<BoardSession> = when (tab) {
@@ -143,14 +158,21 @@ object CarBrowse {
      * One session as the car lists and plays it: the title, the one subtitle line
      * ([SessionSpeech.subtitle]) as the artist, "OpenCode" as the album, and the monochrome glyph.
      */
-    fun sessionItem(tab: CarTab, session: BoardSession, nowMs: Long, art: CarArtwork): MediaItem =
+    fun sessionItem(
+        tab: CarTab,
+        session: BoardSession,
+        nowMs: Long,
+        art: CarArtwork,
+        redact: List<String> = emptyList(),
+    ): MediaItem =
         MediaItem.Builder()
             .setMediaId(sessionId(tab, session.rootId))
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(session.title)
-                    .setArtist(SessionSpeech.subtitle(session, nowMs))
+                    .setArtist(SessionSpeech.subtitle(session, nowMs, redact))
                     .setAlbumTitle(SessionSpeech.ALBUM)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
                     .setArtworkUri(art.session)
@@ -173,6 +195,7 @@ object CarBrowse {
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(SessionSpeech.OFFLINE)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
                 .setArtworkUri(art.session)
@@ -185,6 +208,7 @@ object CarBrowse {
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(EMPTY)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
                 .setArtworkUri(art.session)

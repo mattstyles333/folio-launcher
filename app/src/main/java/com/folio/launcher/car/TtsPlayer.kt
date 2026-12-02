@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
+import com.folio.launcher.data.SessionSpeech
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.atomic.AtomicLong
@@ -29,14 +30,20 @@ import kotlinx.coroutines.withContext
  * text is spoken by the TTS engine — so this player owns the plumbing a real one would get from
  * ExoPlayer: the playlist, play/pause, next/previous as item moves, and audio focus.
  *
+ * Every command it advertises has a handler here (see [COMMANDS]): the car sets, adds, removes,
+ * moves and replaces items, and none of those may fall through to a default that throws on the
+ * launcher's looper.
+ *
  * - The playlist is the tab the car played from; next/previous move to the neighbouring session
  *   and speak it, and at the end of an utterance playback stops (no auto-advance).
- * - No seeking is advertised: a session has no position to scrub, so there is no progress bar and
- *   [handleSeek] only ever moves between items. Play after a pause starts the same session from its
- *   beginning.
+ * - No seeking inside a session is advertised: a session has no position to scrub, so there is no
+ *   progress bar and [handleSeek] only ever moves between items. Play after a pause starts the same
+ *   session from its beginning; a skip to a neighbour reads it even after an utterance ended.
  * - Focus is requested for the utterance ([AudioManager.AUDIOFOCUS_GAIN_TRANSIENT], media usage,
  *   speech content) so music pauses while a session is read, and abandoned when it ends. A focus
  *   loss stops the speech. Folio never sends a play command to another app.
+ * - An utterance that cannot be spoken (no engine, a rejected `speak`, nothing to read) ends the
+ *   play cleanly and says [SessionSpeech.COULD_NOT_READ] on the now-playing line.
  */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class TtsPlayer(
@@ -56,6 +63,9 @@ class TtsPlayer(
     private var playbackState = Player.STATE_IDLE
     private var loading = false
     private var released = false
+
+    /** The one line the now-playing metadata shows instead of the subtitle (a failed utterance). */
+    private var notice = ""
 
     /** The TTS engine is built on the first utterance, so the service starts fast when the car binds. */
     private var engine: TextToSpeech? = null
@@ -79,8 +89,16 @@ class TtsPlayer(
             .setIsLoading(loading)
         if (items.isEmpty()) return builder.build()
         val playlist = items.mapIndexed { index, item ->
+            // A failed utterance shows its one line where the subtitle would be.
+            val shown = if (index == currentIndex && notice.isNotEmpty()) {
+                item.buildUpon()
+                    .setMediaMetadata(item.mediaMetadata.buildUpon().setArtist(notice).build())
+                    .build()
+            } else {
+                item
+            }
             MediaItemData.Builder("$index:${item.mediaId}")
-                .setMediaItem(item)
+                .setMediaItem(shown)
                 // A session has no length: live-style, no position, and never seekable.
                 .setDurationUs(C.TIME_UNSET)
                 .setIsSeekable(false)
@@ -102,8 +120,54 @@ class TtsPlayer(
         items = mediaItems.toList()
         currentIndex = if (startIndex in items.indices) startIndex else 0
         stopSpeech()
+        notice = ""
         playbackState = if (items.isEmpty()) Player.STATE_IDLE else Player.STATE_READY
         if (playWhenReady && items.isNotEmpty()) startSpeaking()
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleAddMediaItems(index: Int, mediaItems: MutableList<MediaItem>): ListenableFuture<*> {
+        val at = index.coerceIn(0, items.size)
+        items = items.toMutableList().also { it.addAll(at, mediaItems) }
+        // An insertion before the current item shifts it along; the item itself is unchanged.
+        if (at <= currentIndex && mediaItems.isNotEmpty()) currentIndex += mediaItems.size
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
+        val from = fromIndex.coerceIn(0, items.size)
+        val to = toIndex.coerceIn(from, items.size)
+        val removingCurrent = currentIndex in from until to
+        items = items.filterIndexed { index, _ -> index < from || index >= to }
+        if (removingCurrent) {
+            stopSpeech()
+            notice = ""
+            playbackState = if (items.isEmpty()) Player.STATE_IDLE else Player.STATE_READY
+            currentIndex = currentIndex.coerceIn(0, maxOf(0, items.lastIndex))
+        } else if (from < currentIndex) {
+            currentIndex = (currentIndex - (to - from)).coerceIn(0, maxOf(0, items.lastIndex))
+        }
+        invalidateState()
+        return Futures.immediateVoidFuture()
+    }
+
+    /** Replacing is an add and a remove (media3's own default calls the two above). */
+    override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> {
+        val from = fromIndex.coerceIn(0, items.size)
+        val to = toIndex.coerceIn(from, items.size)
+        val to2 = newIndex.coerceIn(0, items.size - (to - from))
+        val current = items.getOrNull(currentIndex)
+        val moved = items.toMutableList()
+        val block = moved.subList(from, to).toList()
+        moved.subList(from, to).clear()
+        moved.addAll(to2, block)
+        items = moved
+        // Follow the item that was playing, wherever the move put it.
+        currentIndex = current?.let { playing -> items.indexOfFirst { it.mediaId == playing.mediaId } }
+            ?.takeIf { it >= 0 }
+            ?: currentIndex.coerceIn(0, maxOf(0, items.lastIndex))
         invalidateState()
         return Futures.immediateVoidFuture()
     }
@@ -138,20 +202,22 @@ class TtsPlayer(
         } else {
             mediaItemIndex.coerceIn(0, items.lastIndex)
         }
-        // Only item moves exist here; a position inside a session is not a thing to seek to.
-        if (next == currentIndex && positionMs != 0L && positionMs != C.TIME_UNSET) {
-            return Futures.immediateVoidFuture()
-        }
+        // A skip with no neighbour does nothing; a skip inside a session isn't a thing to seek to.
+        if (next == currentIndex) return Futures.immediateVoidFuture()
         currentIndex = next
         stopSpeech()
+        notice = ""
         playbackState = Player.STATE_READY
-        if (playWhenReady) startSpeaking()
+        // A skip is an explicit "read that one", whether or not the last utterance had ended.
+        playWhenReady = true
+        startSpeaking()
         invalidateState()
         return Futures.immediateVoidFuture()
     }
 
     override fun handleStop(): ListenableFuture<*> {
         stopSpeech()
+        notice = ""
         playWhenReady = false
         playbackState = Player.STATE_IDLE
         invalidateState()
@@ -169,6 +235,7 @@ class TtsPlayer(
         engineReady = false
         pending = null
         items = emptyList()
+        notice = ""
         playWhenReady = false
         playbackState = Player.STATE_IDLE
         return Futures.immediateVoidFuture()
@@ -180,6 +247,7 @@ class TtsPlayer(
         if (!playWhenReady || released) return
         if (speakingIndex == currentIndex) return
         speakingIndex = currentIndex
+        notice = ""
         loading = true
         playbackState = Player.STATE_BUFFERING
         invalidateState()
@@ -205,12 +273,12 @@ class TtsPlayer(
     /** One utterance: focus, then the engine (built on first use). */
     private fun say(text: String) {
         if (text.isBlank()) {
-            finishUtterance()
+            finish(SessionSpeech.COULD_NOT_READ)
             return
         }
         val speech = engine()
         if (speech == null) {
-            finishUtterance()
+            finish(SessionSpeech.COULD_NOT_READ)
             return
         }
         if (!engineReady) {
@@ -219,29 +287,38 @@ class TtsPlayer(
         }
         pending = null
         if (!requestFocus()) {
-            finishUtterance()
+            // Another app holds the sound: end quietly rather than talk over it.
+            finish("")
             return
         }
         currentUtterance = "folio-${utteranceSeq.incrementAndGet()}"
-        speech.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance)
+        val result = speech.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance)
+        if (result == TextToSpeech.ERROR) {
+            // No utterance callback will come for a rejected speak: end it here.
+            finish(SessionSpeech.COULD_NOT_READ)
+        }
     }
 
     private fun engine(): TextToSpeech? {
         engine?.let { return it }
-        lateinit var created: TextToSpeech
-        created = TextToSpeech(context) { status ->
-            engineReady = status == TextToSpeech.SUCCESS
-            if (!engineReady) {
+        val created = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engineReady = true
+                engine?.setOnUtteranceProgressListener(progress)
+                val text = pending
                 pending = null
-                finishUtterance()
-                invalidateState()
-                return@TextToSpeech
-            }
-            engine?.setOnUtteranceProgressListener(progress)
-            val text = pending
-            pending = null
-            if (text != null && playWhenReady) {
-                say(text)
+                if (text != null && playWhenReady) {
+                    say(text)
+                    invalidateState()
+                }
+            } else {
+                // A failed engine is dropped, so a later play starts a new one (a voice engine
+                // installed or enabled since then works) instead of waiting on a dead object.
+                engineReady = false
+                pending = null
+                engine?.shutdown()
+                engine = null
+                finish(SessionSpeech.COULD_NOT_READ)
                 invalidateState()
             }
         }
@@ -254,16 +331,22 @@ class TtsPlayer(
         if (utteranceId == null || utteranceId != currentUtterance) return
         scope.launch(Dispatchers.Main) {
             if (utteranceId != currentUtterance) return@launch
-            finishUtterance()
+            finish("")
             invalidateState()
         }
     }
 
-    private fun finishUtterance() {
+    /**
+     * The utterance is over: nothing is playing, so a skip from the car still works (the playlist
+     * stays) but nothing is pretending to play. [STATE_IDLE] is also what takes the media
+     * notification away (the service sets SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER).
+     */
+    private fun finish(line: String) {
+        notice = line
         loading = false
         speakingIndex = -1
         playWhenReady = false
-        playbackState = if (items.isEmpty()) Player.STATE_IDLE else Player.STATE_ENDED
+        playbackState = Player.STATE_IDLE
         abandonFocus()
     }
 
@@ -331,8 +414,15 @@ class TtsPlayer(
             .build()
 
         /**
-         * Everything the car needs and nothing to scrub with: no `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM`
-         * and no `COMMAND_SEEK_TO_MEDIA_ITEM` (behaviour 5), so no progress bar and no seek.
+         * The whole command set and its handler: `PLAY_PAUSE` → [handleSetPlayWhenReady],
+         * `PREPARE` → [handlePrepare], `STOP` → [handleStop], `SET_MEDIA_ITEM` and
+         * `CHANGE_MEDIA_ITEMS` → [handleSetMediaItems] (set), [handleAddMediaItems] (add),
+         * [handleRemoveMediaItems] (remove/replace) and [handleMoveMediaItems] (move),
+         * `SEEK_TO_NEXT_MEDIA_ITEM`, `SEEK_TO_PREVIOUS_MEDIA_ITEM`, `SEEK_TO_NEXT` and
+         * `SEEK_TO_PREVIOUS` → [handleSeek], `RELEASE` → [handleRelease]. `GET_CURRENT_MEDIA_ITEM`,
+         * `GET_METADATA`, `GET_TIMELINE` and `GET_AUDIO_ATTRIBUTES` are answered from [getState].
+         * Nothing else is advertised — in particular no position seek — so no advertised command
+         * can reach a default handler that throws.
          */
         val COMMANDS: Player.Commands = Player.Commands.Builder()
             .addAll(
