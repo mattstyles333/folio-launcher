@@ -1360,6 +1360,7 @@ class HomeViewModel(
                             peek = peek.copy(
                                 project = data.project,
                                 said = data.said,
+                                saidMarkdown = data.saidMarkdown,
                                 saidFailed = data.saidFailed,
                                 asks = data.asks,
                                 asksFailed = data.asksFailed,
