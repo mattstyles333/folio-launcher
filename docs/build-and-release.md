@@ -5,8 +5,9 @@ Toolchain, signing, the release build's constraints, and the tag flow that ships
 ## Build
 
 ```bash
-export JAVA_HOME="${JAVA_HOME:-$(mise where java 2>/dev/null || echo "$HOME/.local/opt/jdk-17")}"
-export ANDROID_HOME="${ANDROID_HOME:-$([ -d "$HOME/Android/Sdk" ] && echo "$HOME/Android/Sdk" || echo "$HOME/.android-sdk")}"
+[ -n "${JAVA_HOME:-}" ] || { jdk=$(mise where java 2>/dev/null) || jdk=; [ -z "$jdk" ] && [ -x "$HOME/.local/opt/jdk-17/bin/java" ] && jdk="$HOME/.local/opt/jdk-17"; export JAVA_HOME="$jdk"; }
+[ -n "${ANDROID_HOME:-}" ] || ANDROID_HOME="${ANDROID_SDK_ROOT:-$([ -d "$HOME/Android/Sdk" ] && echo "$HOME/Android/Sdk" || echo "$HOME/.android-sdk")}"
+export ANDROID_HOME
 ./gradlew :app:compileDebugKotlin :app:lintDebug assembleDebug assembleRelease
 ```
 
