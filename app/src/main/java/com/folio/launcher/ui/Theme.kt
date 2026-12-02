@@ -148,6 +148,111 @@ val PassAskStyle = TextStyle(
 )
 
 /**
+ * The docket's paper (brief pk-1): a step lighter than the home's own ground, so the sheet laid over
+ * the pass reads as paper on it rather than a dialog box floating above it. It is in the VoidBlack
+ * family, never a grey of its own.
+ */
+val DocketPaper = Color(0xFF15171B)
+
+/**
+ * A docket's words: the pass's own scale, never smaller than 12 sp, because the sheet is read at
+ * arm's length with one thumb on it. Only the sizes change; the families and the ink stay the pass's.
+ */
+
+/** A session's name in a docket: serif, two lines at most. */
+val DocketTitleStyle = TextStyle(
+    fontFamily = FontFamily.Serif,
+    fontWeight = FontWeight.Normal,
+    fontSize = 20.sp,
+    lineHeight = 26.sp,
+    platformStyle = CrispText,
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both,
+    ),
+)
+
+/** What a session last said: the reading size, with a little more room between the lines. */
+val DocketReadStyle = TextStyle(
+    fontFamily = FontFamily.Serif,
+    fontWeight = FontWeight.Normal,
+    fontSize = 16.sp,
+    lineHeight = 24.sp,
+    platformStyle = CrispText,
+)
+
+/** The docket's section labels (ASKS, LAST SAID) and its question marks: small caps, wide tracking. */
+val DocketCapsStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 12.sp,
+    letterSpacing = 1.8.sp,
+    platformStyle = CrispText,
+)
+
+/** A docket's number and a question's "1 of 2 · ✓": the pass's Monospace, so a timer never jumps. */
+val DocketMetaStyle = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontWeight = FontWeight.Medium,
+    fontSize = 12.sp,
+    letterSpacing = 0.2.sp,
+    platformStyle = CrispText,
+)
+
+/** A question's header, and an ask's title: the sheet's own words for what it wants. */
+val DocketLabelStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 15.sp,
+    platformStyle = CrispText,
+)
+
+/** An ask's title: the same weight, a shade larger, so a form reads as a block of its own. */
+val DocketAskTitleStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 16.sp,
+    platformStyle = CrispText,
+)
+
+/** An option row's label, and the words in a typed answer's field. */
+val DocketOptionStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Normal,
+    fontSize = 15.sp,
+    lineHeight = 20.sp,
+    platformStyle = CrispText,
+)
+
+/** The quiet lines: a description, a notice, "Couldn't read that session." */
+val DocketSmallStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Normal,
+    fontSize = 13.sp,
+    lineHeight = 18.sp,
+    platformStyle = CrispText,
+)
+
+/** A permission's command or message: Monospace, wrapped, never ellipsised. */
+val DocketMonoStyle = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontWeight = FontWeight.Normal,
+    fontSize = 12.sp,
+    lineHeight = 17.sp,
+    platformStyle = CrispText,
+)
+
+/** The action bar's slabs: Send, Deny, Open in OpenCode, Hold to approve once. */
+val DocketButtonStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 15.sp,
+    lineHeight = 18.sp,
+    letterSpacing = 0.3.sp,
+    platformStyle = CrispText,
+)
+
+/**
  * The car board's one scale (brief cb-1): every size below is multiplied by it, so the board can be
  * tuned for a different car screen in one place. Nothing it draws is smaller than 18 sp.
  */
