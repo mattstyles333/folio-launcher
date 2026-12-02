@@ -1,0 +1,234 @@
+# Folio — home
+
+The print and the Sessions home: the panel it is laid out on, what is on screen, what a gesture does,
+and what is drawn where.
+
+## Layout target
+
+Primary device is a **Galaxy S23** on Android 14+ (One UI): 6.1" 1080×2340 (19.5:9), ~425 ppi,
+centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
+
+- Use `WindowInsets.safeDrawing` (cutout + bars), not raw percentages of another panel.
+
+- Clock sits just under the status/cutout band. Idle has no ringer chrome — long-press the print.
+
+- Bing fetch uses the real `DisplayMetrics` size plus the parallax bleed (the print: 1166×2527 on
+  the S23's 1080×2340), never a hardcoded size. Ask Bing for its portrait crop of the UHD master at
+  the print's size first (`_UHD.jpg&w=W&h=H&rs=1&c=4&qlt=90`, about 0.6–0.8 MB instead of the
+  original's 3.6 MB), and keep it only when its header reads exactly W×H (`BingImage.isPrintCrop`).
+  Otherwise the UHD original is next: crop a portrait window and shrink it to the print only when
+  it's larger. A smaller window (Bing's 997×2160 UHD strip on the S23) stays as decoded, and the
+  GPU's crop stretches it once (`CoverCrop.shrinks`). Do not prefer Bing's 1080×1920 file.
+
+- Portrait only, except the car board (Settings › Car): a landscape, large-type board of the
+  OpenCode sessions made to be mirrored onto a car screen, which pages itself and restores portrait
+  on every way out. Prefer 120 Hz when the panel offers it.
+
+- Parallax is a few millimetres and must unregister on pause. It holds still (centred) under Remove
+  animations or Power saving (checked on resume), and holds its offset while a develop or overlay
+  has it off.
+
+## Architecture
+
+| Area | Where |
+|---|---|
+| Home composition | `home/HomeScreen.kt` |
+| Print + ringer grades | `home/WallpaperLayer.kt` (full colour / 50% sat / grey) |
+| Rail + pull-up sheet | `home/Rail.kt`, `home/Sheet.kt`, `recents/ExpandingDock.kt` — finger-tracked sheet, LazyGrid of every app |
+| App shortcuts | `data/AppShortcuts.kt` (`AppShortcut`; `AppShortcuts.pick`: enabled only, manifest first, then dynamic, each by the app's rank, four at most). `AppRepository.shortcuts` / `startShortcut`: `LauncherApps.getShortcuts` (MATCH_MANIFEST \| MATCH_DYNAMIC, the held icon's own activity) only while `hasShortcutHostPermission()` (Folio is Home); every call in `runCatching`, because a role lost mid-call or a locked user throws. Read off the main thread on each long-press (`HomeViewModel.shortcuts`), no cache. Menu UI: `home/AppMenu.kt` (`AppMenuOverlay`, hosted by `HomeScreen` above search; anchored to the held icon through `MenuAnchor`; VoidBlack card; icons at 24 dp in the ringer's grade). |
+| Ringer develop | Long-press print — `GradeReveal` circular clip in `home/WallpaperLayer.kt` |
+| Onboarding | Role → Bing auto-fetch → one Allow walk (DND, usage, then notification access for Spotify). All skippable. The walk is `onboarding/AccessWalk.kt`, driven by `HomeViewModel` (survives process death); the activity only opens the Settings screen it's asked for. Set as Home (onboarding or Settings) opens the system's Home app settings when the role request comes back refused within 500 ms, i.e. without its dialog ("Don't ask again"). |
+| Bing prints | `data/BingClient.kt` (archive, parallel, cached on disk per day; Bing's print-size crop first), `data/PrintController.kt` (first / daily / next / previous / local photo / Your photos), `data/WallpaperRepository.kt` (region-decodes only the portrait crop; a picked photo is stored as its cover window at print size, `CoverCrop.coverSize`; Your photos live in `files/roll/`). Prefs store the Bing identity (`bingId`; the last ten in `recentBingIds`), never a list position. The roll is stored as file names and positions (`rollFiles`; `rollAt` / `rollPrevAt`, swapped by Previous print as `bingId` / `bingPrevId` are; `rollDay`), never a picker URI. |
+| Quotes | `assets/quotes.json` + `data/QuoteBank.kt` — one line per day, salt++ on Bing. With a key, `data/QuoteFit.kt`: Jev picks from a 60-quote shortlist (headed by the plain daily pick) the one that suits the new Bing print's title + credit line; the bank index is stored as `quoteFit` in the same prefs write as `bingId` (and swapped with `quotePrevFit` on Previous print), so print and quote change together. Local photos and Your photos keep the plain daily pick (no Jev fit, no salt++). |
+| Now playing / charge | `data/DeviceSignals.kt`, `home/PlaybackStrip.kt`. Charge hairline is a full oval around the clock. |
+
+### Home styles
+
+- `Sessions` or `Print`, one switch, stored in Prefs and chosen in Settings › Home (brief sh-3): the
+  stored choice while OpenCode is configured, else Sessions once it is, and always Print while it
+  isn't (`Prefs.resolvedHomeStyle`, `data/PrefsStore.kt`).
+- Print is the photograph.
+- Sessions shapes the whole home in `home/SessionsHome.kt` (`home/PassLayout.kt` the fit and fixed
+  row heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
+  under the clock one counts line, then waiting (orange-edged tickets, oldest first), running (rows
+  with a travelling fill), finished (compact rows), and home never scrolls.
+- When crowded, finished gives way first, then running, waiting last; a "+N more" row opens that
+  board, the only part that scrolls. One fixed orange (`PassOrange`, `ui/Theme.kt`) means only
+  "answer me".
+- Motion: nothing moves on first load or with nothing live; a ticket drops in, a band laps a running
+  row, a count splits its flap, an answered ticket tears off, a link down freezes the pass; all of
+  it in draw, no composition reads.
+- The Pulse Rail (`home/SessionRail.kt`) and the print with its photo machinery (Bing, the roll, the
+  parallax sensor, the caption) are Print style only, so double-tap and "Next print" do nothing in
+  Sessions while triple-tap Ask, the ringer hold, the swipes and the sheet all stay.
+
+### State owner, prefs and the ringer policy
+
+- `HomeViewModel` is the only state owner; it composes `PrintController` for the print and
+  `Ranking.fillRail` for the rail. `AppRepository` (which also reloads labels on a language or
+  density change), `RingerController` and `DeviceSignals` are started once in `FolioApp.onCreate`
+  and never stopped by an activity going away.
+- System usage is re-read on resume at most once a minute (at once when access is granted).
+- Silent stashes the user's own DND policy in `folio_dnd` SharedPreferences before writing its
+  alarms+media policy, and restores it when Folio's DND ends (Sound/Vibrate, or DND turned off
+  elsewhere — checked on every ringer/DND broadcast and on resume, so it survives process death).
+  Vibrate keeps the ring level there too (committed before the ring is zeroed); Sound puts it back
+  when the ring reads lower (stock Android unmutes a zeroed ring at one step). The level is
+  forgotten once the phone reads Sound: after a Sound that took, or when the volume keys or Quick
+  Settings got there first (checked on every ringer/DND broadcast and on resume).
+- A Sound the system refused keeps it.
+- The look reads the DND policy in force (`consolidatedNotificationPolicy`, every active mode
+  merged) and is Silent when nothing that rings gets through (calls, repeat callers, messages,
+  conversations); policy-changed broadcasts refresh it.
+- On Android 15+ (targetSdk 35) the platform scopes an app's policy to an implicit per-app rule, so
+  the global policy is safe there; the stash is what protects Android 12–14 (the S23 is on 14+, so
+  on 14 it matters).
+- Setting the ringer to normal/vibrate always exits DND (platform behaviour).
+- Prefs are a single JSON blob in DataStore (`PrefsStore`). A store file that can't be parsed starts
+  over empty instead of crashing Home; a blob this build can't wholly read keeps every field that
+  still reads, and the blob itself is kept as `prefs_json_bad` (removed with the Jev key).
+
+## Touch contracts
+
+### The app sheet, the grid and the rail
+
+- Swipe up on wallpaper/rail: app sheet follows the finger (layout/draw only — do not read
+  `SheetPull.px` in composition).
+- Three rests — closed, peek (~two rows of most-used, thumb zone), full. A swipe from idle lands on
+  peek (one the system takes over for Home or Recents settles closed); a second pull or a drag past
+  peek opens the full grid, which then scrolls.
+- The grid is most-used first (habit score, last use within 30 days only as a tie-break), then
+  unused A–Z in the phone's language. Pull down from the top of the grid to the peek; a hard fling
+  down closes. Back steps full → peek → closed; on the idle print Back does nothing.
+- Home (or the home gesture) from Folio's Settings returns to the print. Other home screens are
+  hidden from the grid and the rail (search still finds them) via `HomeApps`; Settings' FallbackHome
+  doesn't make Settings one.
+- With usage access, recent system opens (arrivals in an app, read from activity resumes as far back
+  as Android keeps them: about ten days, as Settings › Better ranking says) are the record, so
+  Folio's own stamp isn't added on top of a launch the system logged. Back-to-back resumes of one
+  app (a splash screen, then its main one) are one open; Folio's own resume in between starts a new
+  one. On Android 15+ the system hands over only the resumes. Folio's own launches fill in for apps
+  the system didn't log, for older days, and since the last read. Without it, only launches from
+  Folio.
+- An app paused by an app timer, Focus mode or an admin is drawn faded; a tap on it shows the
+  system's "App paused" and isn't an open.
+
+### Icons, the long-press menu and hiding
+
+- Swipe an icon right (rail or drawer) to hide that package from the home screen. Settings → Hidden
+  apps to unhide. Search still finds hidden apps.
+- Long-press a sheet or search icon: a small menu by the icon (just above it, or below when the top
+  is too near; clear of the bars and the keyboard) with up to four of the app's own shortcuts
+  (manifest ones first, then dynamic ones, each by the app's rank, enabled only), then App info as
+  the last row. App info is alone when the app has none or Folio isn't Home, since only the Home app
+  may read shortcuts.
+- A tap on a shortcut starts it and counts as an open of that app (Folio's own launch, as a tap on
+  its icon), and closes the menu, search and the sheet. App info leaves the sheet or search as it
+  was. A touch off the menu as it lifts (it reaches nothing underneath; one the system takes, an
+  edge Back or Home swipe, is left to that Back or Home, so a Back swipe closes only the menu), Back
+  (before the sheet's or search's own), Home, typing a new search, or the sheet or search going away
+  closes it.
+- A drag never opens it: the sheet, the grid or swipe-to-hide taking the finger cancels the hold,
+  and so does a press that travels past touch slop any other way (a slow slide left, a pull that
+  leans sideways first). Tap, swipe-to-hide and drags are unchanged. Rail long-press is still pin
+  (it buzzes when the hold registers; a roll under touch slop as the finger lifts is still a hold);
+  dragging reorders, following the finger in right-to-left layouts too.
+
+### Swipe down
+
+- Swipe down (idle): Android notification shade, not search. A press that travels past four touch
+  slops, any way, is a drag and never a long-press, so a slow pull never also cycles the ringer
+  (whichever way its first few dp leaned).
+
+### The print's swipes
+
+- Swipe left on the idle print: open the chosen AI app. Swipe right: Google Search. Icon swipe-right
+  still hides.
+- A flick short of the 18% swipe counts only with 48 dp of travel its way, so backing out of a half
+  swipe right never counts as a swipe left. A swipe that starts in the print's outer ~30 dp on
+  either side (the system Back strips under gesture navigation) is system Back, not a print swipe:
+  Folio claims no gesture exclusion there, and Back on the idle print does nothing.
+
+### Bing prints and Your photos
+
+- Double-tap print: next Bing + next quote; on Your photos, the next of them (round again after the
+  last; no caption, and the quote stays the day's).
+- Bing archive is idx 0 and 7 (Bing serves nothing new past idx=7) across the local market, en-GB
+  and en-US — roughly 15–30 unique UHD prints, picked at random, never the current or previous one,
+  and none of the last ten while unseen ones remain.
+- The first print (and onboarding's Today's Bing print) is today's: the local market's newest. First
+  unlock after midnight quietly fetches a new Bing if the current print is Bing, or shows the next
+  of Your photos, offline, if it is one of them (a single local photo stays). Caption fades after
+  two seconds.
+- Settings → Previous print restores the one before; a Bing or one of Your photos brought back
+  counts as today's print (and the roll goes on from it). Choose photo, Your photos and Previous
+  print wait for a print change already on its way instead of being dropped; a second Previous tap
+  while one is on its way does nothing, so a double tap doesn't swap back.
+- A photo that can't be read says so where it was picked (Settings › Choose photo, Settings › Your
+  photos, or onboarding).
+
+- Settings › Your photos: the system photo picker (`PickMultipleVisualMedia`, images only, up to 30,
+  numbered in the order picked where the picker can). Google Photos is in it when it's the picker's
+  cloud app. Each photo is decoded and cut as Choose photo's is (upright, shrunk to just cover the
+  print, only its cover window kept, JPEG q92) into `files/roll/`; picker URIs are never kept.
+- Progress and the outcome show under the row until the print next changes ("Adding 3 of 12…",
+  "Added 11 photos, 1 couldn't be read"); a photo that can't be read is skipped.
+- Two or more photos are a roll, which becomes the print (the first, today). One alone is a print of
+  its own, as Choose photo makes.
+- Settings › Bing print leaves the roll for Bing (while on the roll the row says "Back to Bing's
+  prints"). Previous print can still go back to it; once neither the print nor the previous one is
+  from the roll (after the next daily Bing, say), its files are deleted.
+- Choose photo replaces the roll. A new roll deletes the old one's files, and an import a kill cut
+  short is tidied on start.
+
+### Charge oval
+
+- Plug in: hairline oval around the clock. Green on Sound. At 100% the oval is closed. Same oval
+  when unplugged and charge is 15% or below (PrintInk, not green).
+
+### Now playing
+
+- Now playing on home is prev / play / next above the rail, always visible — no album art. Skip
+  glyphs are thin strokes in PrintInk with a hard shadow.
+- Tap play to pause anything under way (buffering or skipping too), to resume a paused player, or to
+  start Spotify if nothing is playing: Spotify's own session plays when Folio can see one, otherwise
+  Folio sends Spotify its play button and opens it; never a system-wide PLAY, which could resume
+  another app. Long-press opens the player's own screen (Spotify when there is no player), with
+  Android 14+'s opt-in to start it from the background.
+- Prefer Spotify if several sessions are active. Never mirrored in right-to-left languages. Once the
+  sheet rises over the faded strip, taps there are the sheet's.
+
+### Clock
+
+- Clock tap does nothing. Clock long-press → Settings → Choose photo for a local print. With
+  Settings › Show clock off, the clock keeps its slot, invisible, and its long-press (there it is
+  Settings, not the ringer); TalkBack finds it there as Settings.
+
+### The ringer hold
+
+- Long-press the print, the quote or the session rail: cycle Sound → Vibrate → Silent (applies the
+  real ringer immediately, then the print develops). Vibrate buzzes. Hardware ringer still drives
+  the look.
+- Silent mutes calls and notifications, not media. Silent without DND access shows a hint; a Silent
+  the system refused that way keeps its look and hint only until the ringer moves. Long-press the
+  clock is Settings, not the ringer.
+
+### Quote and clock type
+
+- Quote sits above the clock: 16sp serif, up to three lines, PrintInk, hard drop shadow (1.2 dp, no
+  blur). Clock and date use the same ink and shadow so they read on the print. Clock cluster is not
+  rasterized while idle. The date keeps the house order in English ("Thursday, August 27") and the
+  language's own order elsewhere. The Silent and now-playing hints sit under the clock cluster,
+  never over the quote.
+
+### Accessibility
+
+- TalkBack, Switch Access and Voice Access get home's gestures as accessibility actions; no touch
+  changes for them.
+- The print (idle, sheet closed): Next print, Set ringer to …, Ask …, Open Settings. Search: tap,
+  and hold = Ask. Play/pause and the skips are labelled buttons; hold play = Open player.
+- Each rail or sheet icon is one stop: Open, Pin (rail) or Shortcuts (sheet: the long-press menu,
+  whose rows are buttons named by their labels, App info last; the menu announces the app's name as
+  its pane title), Hide from home. A search result's hold is Shortcuts too. No icon actions while
+  onboarding, search, Ask or the pin picker covers the dock, and no playback strip under them; no
+  icon actions while an app's menu covers it either.
