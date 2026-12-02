@@ -344,10 +344,14 @@ class CarMediaService : MediaLibraryService() {
      */
     private suspend fun pressCall() {
         if (closed) return
+        // The attempt's token is read before the Prefs read below (note 4): an Off, a Forget or a
+        // bare-mode start landing during that suspension then stops the attempt instead of being
+        // missed, because the token it carries is already the old one.
+        val mine = CallButton.token()
         val lib = library ?: return
         val widgetId = runCatching { store.data.first().carCallWidget }.getOrDefault(0)
         // Null: Off, Forget or a bare-mode start cancelled it while it waited.
-        CallButton.attempt(this, store, widgetId) ?: return
+        CallButton.attempt(this, store, widgetId, mine) ?: return
         val tabId = CarBrowse.tabId(CarTab.Call)
         if (seen.containsKey(tabId)) announce(tabId, callChildren(lib), live = true)
     }

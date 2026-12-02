@@ -265,12 +265,18 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestPermission(),
                 ) { granted -> viewModel.onNotificationPermissionResult(granted) }
 
+                // One "Hold" at a time (note 2): a second tap while one is in flight does nothing,
+                // so two ids can never be allocated and only one of them be settled.
+                var callSetupBusy by remember { mutableStateOf(false) }
+
                 // The platform's own consent screen for holding a widget (brief aa-2f note 2): the
                 // id was persisted (awaited) before this opened, and the result settles that same
                 // id — kept when it is bound, deleted otherwise. Nothing here reads the row.
                 val callBindLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult(),
                 ) { result ->
+                    // The setup attempt ended with the consent screen (note 2).
+                    callSetupBusy = false
                     viewModel.resolveCallConsent(result.resultCode == android.app.Activity.RESULT_OK)
                 }
                 val callScope = rememberCoroutineScope()
@@ -302,14 +308,18 @@ class MainActivity : ComponentActivity() {
                 }
 
                 /**
-                 * Hold (brief aa-2f notes 1, 2, 8): every step is wrapped, a stored id the widget
-                 * service no longer knows is released before a fresh one is allocated, the pending id
-                 * is written and awaited before the consent screen opens, and any id this attempt
-                 * allocated is released when it fails.
+                 * Hold (brief aa-2f notes 1, 2, 8): one attempt at a time, every step wrapped, a
+                 * stored id the widget service no longer knows is released before a fresh one is
+                 * allocated, the pending id is written and awaited before the consent screen opens,
+                 * and any id this attempt allocated is released when it fails.
                  */
                 fun holdCallButton() {
+                    if (callSetupBusy) return
+                    callSetupBusy = true
                     callScope.launch {
                         var allocated = 0
+                        // True once the consent screen has the attempt: its result clears the flag.
+                        var consentOpen = false
                         try {
                             val info = withContext(Dispatchers.IO) {
                                 CallButton.provider(this@MainActivity)
@@ -341,10 +351,14 @@ class MainActivity : ComponentActivity() {
                                 viewModel.callBound(id)
                             } else {
                                 callBindLauncher.launch(CallButton.bindIntent(id, info))
+                                consentOpen = true
                             }
                         } catch (e: Exception) {
                             if (allocated > 0) CallButton.forget(this@MainActivity, allocated)
                             viewModel.setCallError(CallPlan.setupError(e.javaClass.simpleName))
+                        } finally {
+                            // The attempt ends here unless the consent screen is now holding it.
+                            if (!consentOpen) callSetupBusy = false
                         }
                     }
                 }

@@ -140,8 +140,12 @@ object CallButton {
     }
 
     /** True when [widgetId] is bound to OpenCode's Start-call provider right now. */
-    fun held(context: Context, widgetId: Int): Boolean {
-        val provider = info(context, widgetId)?.provider ?: return false
+    fun held(context: Context, widgetId: Int): Boolean =
+        info(context, widgetId)?.let { isStartCall(it) } == true
+
+    /** Whether [info] is OpenCode's own Start-call widget and nothing else (notes 7 and 9 of aa-2). */
+    private fun isStartCall(info: AppWidgetProviderInfo): Boolean {
+        val provider = info.provider ?: return false
         return provider.packageName in OpenCodeApp.PACKAGES &&
             provider.className.endsWith(START_CALL_CLASS)
     }
@@ -188,11 +192,16 @@ object CallButton {
      * The one press path: press [widgetId]'s button, and — whenever the click did not go out — ask
      * OpenCode to open its last session instead. Records the result unless [cancelAttempts] ran.
      * Returns null when it was cancelled, so the caller announces nothing.
+     *
+     * [mine] is the [token] the caller read before its own first suspension (the car reads Prefs
+     * before calling this), so an Off, a Forget or a bare-mode start landing during that read still
+     * stops the attempt (note 4). Left out, it is read here, before this function's first suspension.
      */
     suspend fun attempt(
         context: Context,
         store: PrefsStore,
         widgetId: Int,
+        mine: Long = token(),
     ): CarCall? {
         if (!busy.compareAndSet(false, true)) {
             // One attempt at a time: the second tap presses nothing (note 3) — and says so only
@@ -202,7 +211,6 @@ object CallButton {
             return record
         }
         try {
-            val mine = token()
             if (!alive(mine, context)) return null
             val press = press(context, widgetId, mine)
             if (press == null) return null
@@ -229,6 +237,10 @@ object CallButton {
     suspend fun press(context: Context, widgetId: Int, mine: Long): CallPress? {
         if (widgetId <= 0) return CallPress.NotSetUp
         val info = info(context, widgetId) ?: return CallPress.NotSetUp
+        // The same provider check [held] makes (note 7): another widget of the same package, or one
+        // whose class OpenCode renamed, is never hosted or clicked — the row's own status then says
+        // "OpenCode's call button wasn't found: update Folio".
+        if (!isStartCall(info)) return CallPress.NotSetUp
         return withContext(Dispatchers.Main) {
             val appWidgetHost = host(context)
             try {

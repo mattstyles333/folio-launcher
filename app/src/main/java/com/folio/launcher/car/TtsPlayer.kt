@@ -170,6 +170,8 @@ class TtsPlayer(
     }
 
     override fun handleAddMediaItems(index: Int, mediaItems: MutableList<MediaItem>): ListenableFuture<*> {
+        // A playlist grew: whatever Call row was armed is no longer the whole timeline (note 5).
+        armed = null
         val at = index.coerceIn(0, items.size)
         items = items.toMutableList().also { it.addAll(at, mediaItems) }
         // An insertion before the current item shifts it along; the item itself is unchanged.
@@ -179,6 +181,7 @@ class TtsPlayer(
     }
 
     override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
+        armed = null
         val from = fromIndex.coerceIn(0, items.size)
         val to = toIndex.coerceIn(from, items.size)
         val removingCurrent = currentIndex in from until to
@@ -197,6 +200,7 @@ class TtsPlayer(
 
     /** Replacing is an add and a remove (media3's own default calls the two above). */
     override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> {
+        armed = null
         val from = fromIndex.coerceIn(0, items.size)
         val to = toIndex.coerceIn(from, items.size)
         val to2 = newIndex.coerceIn(0, items.size - (to - from))
@@ -223,7 +227,9 @@ class TtsPlayer(
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         val action = armed
-        if (playWhenReady && action != null) {
+        // The press needs the armed Call row *and* an empty timeline (note 5): "set Call, add a
+        // session, play" is a play of the session, never of the call.
+        if (playWhenReady && action != null && items.isEmpty()) {
             // The play of the Call row: press it on the player's own scope, then stay idle. Nothing
             // is spoken, no audio focus is taken and the timeline is empty, so media3 posts no
             // notification and never promotes the service (brief aa-2f note 6).
@@ -234,6 +240,8 @@ class TtsPlayer(
             scope.launch { call.press() }
             return Futures.immediateVoidFuture()
         }
+        // Any other play is not the Call row's: the arm goes with it (note 5).
+        armed = null
         this.playWhenReady = playWhenReady
         if (playWhenReady) {
             // Play after the end (or after a pause) reads the same session from its beginning.
