@@ -175,16 +175,16 @@ fun SessionPeekCard(
     onApprovePermission: (String, String) -> Unit = { _, _ -> },
 ) {
     val dismissNow = rememberUpdatedState(onDismiss)
-    val openedAt = remember(peek.openId) { SystemClock.uptimeMillis() }
+    val openedAt = remember(peek.token) { SystemClock.uptimeMillis() }
     // A list shift, or any change to what an ask shows, puts a different press under a finger
     // already coming down: the grace starts over. The key covers each ask's fingerprint, not just
     // its id (folio-8b note 4). The state object is the sheet's (one per open), so a gesture
     // detector holding it reads the current value at touch-down, not the one it was composed with.
     val askKeys = peek.asks.joinToString("\u0000") { ask -> ask.id + '\u0001' + PeekFingerprint.of(ask) }
-    val graceAt = remember(peek.openId) { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    val graceAt = remember(peek.token) { mutableLongStateOf(SystemClock.uptimeMillis()) }
     LaunchedEffect(askKeys) { graceAt.longValue = SystemClock.uptimeMillis() }
     val scroll = rememberScrollState()
-    var pull by remember(peek.openId) { mutableFloatStateOf(0f) }
+    var pull by remember(peek.token) { mutableFloatStateOf(0f) }
     val density = LocalDensity.current
     val dismissPx = with(density) { SheetDismissHeight.toPx() }
     // The slack a bottom has to be inside the window by, so a request is "read" at the very end of
@@ -194,19 +194,19 @@ fun SessionPeekCard(
     // The sheet's own visible window, written from layout for the reveal below and for "read it
     // first". Snapshot state, but read only outside composition (in effects and at press time), so
     // a measurement never asks composition to run again.
-    val window = remember(peek.openId) { CardWindow() }
+    val window = remember(peek.token) { CardWindow() }
     val focusManager = LocalFocusManager.current
     val allowed = rememberPassMotionAllowed()
     // The rise and the leave: a sheet that is already going when the card appears, and that slides
     // down when it stops being live, from wherever it is (brief pk-1f note 8). Under "Remove
     // animations" it is simply there and simply gone. Nothing else on the sheet animates.
-    val rise = remember(peek.openId) { Animatable(if (allowed.still) 0f else 1f) }
+    val rise = remember(peek.token) { Animatable(if (allowed.still) 0f else 1f) }
     // When the sheet came to rest: no control acts on a press that began before this plus the grace
     // (brief pk-1f note 3). While it is still rising the stamp is far away, so nothing acts at all.
-    val restAt = remember(peek.openId) {
+    val restAt = remember(peek.token) {
         mutableLongStateOf(if (allowed.still) SystemClock.uptimeMillis() else Long.MAX_VALUE)
     }
-    LaunchedEffect(peek.openId) {
+    LaunchedEffect(peek.token) {
         if (rise.value > 0f) rise.animateTo(0f, tween(RiseMs, easing = RiseEasing))
         restAt.longValue = SystemClock.uptimeMillis()
     }
@@ -227,7 +227,7 @@ fun SessionPeekCard(
     val armed = { atMs: Long ->
         live && atMs - maxOf(graceAt.longValue, restAt.longValue) >= ScrimTapGraceMs
     }
-    val connection = remember(scroll, dismissPx, peek.openId) {
+    val connection = remember(scroll, dismissPx, peek.token) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 // Downward with the text at its top: the sheet follows the finger, not the scroll.
@@ -381,7 +381,7 @@ fun SessionPeekCard(
                     ),
             ) {
                 GrabHandle(
-                    openId = peek.openId,
+                    openId = peek.token,
                     pull = { pull },
                     dismissPx = dismissPx,
                     dismissNow = dismissNow,
@@ -616,7 +616,7 @@ private class CardWindow {
  */
 @Composable
 private fun GrabHandle(
-    openId: String,
+    openId: Long,
     pull: () -> Float,
     dismissPx: Float,
     dismissNow: State<() -> Unit>,
