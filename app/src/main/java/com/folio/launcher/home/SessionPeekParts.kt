@@ -4,9 +4,9 @@ import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +18,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,21 +39,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -97,6 +102,19 @@ private val RowShape = RoundedCornerShape(10.dp)
 private val ChosenInk = PrintInk
 
 /**
+ * What one press captured at touch-down (brief pk-1f note 2): the ask exactly as it was shown, the
+ * answer it would send, and the inputs that answer was built from. A slab builds this at its down,
+ * so a second finger changing a pick while the first is held can't change what is sent; the release
+ * compares the inputs with this snapshot and sends nothing if they moved.
+ */
+internal class PressSnapshot(
+    val display: PeekDisplay,
+    val answers: Map<Int, FieldInput> = emptyMap(),
+    /** The form's inputs, by question identity, as they were when the answer was built. */
+    val inputs: Map<String, FieldInput> = emptyMap(),
+)
+
+/**
  * One ask's state while the docket is open (brief pk-1): a pick per question identity, so the 5 s
  * refresh keeps it (folio-16f §2), and where each question sits, read at tap time to bring one into
  * view. Plain values written from layout, so measuring never asks for a recomposition.
@@ -104,19 +122,30 @@ private val ChosenInk = PrintInk
 internal class AskFormState {
     val inputs = mutableStateMapOf<String, FieldInput>()
     val where = mutableMapOf<Int, Pair<Float, Float>>()
+
+    /** The end of this ask's request in the sheet's content: where "Read it first" scrolls to. */
+    var requestBottom by mutableFloatStateOf(0f)
+
+    /**
+     * The whole request (its action, resources and message) has been inside the sheet's scroll
+     * window at least once since the ask last changed (brief pk-1f note 1). Only then may the
+     * approve slab act; until then it reads "Read it first".
+     */
+    var read by mutableStateOf(false)
 }
 
 /**
- * One ask and its words (briefs folio-8, folio-16 and pk-1). A question draws each field as its own
- * block — its number and tick, its header in ink, then its options as full-width rows (a multi-select
- * shows square marks, one choice round ones), a full-width box for a typed answer, Yes and No as two
- * rows. A permission keeps its whole action, resources and message in Monospace. Any ask the sheet
- * can't answer faithfully (hidden fields, `when`, `external`, a number, an unknown shape) shows its
- * fields read-only and the line "Answer this one in OpenCode."
+ * One ask and its words (briefs folio-8, folio-16, pk-1 and pk-1f). A question draws each field as
+ * its own block — its number and tick, its header in ink, then its options as full-width rows (a
+ * multi-select shows square marks, one choice round ones), a full-width box for a typed answer, Yes
+ * and No as two rows. A permission keeps its whole action, resources and message in Monospace. Any
+ * ask the sheet can't answer faithfully (hidden fields, `when`, `external`, a number, an unknown
+ * shape) shows its fields read-only and the line "Answer this one in OpenCode."
  *
  * [inlineActions] is true for an ask after the first: the sheet pins the first ask's controls in its
  * action bar, so every further ask carries the same bar under its own block — every ask the card
- * could answer before is still answerable.
+ * could answer before is still answerable. [onImeSend] is the keyboard's Send for this ask, the same
+ * single-snapshot path the slab takes.
  */
 @Composable
 internal fun AskBlock(
@@ -135,51 +164,73 @@ internal fun AskBlock(
     onReveal: (Float, Float) -> Unit,
     contentAt: (Float) -> Float,
     onScrollTo: (Int) -> Unit,
+    onReadFirst: () -> Unit,
+    onImeSend: () -> Unit,
+    onFieldFocus: (Int, Boolean) -> Unit,
 ) {
     val shown = ask.display()
     Column(Modifier.fillMaxWidth()) {
-        Text(ask.title, style = DocketAskTitleStyle, color = PrintInk)
-        when (shown.kind) {
-            PeekAskKind.Question -> {
-                if (!shown.answerable) {
-                    // A form Folio doesn't fully understand, or one it had to cap: its text, but no
-                    // way to answer it wrong.
-                    for (view in shown.fields) ReadOnlyField(view)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Answer this one in OpenCode.", style = DocketSmallStyle, color = PrintMute)
-                } else {
-                    QuestionFields(
-                        shown = shown,
-                        form = form,
-                        enabled = live && !busy,
-                        onReveal = onReveal,
-                        contentAt = contentAt,
-                    )
+        // The request itself — what has to have been read before it can be approved (note 1). The
+        // actions under it are not part of it, so a bar never counts as its own reason to act.
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned {
+                    form.requestBottom = contentAt(it.positionInRoot().y + it.size.height.toFloat())
+                },
+        ) {
+            Text(ask.title, style = DocketAskTitleStyle, color = PrintInk)
+            when (shown.kind) {
+                PeekAskKind.Question -> {
+                    if (!shown.answerable) {
+                        // A form Folio doesn't fully understand, or one it had to cap: its text,
+                        // but no way to answer it wrong.
+                        for (view in shown.fields) ReadOnlyField(view)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Answer this one in OpenCode.", style = DocketSmallStyle, color = PrintMute)
+                    } else {
+                        QuestionFields(
+                            shown = shown,
+                            form = form,
+                            enabled = live && !busy,
+                            armed = armed,
+                            onImeSend = onImeSend,
+                            onFieldFocus = onFieldFocus,
+                            onReveal = onReveal,
+                            contentAt = contentAt,
+                        )
+                    }
                 }
-            }
-            PeekAskKind.Permission -> {
-                // The command or path is shown whole: monospace, wrapped, never ellipsised.
-                if (shown.resources.text.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    CappedBlock(shown.resources, DocketMonoStyle, PrintInk.copy(alpha = 0.9f))
-                }
-                if (shown.message.text.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    CappedBlock(shown.message, DocketMonoStyle, PrintInk.copy(alpha = 0.82f))
-                }
-                // Approving is only offered when the whole request is shown (note 5): a capped or
-                // reduced one could hide a line of the command, so it can be denied here and
-                // approved nowhere else.
-                if (shown.answerable && !shown.approvable) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Open it in OpenCode to approve.", style = DocketSmallStyle, color = PrintMute)
-                }
-                // A permission's bar carries its Deny and its hold (brief pk-1), so its way into
-                // the app sits here, under the request it is about — and stays the way in when the
-                // request has no id to answer at all.
-                if (openInstalled) {
-                    Spacer(Modifier.height(10.dp))
-                    QuietSlab(label = "Open in OpenCode", modifier = Modifier.fillMaxWidth(), onClick = onOpen)
+                PeekAskKind.Permission -> {
+                    // The command or path is shown whole: monospace, wrapped, never ellipsised.
+                    if (shown.resources.text.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        CappedBlock(shown.resources, DocketMonoStyle, PrintInk.copy(alpha = 0.9f))
+                    }
+                    if (shown.message.text.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        CappedBlock(shown.message, DocketMonoStyle, PrintInk.copy(alpha = 0.82f))
+                    }
+                    // Approving is only offered when the whole request is shown (note 5 of
+                    // folio-8): a capped or reduced one could hide a line of the command, so it
+                    // can be denied here and approved nowhere else.
+                    if (shown.answerable && !shown.approvable) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Open it in OpenCode to approve.", style = DocketSmallStyle, color = PrintMute)
+                    }
+                    // A permission's bar carries its Deny and its hold (brief pk-1), so its way
+                    // into the app sits here, under the request it is about — and stays the way in
+                    // when the request has no id to answer at all.
+                    if (openInstalled) {
+                        Spacer(Modifier.height(10.dp))
+                        QuietSlab(
+                            label = "Open in OpenCode",
+                            enabled = live,
+                            armed = armed,
+                            modifier = Modifier.fillMaxWidth(),
+                            onOpen = onOpen,
+                        )
+                    }
                 }
             }
         }
@@ -198,6 +249,7 @@ internal fun AskBlock(
                 onDeny = onDeny,
                 onApprove = onApprove,
                 onScrollTo = onScrollTo,
+                onReadFirst = onReadFirst,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -215,6 +267,9 @@ private fun QuestionFields(
     shown: PeekDisplay,
     form: AskFormState,
     enabled: Boolean,
+    armed: (Long) -> Boolean,
+    onImeSend: () -> Unit,
+    onFieldFocus: (Int, Boolean) -> Unit,
     onReveal: (Float, Float) -> Unit,
     contentAt: (Float) -> Float,
 ) {
@@ -227,6 +282,17 @@ private fun QuestionFields(
             mark = need.mark(index),
             input = form.inputs[identity] ?: FieldInput(),
             enabled = enabled,
+            armed = armed,
+            // The keyboard's own key says what the bar says: Send once the form would send, Done
+            // until then (brief pk-1f note 4).
+            imeAction = if (need.ready) ImeAction.Send else ImeAction.Done,
+            onImeSend = onImeSend,
+            onFocus = { focused ->
+                onFieldFocus(index, focused)
+                // Bring it above the keyboard at once; the sheet reveals it again when the IME's
+                // inset changes the window it is scrolling in.
+                if (focused) form.where[index]?.let { (top, height) -> onReveal(top, height) }
+            },
             onPlace = { top, height -> form.where[index] = contentAt(top) to height },
             onChange = { next, pick ->
                 val was = PeekNeeds.of(fields, form.inputs).marks.getOrNull(index)?.answered == true
@@ -256,6 +322,10 @@ private fun FieldBlock(
     mark: String?,
     input: FieldInput,
     enabled: Boolean,
+    armed: (Long) -> Boolean,
+    imeAction: ImeAction,
+    onImeSend: () -> Unit,
+    onFocus: (Boolean) -> Unit,
     onPlace: (Float, Float) -> Unit,
     onChange: (FieldInput, Boolean) -> Unit,
 ) {
@@ -285,6 +355,7 @@ private fun FieldBlock(
                     chosen = input.flag == true,
                     round = true,
                     enabled = enabled,
+                    armed = armed,
                 ) { onChange(input.copy(flag = true), true) }
                 Spacer(Modifier.height(8.dp))
                 RowOption(
@@ -293,6 +364,7 @@ private fun FieldBlock(
                     chosen = input.flag == false,
                     round = true,
                     enabled = enabled,
+                    armed = armed,
                 ) { onChange(input.copy(flag = false), true) }
             }
             PeekFieldType.Multiselect -> {
@@ -304,6 +376,7 @@ private fun FieldBlock(
                         chosen = on,
                         round = false,
                         enabled = enabled,
+                        armed = armed,
                     ) {
                         val picked = if (on) input.picked - option.value else input.picked + option.value
                         onChange(input.copy(picked = picked), true)
@@ -318,6 +391,7 @@ private fun FieldBlock(
                         chosen = true,
                         round = false,
                         enabled = enabled,
+                        armed = armed,
                     ) { onChange(input.copy(text = ""), true) }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -326,6 +400,10 @@ private fun FieldBlock(
                         value = input.text,
                         enabled = enabled,
                         placeholder = "Another answer",
+                        armed = armed,
+                        imeAction = imeAction,
+                        onImeSend = onImeSend,
+                        onFocus = onFocus,
                         onChange = { onChange(input.copy(text = it), false) },
                     )
                 }
@@ -339,6 +417,7 @@ private fun FieldBlock(
                         chosen = on,
                         round = true,
                         enabled = enabled,
+                        armed = armed,
                     ) {
                         // One choice: picking clears any typed text, and picking again clears it.
                         onChange(FieldInput(picked = if (on) emptyList() else listOf(option.value)), true)
@@ -350,6 +429,10 @@ private fun FieldBlock(
                         value = input.text,
                         enabled = enabled,
                         placeholder = if (model.options.isEmpty()) "Your answer" else "Another answer",
+                        armed = armed,
+                        imeAction = imeAction,
+                        onImeSend = onImeSend,
+                        onFocus = onFocus,
                         // Typing clears the chosen option, so the two can never disagree.
                         onChange = { onChange(FieldInput(text = it), false) },
                     )
@@ -363,6 +446,9 @@ private fun FieldBlock(
  * One option, or one answer, as a full-width row (brief pk-1): its Monospace index, its mark, its
  * label. The chosen row is filled with the paper's ink and its words turn to the ground; the rest
  * are outlined. At least 52 dp tall, so it is a thumb's target with room to miss.
+ *
+ * A press that began inside the grace, or after the sheet began to leave, picks nothing (brief
+ * pk-1f note 5): the row decides from the down's own uptime, and TalkBack's action from the click's.
  */
 @Composable
 private fun RowOption(
@@ -371,8 +457,12 @@ private fun RowOption(
     chosen: Boolean,
     round: Boolean,
     enabled: Boolean,
-    onClick: () -> Unit,
+    armed: (Long) -> Boolean,
+    onPick: () -> Unit,
 ) {
+    // The row as it is now, not as it was when the gesture handler was made: a second tap on the
+    // same option toggles from what the first one left.
+    val pickNow = rememberUpdatedState(onPick)
     Row(
         Modifier
             .fillMaxWidth()
@@ -384,13 +474,29 @@ private fun RowOption(
                 color = if (chosen) ChosenInk else PrintInk.copy(alpha = 0.22f),
                 shape = RowShape,
             )
-            .selectable(
-                selected = chosen,
-                enabled = enabled,
-                role = if (round) Role.RadioButton else Role.Checkbox,
-                onClick = onClick,
-            )
             .alpha(if (enabled) 1f else 0.45f)
+            .semantics(mergeDescendants = true) {
+                role = if (round) Role.RadioButton else Role.Checkbox
+                selected = chosen
+                if (enabled) {
+                    onClick(label = label) {
+                        if (armed(SystemClock.uptimeMillis())) pickNow.value()
+                        true
+                    }
+                } else {
+                    disabled()
+                }
+            }
+            .pointerInput(enabled, label) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!armed(down.uptimeMillis)) return@awaitEachGesture
+                    // Lifting off the row picks it; a drag that the sheet's scroll takes is not a
+                    // pick (waitForUpOrCancellation returns null).
+                    if (waitForUpOrCancellation() != null) pickNow.value()
+                }
+            }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -470,57 +576,87 @@ private fun ReadOnlyField(field: PeekFieldView) {
     }
 }
 
-/** The free-text answer: a full-width field in the option rows' own look; empty shows its placeholder. */
+/**
+ * The free-text answer: a full-width field in the option rows' own look; empty shows its
+ * placeholder. The keyboard's action key is the sheet's (Send or Done); a press inside the grace
+ * never reaches the field to focus it (brief pk-1f notes 4 and 5).
+ */
 @Composable
 private fun AnswerField(
     value: String,
     enabled: Boolean,
     placeholder: String,
+    armed: (Long) -> Boolean,
+    imeAction: ImeAction,
+    onImeSend: () -> Unit,
+    onFocus: (Boolean) -> Unit,
     onChange: (String) -> Unit,
 ) {
-    BasicTextField(
-        value = value,
-        onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth(),
-        enabled = enabled,
-        singleLine = true,
-        textStyle = DocketOptionStyle.copy(color = PrintInk),
-        cursorBrush = SolidColor(PrintInk),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
-        decorationBox = { inner ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .clip(RowShape)
-                    .background(Color.Transparent)
-                    .border(
-                        width = 1.dp,
-                        color = PrintInk.copy(alpha = if (enabled) 0.22f else 0.12f),
-                        shape = RowShape,
-                    )
-                    .alpha(if (enabled) 1f else 0.45f)
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
-                    if (value.isEmpty()) {
-                        Text(placeholder, style = DocketOptionStyle, color = PrintMute.copy(alpha = 0.75f))
+    val focus = LocalFocusManager.current
+    Box(Modifier.fillMaxWidth().pressGuard(armed, enabled)) {
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { onFocus(it.isFocused) },
+            enabled = enabled,
+            singleLine = true,
+            textStyle = DocketOptionStyle.copy(color = PrintInk),
+            cursorBrush = SolidColor(PrintInk),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = imeAction),
+            keyboardActions = KeyboardActions(
+                onSend = { onImeSend() },
+                onDone = { focus.clearFocus() },
+            ),
+            decorationBox = { inner ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(RowShape)
+                        .background(Color.Transparent)
+                        .border(
+                            width = 1.dp,
+                            color = PrintInk.copy(alpha = if (enabled) 0.22f else 0.12f),
+                            shape = RowShape,
+                        )
+                        .alpha(if (enabled) 1f else 0.45f)
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (value.isEmpty()) {
+                            Text(placeholder, style = DocketOptionStyle, color = PrintMute.copy(alpha = 0.75f))
+                        }
+                        inner()
                     }
-                    inner()
                 }
-            }
-        },
-    )
+            },
+        )
+    }
 }
 
 /**
- * An ask's controls (brief pk-1): the secondary on the left, the primary on the right, both at least
- * 52 dp tall so the thumb reaches either. A question's primary is its Send — in the words the pure
- * shaping gives ("Send", "Answer N more", "Pick an answer", "Type an answer", "Fix answer N") — filled
- * orange while it can act and outlined and dim while it can't, though still tappable: that press
- * scrolls to the question holding it up and buzzes, and sends nothing. A permission's secondary is
- * Deny and its primary is the hold-to-approve-once slab.
+ * A press that began inside the grace, or after the docket began to leave, never reaches the field
+ * under it (brief pk-1f note 5): the down is consumed in the initial pass, before the text field
+ * can take focus for it. Movement is left alone, so the sheet still scrolls from here.
+ */
+private fun Modifier.pressGuard(armed: (Long) -> Boolean, allowed: Boolean): Modifier =
+    pointerInput(allowed) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (!allowed || !armed(down.uptimeMillis)) down.consume()
+        }
+    }
+
+/**
+ * An ask's controls (brief pk-1, guarded by pk-1f): the secondary on the left, the primary on the
+ * right, both at least 52 dp tall so the thumb reaches either. A question's primary is its Send —
+ * in the words the pure shaping gives ("Send", "Answer N more", "Pick an answer", "Type an answer",
+ * "Fix answer N") — filled orange while it can act and outlined and dim while it can't, though still
+ * tappable: that press scrolls to the question holding it up and buzzes, and sends nothing. A
+ * permission's secondary is Deny and its primary is the hold-to-approve-once slab, which only acts
+ * once the whole request has been on screen (note 1); until then it reads "Read it first" and a tap
+ * scrolls the request's end into view.
  *
  * This is the one action set the sheet's pinned bar draws for its first ask, and the same set each
  * further ask carries under its block.
@@ -539,6 +675,7 @@ internal fun AskActions(
     onDeny: (String, String) -> Unit,
     onApprove: (String, String) -> Unit,
     onScrollTo: (Int) -> Unit,
+    onReadFirst: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // The ask this bar shows right now: a press reads it at touch-down, never a stale closure.
@@ -555,8 +692,8 @@ internal fun AskActions(
             PeekAskKind.Permission -> {
                 if (shown.answerable && !sending) {
                     // Deny is the permission's secondary: outlined, left, and still a press that
-                    // carries the ask it showed (the same grace and fingerprint as Send). One
-                    // answer at a time: while one is on the wire the slab says so instead.
+                    // carries the ask it showed (the same grace and fingerprint as Send) — and it
+                    // never waits on the request having been read (note 1).
                     PressSlab(
                         label = "Deny",
                         primary = false,
@@ -565,7 +702,7 @@ internal fun AskActions(
                         ask = current,
                         armed = armed,
                         modifier = Modifier.weight(1f),
-                    ) { pressed -> onDeny(pressed.id, PeekFingerprint.of(pressed)) }
+                    ) { press -> onDeny(press.display.id, PeekFingerprint.of(press.display)) }
                 }
                 when {
                     sending -> PressSlab(
@@ -577,7 +714,7 @@ internal fun AskActions(
                         armed = armed,
                         modifier = Modifier.weight(1.6f),
                     ) {}
-                    shown.approvable -> HoldSlab(
+                    shown.approvable && form.read -> HoldSlab(
                         label = "Hold to approve once",
                         enabled = enabled,
                         ask = current,
@@ -585,14 +722,30 @@ internal fun AskActions(
                         // Deny is three letters: the hold gets the room its words need.
                         modifier = Modifier.weight(1.6f),
                     ) { id, fingerprint -> onApprove(id, fingerprint) }
+                    shown.approvable -> PressSlab(
+                        label = "Read it first",
+                        primary = true,
+                        enabled = enabled,
+                        dim = true,
+                        ask = current,
+                        armed = armed,
+                        modifier = Modifier.weight(1.6f),
+                    ) {
+                        // The request runs past the fold: show its end, with the same short buzz
+                        // an inactive Send gives. Nothing is approved from here.
+                        onReadFirst()
+                        FolioBuzz.play(context)
+                    }
                 }
             }
             PeekAskKind.Question -> {
                 if (openInstalled) {
                     QuietSlab(
                         label = "Open in OpenCode",
+                        enabled = live,
+                        armed = armed,
                         modifier = Modifier.weight(1f),
-                        onClick = onOpen,
+                        onOpen = onOpen,
                     )
                 }
                 if (shown.answerable) {
@@ -616,14 +769,21 @@ internal fun AskActions(
                             ask = current,
                             armed = armed,
                             modifier = Modifier.weight(1f),
-                        ) { pressed ->
-                            // One snapshot (brief folio-16f §1): the press hands back exactly the
-                            // display whose id and fingerprint it captured at touch-down, and the
-                            // answers are mapped by that display's own fields — so fingerprint,
-                            // fields and answers can never come from two reads.
-                            val pressedFields = pressed.fields.map { it.field }
-                            val answers = PeekNeeds.byIndex(pressedFields, form.inputs)
-                            onSend(pressed.id, PeekFingerprint.of(pressed), answers)
+                            // One snapshot (briefs folio-16f §1 and pk-1f note 2): the answer is
+                            // built here, at the down, from the ask this press showed. The release
+                            // sends it only while the inputs are still the ones it was built from.
+                            capture = { display ->
+                                val pressedFields = display.fields.map { it.field }
+                                PressSnapshot(
+                                    display = display,
+                                    answers = PeekNeeds.byIndex(pressedFields, form.inputs),
+                                    inputs = form.inputs.toMap(),
+                                )
+                            },
+                        ) { press ->
+                            if (press.inputs == form.inputs.toMap()) {
+                                onSend(press.display.id, PeekFingerprint.of(press.display), press.answers)
+                            }
                         }
                         else -> PressSlab(
                             label = need.label,
@@ -636,7 +796,9 @@ internal fun AskActions(
                         ) {
                             // Not ready: the words say what Send waits for, and the press — the
                             // sheet's own, grace and all — sends nothing; it brings the question
-                            // holding Send up into view with a short buzz.
+                            // holding Send up into view with a short buzz. The target is read from
+                            // the current form at the press, never the one this bar was made with
+                            // (pk-1f note 7).
                             onScrollTo(need.targetIndex)
                             FolioBuzz.play(context)
                         }
@@ -654,9 +816,10 @@ internal fun AskActions(
  * delivered late never acts; TalkBack and a keyboard get the same action through semantics. A drag
  * past touch slop or off the slab is not a press, and the movement is left to the sheet's scroll.
  *
- * [primary] is the orange slab; otherwise it is the outlined secondary. [dim] is the quiet look of a
- * control that isn't ready while the press still acts: Send's words before the form is complete
- * (folio-16f §6).
+ * [capture] builds the answer at the down, with the ask it belongs to (pk-1f note 2), so the release
+ * sends the snapshot rather than whatever the form says by then. [primary] is the orange slab;
+ * otherwise it is the outlined secondary. [dim] is the quiet look of a control that isn't ready while
+ * the press still acts.
  */
 @Composable
 private fun PressSlab(
@@ -667,8 +830,13 @@ private fun PressSlab(
     ask: State<PeekAsk>,
     armed: (Long) -> Boolean,
     modifier: Modifier = Modifier,
-    onPress: (PeekDisplay) -> Unit,
+    capture: ((PeekDisplay) -> PressSnapshot)? = null,
+    onPress: (PressSnapshot) -> Unit,
 ) {
+    // The press a finger is on is decided at the down, but the words and the target it acts on are
+    // the current ones (pk-1f note 7): both are read through these at the event's own time.
+    val pressNow = rememberUpdatedState(onPress)
+    val captureNow = rememberUpdatedState(capture)
     Box(
         modifier
             .heightIn(min = 52.dp)
@@ -689,9 +857,14 @@ private fun PressSlab(
                     // Accessibility is the same press: the same grace, read at the click's time,
                     // and the same in-flight guard in the ViewModel (folio-8b note 4).
                     onClick(label = label) {
-                        if (armed(SystemClock.uptimeMillis())) onPress(ask.value.display())
+                        if (armed(SystemClock.uptimeMillis())) {
+                            val shown = ask.value.display()
+                            pressNow.value(captureNow.value?.invoke(shown) ?: PressSnapshot(shown))
+                        }
                         true
                     }
+                } else {
+                    disabled()
                 }
             }
             .pointerInput(enabled, ask.value.id) {
@@ -699,7 +872,8 @@ private fun PressSlab(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!armed(down.uptimeMillis)) return@awaitEachGesture
-                    val pressed = ask.value.display()
+                    val shown = ask.value.display()
+                    val snapshot = captureNow.value?.invoke(shown) ?: PressSnapshot(shown)
                     val bounds = { position: Offset ->
                         position.x in 0f..size.width.toFloat() && position.y in 0f..size.height.toFloat()
                     }
@@ -718,7 +892,7 @@ private fun PressSlab(
                             break
                         }
                         if (!change.pressed) {
-                            if (!cancelled) onPress(pressed)
+                            if (!cancelled) pressNow.value(snapshot)
                             break
                         }
                     }
@@ -735,19 +909,21 @@ private fun PressSlab(
                 dim -> PrintMute
                 else -> PrintInk
             },
-            maxLines = 1,
+            // A long word at a large font scale wraps and the slab grows; nothing is truncated.
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
 /**
- * Hold to approve once (briefs folio-8-fix note 2 and folio-8b notes 2/4; the travelling slab of
- * pk-1): decided only from pointer events and their uptime — a down inside the slab and outside the
- * grace, then an up inside it at least [HoldMs] later. A tap does nothing; leaving the slab, any
- * historical sample past touch slop or outside it, a consumed change or a cancel ends this gesture
- * for good. The fill is cosmetic, drawn from the frame clock, and never decides anything. It has no
- * click semantics at all: TalkBack's double-tap and a keyboard can't approve.
+ * Hold to approve once (briefs folio-8-fix note 2, folio-8b notes 2/4 and pk-1f note 9): decided only
+ * from pointer events and their uptime — a down inside the slab and outside the grace, then an up
+ * inside it at least [HoldMs] later. A tap does nothing; leaving the slab, any historical sample past
+ * touch slop or outside it, a consumed change or a cancel ends this gesture for good. The fill is
+ * cosmetic, drawn from the frame clock, and never decides anything. It has no click semantics at all:
+ * TalkBack's double-tap and a keyboard can't approve, and what is spoken is exactly the slab's own
+ * words, none of them hidden.
  */
 @Composable
 private fun HoldSlab(
@@ -789,8 +965,9 @@ private fun HoldSlab(
                     drawRect(color = VoidBlack.copy(alpha = 0.30f), size = Size(size.width * progress, size.height))
                 }
             }
-            // No onClick: holding is the only way, and it can't be reached by a double-tap.
-            .semantics { contentDescription = "Hold to approve once; or open in OpenCode" }
+            // No onClick: holding is the only way, and it can't be reached by a double-tap. The
+            // spoken label is the visible one, and nothing that is not on screen (pk-1f note 9).
+            .semantics { contentDescription = label }
             .pointerInput(enabled, ask.value.id) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
@@ -854,27 +1031,52 @@ private fun HoldSlab(
             text = label,
             style = DocketButtonStyle,
             color = if (enabled) VoidBlack else PrintMute,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** The outlined secondary that doesn't send: it opens the session in OpenCode. */
+/**
+ * The outlined secondary that doesn't send: it opens the session in OpenCode. It obeys the same
+ * grace as every other control, and it is gone the moment the docket starts to leave (pk-1f note 5).
+ */
 @Composable
 internal fun QuietSlab(
     label: String,
+    enabled: Boolean,
+    armed: (Long) -> Boolean,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit,
+    onOpen: () -> Unit,
 ) {
+    val openNow = rememberUpdatedState(onOpen)
     Box(
         modifier
             .heightIn(min = 52.dp)
             .clip(RowShape)
             .background(Color.Transparent)
-            .border(width = 1.dp, color = PrintInk.copy(alpha = 0.35f), shape = RowShape)
+            .border(width = 1.dp, color = PrintInk.copy(alpha = if (enabled) 0.35f else 0.18f), shape = RowShape)
+            .alpha(if (enabled) 1f else 0.45f)
             // TalkBack reads the row's own words: the same label the eye sees.
-            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                if (enabled) {
+                    role = Role.Button
+                    onClick(label = label) {
+                        if (armed(SystemClock.uptimeMillis())) openNow.value()
+                        true
+                    }
+                } else {
+                    disabled()
+                }
+            }
+            .pointerInput(enabled, label) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!armed(down.uptimeMillis)) return@awaitEachGesture
+                    if (waitForUpOrCancellation() != null) openNow.value()
+                }
+            }
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -882,7 +1084,7 @@ internal fun QuietSlab(
             text = label,
             style = DocketButtonStyle,
             color = PrintInk,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

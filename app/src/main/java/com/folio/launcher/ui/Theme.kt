@@ -247,6 +247,7 @@ val DocketButtonStyle = TextStyle(
     fontFamily = FontFamily.SansSerif,
     fontWeight = FontWeight.Medium,
     fontSize = 15.sp,
+    lineHeight = 18.sp,
     letterSpacing = 0.3.sp,
     platformStyle = CrispText,
 )

@@ -289,8 +289,11 @@ fun HomeScreen(
             )
         }
 
+        // An overlay's own input is the only input: the docket's sheet is up while `peek` is set,
+        // and the home's gestures and accessibility actions step out of the way for it too
+        // (brief pk-1f note 9).
         val gesturesEnabled = state.onboarding == null && !searchOpen && !askOpen && !boardOpen &&
-            pinSlot < 0 && appMenu.shown == null
+            pinSlot < 0 && appMenu.shown == null && state.peek == null
         fun sheetDrag(): Modifier = Modifier.folioSheetPull(
             enabled = gesturesEnabled,
             pull = pull,

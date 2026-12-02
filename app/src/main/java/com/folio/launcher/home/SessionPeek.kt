@@ -1,6 +1,10 @@
 package com.folio.launcher.home
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.SystemClock
+import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
@@ -33,16 +37,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +68,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -69,9 +78,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.folio.launcher.data.FieldInput
-import com.folio.launcher.data.PeekText
+import com.folio.launcher.data.PeekAsk
 import com.folio.launcher.data.PeekAskKind
 import com.folio.launcher.data.PeekFingerprint
+import com.folio.launcher.data.PeekNeeds
+import com.folio.launcher.data.PeekText
 import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
@@ -99,7 +110,10 @@ private const val SheetMaxShare = 0.88f
 /** How tall the "more below" fade is at the sheet's foot. */
 private val FootFade = 28.dp
 
-/** A press on the dimmed home this soon after the sheet appears is the double tap that opened it, not a dismissal. */
+/**
+ * A press on the dimmed home this soon after the sheet appears is the double tap that opened it,
+ * not a dismissal.
+ */
 private const val ScrimTapGraceMs = 350L
 
 /**
@@ -119,20 +133,23 @@ private val Scrim = Color.Black.copy(alpha = 0.78f)
 private val Perforation = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
 
 /**
- * The peek docket (brief pk-1, building on folio-7, folio-8 and folio-16): what one OpenCode
- * session last said and what it is asking, as a sheet anchored to the bottom of the pass rather
- * than a centred dialog. It belongs to the tickets it was opened from — the same ground, the same
- * Monospace timers, the same small caps, the same orange and only for a session that needs you.
+ * The peek docket (brief pk-1, building on folio-7, folio-8 and folio-16; guarded by pk-1f): what one
+ * OpenCode session last said and what it is asking, as a sheet anchored to the bottom of the pass
+ * rather than a centred dialog. It belongs to the tickets it was opened from — the same ground, the
+ * same Monospace timers, the same small caps, the same orange and only for a session that needs you.
  *
  * A pending question is answered here, field by field, each option a full-width row (square marks
  * for a multi-select, round for one choice), and a pending permission is denied or approved once by
- * holding the primary slab. Nothing is ever answered automatically, and no POST leaves the phone
- * until Send, Deny or a completed approve hold. The action bar is pinned above the navigation
- * inset, so a long answer scrolls inside the sheet and never puts the controls out of reach.
+ * holding the primary slab — but only after the whole request has been on screen. Nothing is ever
+ * answered automatically, and no POST leaves the phone until Send, Deny or a completed approve hold.
+ * The action bar is pinned above the navigation and IME insets, so a long answer scrolls inside the
+ * sheet and never puts the controls out of reach.
  *
  * Every press acts on exactly what was on screen when it began: each ask is keyed by its id, each
- * gesture detector by that id too, and the press captures a fingerprint of the shown ask that the
- * client re-checks before it sends. A list shift under a coming-down finger restarts the grace.
+ * gesture detector by that id too, and the press captures a fingerprint of the shown ask — and the
+ * answer it would send (pk-1f note 2) — that the client re-checks before it sends. A list shift
+ * under a coming-down finger restarts the grace, and no control acts on a press that began before
+ * the sheet came to rest plus that grace (pk-1f note 3).
  *
  * It dismisses by dragging the sheet down (on its grab handle, or on its body once the text is at
  * its top: the stock nested-scroll connection takes that drag before the sheet's own scroll does,
@@ -143,8 +160,9 @@ private val Perforation = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
  * drag never see a press that started on it. A scrim tap in the first [ScrimTapGraceMs] after the
  * sheet appears is ignored: the second tap of a double tap on a capsule lands there, and must not
  * close the sheet the first tap opened. The same grace, restarted whenever the asks change, guards
- * every answer control, so that second tap can never land on Send, Deny or the hold.
- * Controls act only while [live] (the sheet is the open one, not the one leaving).
+ * every control, so that second tap can never pick an option, open the app, focus a field, land on
+ * Send, Deny or the hold. Controls act only while [live]: once the sheet is leaving, all of it is
+ * inert.
  */
 @Composable
 fun SessionPeekCard(
@@ -169,24 +187,46 @@ fun SessionPeekCard(
     var pull by remember(peek.openId) { mutableFloatStateOf(0f) }
     val density = LocalDensity.current
     val dismissPx = with(density) { SheetDismissHeight.toPx() }
+    // The slack a bottom has to be inside the window by, so a request is "read" at the very end of
+    // the scroll rather than a fraction short of it.
+    val readPadPx = with(density) { 4.dp.toPx() }
     val scope = rememberCoroutineScope()
-    // The sheet's own visible window, written from layout for the reveal below (plain values: a
-    // measurement must never ask composition to run again).
+    // The sheet's own visible window, written from layout for the reveal below and for "read it
+    // first". Snapshot state, but read only outside composition (in effects and at press time), so
+    // a measurement never asks composition to run again.
     val window = remember(peek.openId) { CardWindow() }
+    val focusManager = LocalFocusManager.current
     val allowed = rememberPassMotionAllowed()
-    // The rise and the leave (brief pk-1): a sheet that is already going when the card appears, and
-    // that slides out when it stops being live. Under "Remove animations" it is simply there and
-    // simply gone. Nothing else on the sheet animates.
+    // The rise and the leave: a sheet that is already going when the card appears, and that slides
+    // down when it stops being live, from wherever it is (brief pk-1f note 8). Under "Remove
+    // animations" it is simply there and simply gone. Nothing else on the sheet animates.
     val rise = remember(peek.openId) { Animatable(if (allowed.still) 0f else 1f) }
+    // When the sheet came to rest: no control acts on a press that began before this plus the grace
+    // (brief pk-1f note 3). While it is still rising the stamp is far away, so nothing acts at all.
+    val restAt = remember(peek.openId) {
+        mutableLongStateOf(if (allowed.still) SystemClock.uptimeMillis() else Long.MAX_VALUE)
+    }
     LaunchedEffect(peek.openId) {
         if (rise.value > 0f) rise.animateTo(0f, tween(RiseMs, easing = RiseEasing))
+        restAt.longValue = SystemClock.uptimeMillis()
     }
     LaunchedEffect(live) {
-        if (!live && rise.value > 0f) rise.animateTo(1f, tween(RiseMs, easing = RiseEasing))
+        if (!live) {
+            // Dismissal always runs the sheet's own leave, from wherever it is (pk-1f note 8).
+            if (!allowed.still) rise.animateTo(1f, tween(RiseMs, easing = RiseEasing))
+            // Nothing of the sheet keeps a keyboard up while it leaves (pk-1f note 5).
+            focusManager.clearFocus()
+        }
     }
+    // While the docket is on screen the window takes adjustResize, so Compose is handed the IME's
+    // inset the action bar and the focused field are placed by (brief pk-1f note 4).
+    DocketSoftInputMode()
     // A press whose own event time is inside the grace can't act: the double tap that opened the
-    // sheet. The time is the event's (`down.uptimeMillis`), never the handling time (note 4).
-    val armed = { atMs: Long -> live && atMs - graceAt.longValue >= ScrimTapGraceMs }
+    // sheet, and no press at all until it has been at rest for the grace. The time is the event's
+    // (`down.uptimeMillis`), never the handling time (note 4).
+    val armed = { atMs: Long ->
+        live && atMs - maxOf(graceAt.longValue, restAt.longValue) >= ScrimTapGraceMs
+    }
     val connection = remember(scroll, dismissPx, peek.openId) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -205,19 +245,22 @@ fun SessionPeekCard(
     }
     // A question's place worked out for the sheet's content rather than its window, so it stays
     // right after the sheet has been scrolled.
-    val contentAt: (Float) -> Float = { rootY -> scroll.value + (rootY - window.top) }
+    val contentAt: (Float) -> Float = { rootY -> scroll.value + (rootY - window.top.floatValue) }
     /**
      * Brings one question into the sheet's window (brief folio-16): a tap on the words that say Send
-     * isn't ready, and a pick walking down the form. Only scrolls when the question isn't already
-     * fully visible, so a pick never yanks a question that is on screen. [content] is the
-     * question's top in the sheet's content; [height] is its own.
+     * isn't ready, a pick walking down the form, and the field the keyboard is for (brief pk-1f note
+     * 4). Only scrolls when the question isn't already fully visible, so a pick never yanks a
+     * question that is on screen. [content] is the question's top in the sheet's content; [height]
+     * is its own.
      */
     val reveal: (Float, Float) -> Unit = { content, height ->
-        if (window.height > 0f) {
+        val windowTop = window.top.floatValue
+        val windowHeight = window.height.floatValue
+        if (windowHeight > 0f) {
             val pad = with(density) { 4.dp.toPx() }
-            val topEdge = window.top + pad
-            val bottomEdge = window.top + window.height - pad
-            val top = window.top + (content - scroll.value)
+            val topEdge = windowTop + pad
+            val bottomEdge = windowTop + windowHeight - pad
+            val top = windowTop + (content - scroll.value)
             val fit = bottomEdge - topEdge
             // A question taller than the sheet can't be shown whole: its top goes to the top of the
             // visible area, so its number and title are the part on screen (folio-16f §5).
@@ -236,8 +279,11 @@ fun SessionPeekCard(
     // The docket's body: only while the row still needs you (the board is the truth).
     val needsYou = peek.state == SessionState.NeedsYou
     val asks = if (needsYou) peek.asks else emptyList()
-    // A form's picks and its questions' places, per ask id: a refresh keeps both (folio-16f §2).
-    val forms = remember(peek.openId) { mutableMapOf<String, AskFormState>() }
+    // A form's picks and its questions' places, per ask id: a refresh keeps both (folio-16f §2),
+    // while a form that has gone is dropped and a sheet opened again starts empty (pk-1f note 6).
+    val forms = remember(peek.token) { mutableMapOf<String, AskFormState>() }
+    val askIds = asks.map { it.id }
+    LaunchedEffect(askIds) { forms.keys.retainAll(askIds.toSet()) }
     val barAsk = asks.firstOrNull()
     // The bar is drawn only when it has a control to pin: a permission with no id to answer has
     // none, and a session that doesn't need you has only its way into OpenCode.
@@ -256,6 +302,35 @@ fun SessionPeekCard(
     val bottomInset = WindowInsets.navigationBars
         .only(WindowInsetsSides.Bottom)
         .union(WindowInsets.ime)
+    // The field the keyboard is for, if any: when the IME's inset changes the sheet's window, it is
+    // brought back into view above the keyboard (brief pk-1f note 4).
+    val focusedField = remember(peek.token) { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(peek.token) {
+        snapshotFlow { window.height.floatValue }.collect { height ->
+            val (askId, index) = focusedField.value ?: return@collect
+            if (height > 0f) forms[askId]?.where?.get(index)?.let { (top, own) -> reveal(top, own) }
+        }
+    }
+    // "Read it first": scroll the request's end into the window; the read above notices it (note 1).
+    val readRequest: (String) -> Unit = { askId ->
+        val bottom = forms[askId]?.requestBottom ?: 0f
+        if (bottom > 0f) {
+            val target = (bottom - window.height.floatValue + readPadPx)
+                .roundToInt()
+                .coerceIn(0, scroll.maxValue)
+            scope.launch { scroll.animateScrollTo(target) }
+        }
+    }
+    // The keyboard's Send is the slab's own press (brief pk-1f note 4): one snapshot, the same
+    // grace, and no send while another answer is on the wire.
+    val sendNow: (PeekAsk, AskFormState) -> Unit = send@{ ask, form ->
+        val shown = ask.display()
+        if (!shown.answerable || !live || peek.sendingId.isNotEmpty() || peek.awaitingRefresh) return@send
+        if (!armed(SystemClock.uptimeMillis())) return@send
+        val fields = shown.fields.map { it.field }
+        if (!PeekNeeds.of(fields, form.inputs).ready) return@send
+        onSendAnswer(shown.id, PeekFingerprint.of(shown), PeekNeeds.byIndex(fields, form.inputs))
+    }
 
     Box(
         Modifier
@@ -320,8 +395,8 @@ fun SessionPeekCard(
                         .weight(1f, fill = false)
                         // The sheet's own window, for bringing a question into view.
                         .onGloballyPositioned { coordinates ->
-                            window.top = coordinates.positionInRoot().y
-                            window.height = coordinates.size.height.toFloat()
+                            window.top.floatValue = coordinates.positionInRoot().y
+                            window.height.floatValue = coordinates.size.height.toFloat()
                         }
                         .nestedScroll(connection)
                         // More below: a fade to the paper at the sheet's foot, only while the body
@@ -365,9 +440,27 @@ fun SessionPeekCard(
                         } else {
                             asks.forEachIndexed { index, ask ->
                                 key(ask.id) {
+                                    val form = forms.getOrPut(ask.id) { AskFormState() }
+                                    // The approve slab waits until the whole request has been in
+                                    // this window (pk-1f note 1); an ask that changes starts
+                                    // unread again. Only a read here, never a recomposition per
+                                    // scrolled pixel.
+                                    LaunchedEffect(ask.id, PeekFingerprint.of(ask)) {
+                                        form.read = false
+                                        form.requestBottom = 0f
+                                        snapshotFlow {
+                                            Triple(scroll.value, window.height.floatValue, form.requestBottom)
+                                        }.collect { (scrolled, height, bottom) ->
+                                            if (!form.read && height > 0f && bottom > 0f &&
+                                                bottom <= scrolled + height - readPadPx
+                                            ) {
+                                                form.read = true
+                                            }
+                                        }
+                                    }
                                     AskBlock(
                                         ask = ask,
-                                        form = forms.getOrPut(ask.id) { AskFormState() },
+                                        form = form,
                                         live = live,
                                         busy = peek.sendingId.isNotEmpty() || peek.awaitingRefresh,
                                         sending = peek.sendingId == ask.id,
@@ -381,8 +474,12 @@ fun SessionPeekCard(
                                         onReveal = reveal,
                                         contentAt = contentAt,
                                         onScrollTo = { target ->
-                                            val form = forms[ask.id]
-                                            form?.where?.get(target)?.let { (top, height) -> reveal(top, height) }
+                                            form.where[target]?.let { (top, height) -> reveal(top, height) }
+                                        },
+                                        onReadFirst = { readRequest(ask.id) },
+                                        onImeSend = { sendNow(ask, form) },
+                                        onFieldFocus = { field, focused ->
+                                            focusedField.value = if (focused) ask.id to field else null
                                         },
                                     )
                                 }
@@ -415,8 +512,9 @@ fun SessionPeekCard(
                     }
                 }
 
-                // The action bar, pinned above the navigation inset: always within the thumb's
-                // reach, however long the answer is. Nothing inside the sheet scrolls it away.
+                // The action bar, pinned above the navigation and IME insets: always within the
+                // thumb's reach, however long the answer is. Nothing inside the sheet scrolls it
+                // away.
                 if (barHasControl) {
                     Column(Modifier.fillMaxWidth()) {
                         Rule()
@@ -442,15 +540,20 @@ fun SessionPeekCard(
                                     onDeny = onDenyPermission,
                                     onApprove = onApprovePermission,
                                     onScrollTo = { target ->
-                                        forms[barAsk.id]?.where?.get(target)?.let { (top, height) -> reveal(top, height) }
+                                        forms[barAsk.id]?.where?.get(target)?.let { (top, height) ->
+                                            reveal(top, height)
+                                        }
                                     },
+                                    onReadFirst = { readRequest(barAsk.id) },
                                     modifier = Modifier.weight(1f),
                                 )
                             } else {
                                 QuietSlab(
                                     label = "Open in OpenCode",
+                                    enabled = live,
+                                    armed = armed,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { onOpenApp(peek.openId) },
+                                    onOpen = { onOpenApp(peek.openId) },
                                 )
                             }
                         }
@@ -461,10 +564,50 @@ fun SessionPeekCard(
     }
 }
 
+/**
+ * The window's soft input mode while the docket is open (brief pk-1f note 4).
+ *
+ * The activity is `windowSoftInputMode="adjustNothing"` (a launcher must not be resized by the
+ * keyboard), and the platform's edge-to-edge setup says adjustResize is what lets an app receive IME
+ * insets: "Set `android:windowSoftInputMode="adjustResize"` ... This setting allows your app to
+ * receive IME insets" (developer.android.com/develop/ui/compose/system/setup-e2e, "Mode"), while the
+ * note on `SOFT_INPUT_ADJUST_RESIZE` sends apps to `setDecorFitsSystemWindows(false)` plus an
+ * `OnApplyWindowInsetsListener` for `WindowInsets.Type.ime()`. The docket takes adjustResize for as
+ * long as it is composed — the window still doesn't move (the activity doesn't fit system windows),
+ * so the home behind the dim is untouched and only the inset arrives — and puts the old mode back
+ * when the sheet closes or leaves composition.
+ */
+@Suppress("DEPRECATION")
+@Composable
+private fun DocketSoftInputMode() {
+    val view = LocalView.current
+    val window = (view.context.activity())?.window
+    DisposableEffect(window) {
+        if (window == null) return@DisposableEffect onDispose { }
+        val before = window.attributes.softInputMode
+        val adjust = WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        if (before and adjust != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) {
+            val resized = (before and adjust.inv()) or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            window.setSoftInputMode(resized)
+        }
+        onDispose { window.setSoftInputMode(before) }
+    }
+}
+
+/** The activity behind a composition's context, however it is wrapped. */
+private fun Context.activity(): Activity? {
+    var context: Context = this
+    while (context is ContextWrapper) {
+        if (context is Activity) return context
+        context = context.baseContext
+    }
+    return null
+}
+
 /** The sheet's own visible window in the root's coordinates: where a question is brought into. */
 private class CardWindow {
-    var top = 0f
-    var height = 0f
+    val top = mutableFloatStateOf(0f)
+    val height = mutableFloatStateOf(0f)
 }
 
 /**
