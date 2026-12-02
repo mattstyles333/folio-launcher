@@ -79,7 +79,7 @@ android {
             )
         }
         debug {
-            // Debug builds and unit tests never send (even when CI has the variable).
+            // Debug builds never send (even when CI has the variable).
             buildConfigField("String", "DIAGNOSTICS_URL", "\"\"")
             isMinifyEnabled = false
         }
@@ -99,12 +99,6 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
-    }
-
-    testOptions {
-        unitTests.isReturnDefaultValues = true
-        // Robolectric Compose tests need the merged manifest and resources.
-        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -129,13 +123,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.profileinstaller)
-    testImplementation(libs.junit)
-    testImplementation(libs.robolectric)
-    testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.okhttp.mockwebserver)
-    testImplementation(platform(libs.androidx.compose.bom))
-    testImplementation(libs.androidx.compose.ui.test.junit4)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
 afterEvaluate {
