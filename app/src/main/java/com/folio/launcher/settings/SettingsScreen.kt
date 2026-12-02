@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -322,11 +324,13 @@ fun SettingsScreen(
                         "Car",
                         when {
                             state.openCodeLink == OpenCodeLink.NotSet -> "Android Auto, the call button, the car board"
-                            state.androidAutoApp -> "Android Auto app on · call ready"
-                            else -> "Android Auto app off · call and board ready"
+                            state.androidAutoApp -> "Android Auto app on · the call button · the car board"
+                            else -> "Android Auto app off · the call button · the car board"
                         },
-                    ) { page = SettingsPage.Car }
-                    SettingsRow("Advanced", "Keys, diagnostics, test tools") { page = SettingsPage.Advanced }
+                    ) { if (!overlayOpen) page = SettingsPage.Car }
+                    SettingsRow("Advanced", "Keys, diagnostics, test tools") {
+                        if (!overlayOpen) page = SettingsPage.Advanced
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
@@ -398,7 +402,9 @@ internal fun SectionLabel(text: String) {
         text,
         style = PassCapsStyle,
         color = PrintMute,
-        modifier = Modifier.padding(top = 20.dp, bottom = 4.dp),
+        modifier = Modifier
+            .semantics { heading() }
+            .padding(top = 20.dp, bottom = 4.dp),
     )
 }
 

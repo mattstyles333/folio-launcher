@@ -169,7 +169,7 @@ object CarProbe {
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "The Settings › Car test message."
+                description = "The Android Auto test message (Settings › Advanced)."
             },
         )
     }

@@ -65,9 +65,10 @@ internal fun ColumnScope.SettingsCarPage(
                 state.openCodeLink == OpenCodeLink.NotSet && state.androidAutoApp ->
                     "On, but OpenCode isn't connected. Tap to switch it off."
                 state.openCodeLink == OpenCodeLink.NotSet -> "Connect OpenCode first"
-                else ->
+                state.androidAutoApp ->
                     // The developer setting is in the hint above, once; the row still says its state.
                     "On. Reconnect the car after switching on."
+                else -> "Off. Folio shows in Android Auto once this is on."
             },
             state.androidAutoApp,
             state.accent,
