@@ -88,13 +88,15 @@ fun SessionRail(
     onOpen: (BoardSession) -> Unit,
     onHold: (Offset) -> Unit,
     modifier: Modifier = Modifier,
+    /** The link is down (brief folio-off-3): the rows hold still as well as dim. */
+    still: Boolean = false,
 ) {
     if (sessions.isEmpty()) return
     val shadow = printShadow()
     val first = sessions.first()
     val ageMs = remember(first, readAtMs) { SessionRules.ageMs(readAtMs, first.sinceMs) }
     val live = sessions.any { it.state == SessionState.Working || it.state == SessionState.NeedsYou }
-    val motion = rememberRailMotion(live)
+    val motion = rememberRailMotion(live && !still)
     val openNow = rememberUpdatedState(onOpen)
     val holdNow = rememberUpdatedState(onHold)
     // The rail's own origin in root coordinates: a hold reports a point in the rail's space.

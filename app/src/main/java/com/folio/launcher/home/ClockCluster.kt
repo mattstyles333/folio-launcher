@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,9 +39,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.HomeLink
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.ui.ChargeGreen
 import com.folio.launcher.ui.ClockDateStyle
+import com.folio.launcher.ui.PassCapsStyle
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.QuoteAuthorStyle
 import com.folio.launcher.ui.QuoteStyle
@@ -71,6 +74,13 @@ fun ClockCluster(
     sessions: List<BoardSession> = emptyList(),
     /** When those rows were read, for their ages. */
     sessionsReadAtMs: Long = 0L,
+    /**
+     * The link as the home reads it (brief folio-off-3): Offline or NotAnswering dims the rail's
+     * rows and puts one quiet line under it, or under the quote when nothing is on the board.
+     */
+    homeLink: HomeLink = HomeLink.NotSet,
+    /** The home's ticker: the cue's "last seen" counts on it, as the pass header's does. */
+    linkClock: State<Long>,
     /** The print's wallpaper accent, for a session that needs you. */
     accent: Color = PrintInk,
     /** A tap on the rail: the peek card for that row (the card's button opens the app). */
@@ -90,6 +100,7 @@ fun ClockCluster(
 ) {
     var originInParent by remember { mutableStateOf(Offset.Zero) }
     val shadow = printShadow()
+    val linkStale = homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
     Column(
         modifier.onGloballyPositioned { originInParent = it.positionInParent() },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -103,10 +114,22 @@ fun ClockCluster(
                 sessions = sessions,
                 readAtMs = sessionsReadAtMs,
                 dim = dimClock,
+                still = linkStale,
                 accent = accent,
                 onOpen = onOpenSession,
                 onHold = { local -> onPrintLongPress(originInParent + local) },
+                modifier = if (linkStale) Modifier.alpha(0.6f) else Modifier,
             )
+            if (linkStale) {
+                Spacer(Modifier.height(6.dp))
+                LinkCue(
+                    homeLink = homeLink,
+                    readAtMs = sessionsReadAtMs,
+                    clock = linkClock,
+                    style = PassCapsStyle.copy(shadow = shadow),
+                    colour = PrintInk.copy(alpha = 0.78f),
+                )
+            }
             Spacer(Modifier.height(10.dp))
         } else if (lookName == null && sessionSlot && quote.isNotEmpty()) {
             Text(
@@ -129,6 +152,16 @@ fun ClockCluster(
                     text = quoteAuthor,
                     style = QuoteAuthorStyle.copy(shadow = shadow),
                     color = PrintInk.copy(alpha = if (dimClock) 0.52f else 0.78f),
+                )
+            }
+            if (linkStale) {
+                Spacer(Modifier.height(4.dp))
+                LinkCue(
+                    homeLink = homeLink,
+                    readAtMs = sessionsReadAtMs,
+                    clock = linkClock,
+                    style = PassCapsStyle.copy(shadow = shadow),
+                    colour = PrintInk.copy(alpha = 0.78f),
                 )
             }
             Spacer(Modifier.height(10.dp))

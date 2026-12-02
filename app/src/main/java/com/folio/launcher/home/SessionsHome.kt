@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.AskKind
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.HomeLink
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.SessionGroups
 import com.folio.launcher.data.SessionRules
@@ -96,12 +97,13 @@ private val TicketPerforation = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
 /**
  * The whole home's one ticker (brief sh-2a): once a second while Opagent is started and a waiting or
  * a running row is on show, otherwise once a minute. It is a [State] so nothing but the timer and
- * "last seen" texts reads it — the rows themselves never recompose on a tick.
+ * "last seen" texts reads it — the rows themselves never recompose on a tick. [link] restarts it
+ * when the link changes, so a cue that appears reads the clock as of that moment (brief folio-off-3).
  */
 @Composable
-fun rememberPassClock(live: Boolean): State<Long> {
+fun rememberPassClock(live: Boolean, link: Any? = Unit): State<Long> {
     val clock = remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(live) {
+    LaunchedEffect(live, link) {
         while (true) {
             clock.longValue = System.currentTimeMillis()
             delay(if (live) 1_000L else 60_000L)
@@ -124,6 +126,7 @@ fun rememberPassClock(live: Boolean): State<Long> {
 fun SessionsHome(
     groups: SessionGroups,
     link: OpenCodeLink,
+    homeLink: HomeLink,
     readAtMs: Long,
     clock: State<Long>,
     quote: String,
@@ -135,20 +138,16 @@ fun SessionsHome(
     paused: Boolean = false,
     onShowAll: () -> Unit = {},
 ) {
-    // The read goes cold on its own deadline, not on whichever tick happens to come next (brief
-    // sh-2f note 7): a pass of finished rows ticks once a minute, and a hung read must still dim at
-    // 15 s after the last one.
-    var readCold by remember { mutableStateOf(false) }
-    LaunchedEffect(link, readAtMs) {
-        readCold = false
-        if (link != OpenCodeLink.Ok || readAtMs <= 0L) return@LaunchedEffect
-        val wait = readAtMs + PASS_STALE_MS - System.currentTimeMillis()
-        if (wait > 0L) delay(wait)
-        readCold = true
-    }
-    val stale = link == OpenCodeLink.Unreachable || readCold
+    // Brief folio-off-3: stale is what the link says it is — offline, or a server that should answer
+    // and isn't. LinkPolicy carries the 15 s itself and waits out a handover, so a failure that
+    // leaves the link Live dims nothing (a second one, or one 15 s after the last good read, does).
+    val stale = homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
     val refused = link == OpenCodeLink.Unauthorized
     val hasRows = groups.waiting.isNotEmpty() || groups.running.isNotEmpty() || groups.finished.isNotEmpty()
+    // While stale, every row's timer and age is the one the last read left: the rows get a clock that
+    // stands at that read, so a held RUNNING or NEED YOU row does not count up through the outage.
+    // The header's "last seen" keeps the live clock; the frozen rows are no reason to tick a second.
+    val rowClock: State<Long> = if (stale) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
     val showHeader = stale || refused || hasRows
     // The heights the rows are actually drawn at, and the plan made from the same set (note 4).
     val sizes = rememberPassSizes()
@@ -196,6 +195,7 @@ fun SessionsHome(
                 hasRows = hasRows,
                 stale = stale,
                 refused = refused,
+                homeLink = homeLink,
                 readAtMs = readAtMs,
                 clock = clock,
                 sizes = sizes,
@@ -220,7 +220,7 @@ fun SessionsHome(
                         groups = groups,
                         sizes = sizes,
                         readAtMs = readAtMs,
-                        clock = clock,
+                        clock = rowClock,
                         onOpen = onOpen,
                         onMore = onMore,
                         motion = motion,
@@ -229,7 +229,7 @@ fun SessionsHome(
                 }
                 // The ghost layer belongs to the departure, not to the plan (brief sh-2f note 5):
                 // the last visible ticket tearing off an otherwise empty pass still draws.
-                for (ghost in tickets.departing) GhostTicket(ghost, readAtMs, clock, sizes)
+                for (ghost in tickets.departing) GhostTicket(ghost, readAtMs, rowClock, sizes)
             }
         }
     }
@@ -246,6 +246,7 @@ private fun PassHeader(
     hasRows: Boolean,
     stale: Boolean,
     refused: Boolean,
+    homeLink: HomeLink,
     readAtMs: Long,
     clock: State<Long>,
     sizes: PassSizes,
@@ -298,7 +299,7 @@ private fun PassHeader(
                         },
                 )
             }
-            stale -> LastSeenText(clock, readAtMs)
+            stale -> LinkCue(homeLink, readAtMs, clock)
             else -> CountsLine(groups, flip)
         }
     }
@@ -340,17 +341,50 @@ private fun CountsLine(groups: SessionGroups, flip: Boolean) {
 private class CountPart(val count: Int, val label: String, val colour: Color)
 
 /**
- * The cold read's one line. Its own composable so a tick recomposes this text and nothing else;
- * with no read ever landed there is no time to be seen, just the link.
+ * The link's one quiet line (brief folio-off-3): "Offline · last seen 4m ago", "OpenCode not
+ * answering · last seen 4m ago", or just what it is when no read ever landed. It takes the pass
+ * header's counts slot, and the photo home's line under the rail or the quote. Live, NotSet and
+ * Refused draw nothing here.
+ *
+ * [readAtMs] is the home's own last good read (`HomeUiState.openCodeReadAtMs`, epoch), which the
+ * rows age from too: [HomeLink]'s own timestamp is on the uptime clock, so it is never subtracted
+ * from [clock].
  */
 @Composable
-private fun LastSeenText(clock: State<Long>, readAtMs: Long) {
+internal fun LinkCue(
+    homeLink: HomeLink,
+    readAtMs: Long,
+    clock: State<Long>,
+    style: TextStyle = PassCapsStyle,
+    colour: Color = PrintMute,
+    modifier: Modifier = Modifier,
+) {
     // TalkBack gets a still label, not a number that changes every second.
-    val spoken = if (readAtMs > 0L) "OpenCode hasn't answered for a while" else "OpenCode is unreachable"
-    TickedText(clock, PassCapsStyle, PrintMute, spoken) { now ->
-        if (readAtMs > 0L) passSeen(now - readAtMs) else "OpenCode unreachable"
+    val spoken = when (homeLink) {
+        is HomeLink.Offline -> "OpenCode is offline"
+        is HomeLink.NotAnswering -> "OpenCode is not answering"
+        else -> return
     }
+    TickedText(clock, style, colour, spoken, modifier) { now -> linkCueText(homeLink, readAtMs, now) }
 }
+
+/**
+ * The cue's words, from values: the link, then the last good read's age in [passSeen]'s shape.
+ * Both [readAtMs] and [nowMs] are epoch milliseconds; the link only says whether a read ever
+ * landed, never how long ago (that value is uptime-based).
+ */
+internal fun linkCueText(homeLink: HomeLink, readAtMs: Long, nowMs: Long): String = when (homeLink) {
+    is HomeLink.Offline -> linkCueWords("Offline", homeLink.lastSeenAtMs?.let { readAtMs }, nowMs)
+    is HomeLink.NotAnswering -> linkCueWords("OpenCode not answering", homeLink.lastSeenAtMs?.let { readAtMs }, nowMs)
+    else -> ""
+}
+
+private fun linkCueWords(label: String, readAtMs: Long?, nowMs: Long): String =
+    if (readAtMs == null || readAtMs <= 0L) {
+        label
+    } else {
+        "$label · ${passSeen(nowMs - readAtMs)}"
+    }
 
 /** Nothing waiting, running or finished, and the link is good: a ticket-shaped line and the quote. */
 @Composable
@@ -877,13 +911,14 @@ private fun TickedText(
     style: TextStyle,
     color: Color,
     spoken: String? = null,
+    modifier: Modifier = Modifier,
     text: (Long) -> String,
 ) {
     val measurer = rememberTextMeasurer()
     // The result the layout step reported, for the draw step to paint unchanged.
     val laid = remember { mutableStateOf<TextLayoutResult?>(null) }
     Box(
-        Modifier
+        modifier
             .then(
                 if (spoken == null) {
                     Modifier
