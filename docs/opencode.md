@@ -32,8 +32,10 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   the summary after Connected comes from one best-effort read ("Connected." if it fails); the
   password typed there lives only in that composition.
 - Both values live in `Prefs`. The poll runs only while Opagent is on screen — home or its Settings —
-  never in the background: at once, then every 5 s; a 401 stops the reads until the Settings form
-  saves a pair OpenCode accepts, and any other failure keeps the last board 60 s.
+  never in the background: at once, then every 5 s while the link is Ok; a failed read backs off
+  5 → 10 → 20 → 40 → 60 s; with no network at all it stops until one comes back, and a return or a
+  network change reads at once (`data/LinkPolicy.kt`, pure). A 401 stops the reads until the
+  Settings form saves a pair OpenCode accepts, and any other failure keeps the last board 60 s.
 - A board row that starts needing you buzzes once per process while Opagent is showing
   (`HomeViewModel.noteBuzz`), never twice for the same session until it stops needing you and asks
   again.

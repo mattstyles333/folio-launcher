@@ -139,6 +139,12 @@ data class HomeUiState(
     val brain: BrainStatus = BrainStatus.Off,
     /** The user's own OpenCode server: not set up, being checked, or what the last read found. */
     val openCodeLink: OpenCodeLink = OpenCodeLink.NotSet,
+    /**
+     * The link as [LinkPolicy] reads it (brief folio-off-1): what the phone's network allows, and
+     * whether a failure is a handover, a server that should answer, or being offline. Nothing in
+     * home reads it yet; [openCodeLink] stays the one the docket and the car gate on.
+     */
+    val homeLink: HomeLink = HomeLink.NotSet,
     /** An address is saved (the password may not be, and then nothing is asked). */
     val openCodeAddressSet: Boolean = false,
     /** "1 needs you · 3 working · 1 finished", while [openCodeLink] is Ok. */

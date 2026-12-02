@@ -33,6 +33,7 @@ it plays, session data goes nowhere, and the probe carries fixed test text only.
   any other scheme is refused before anything is saved); No cleartext anywhere:
   `res/xml/network_security_config.xml` is the `base-config cleartextTrafficPermitted="false"` rule
   alone (no `*.ts.net` exception).
-- `ACCESS_NETWORK_STATE` is in the merged manifest because `androidx.media3:media3-common` declares
-  it; it is kept deliberately (removing a library's own permission risks a SecurityException inside
-  media3) and Opagent reads nothing from it.
+- `ACCESS_NETWORK_STATE` is declared here in Opagent's own manifest (as well as by
+  `androidx.media3:media3-common`) and read by `data/Connectivity.kt` alone: the OpenCode poll
+  stops while there is no network and backs off while the link fails. It reads the default
+  network's capabilities only — no data, nothing logged.

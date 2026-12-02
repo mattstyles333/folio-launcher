@@ -12,6 +12,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Brief folio-off-1: Opagent reads the default network (ConnectivityManager) to stop polling a
+         dead OpenCode link. media3-common already declares it; declaring it here keeps the read
+         explicit and independent of that library. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- Android Auto media app (brief aa-1). "An app requires the FOREGROUND_SERVICE and
          FOREGROUND_SERVICE_MEDIA_PLAYBACK permissions to run a playback foreground service"
