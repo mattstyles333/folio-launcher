@@ -52,11 +52,18 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   or running, and for 30 s after the last of them finishes (so a run is seen to land in "finished"),
   then home is the photograph, drawn exactly as Print style draws it. Leaving the launcher with
   nothing live drops the 30 s hold: a return starts on the photo. A refused password shows the pass
-  (it carries that line); a server that isn't answering neither brings the pass up nor takes it
-  down — the held board is what is on screen. `data/PassPresence.kt` is the rule, pure and taking
-  values; `HomeViewModel.buildState` steps it once per rebuild and `HomeUiState.showPass` is the one
-  flag home reads. A rebuild lands at least every 5 s while the activity is started (the presence
-  tick), so the release is on time.
+  (it carries that line). While the link isn't Ok — offline, a server that isn't answering, a read
+  that failed — the last board the server sent is what is on screen, however long: nothing ages out
+  (its windows are judged at the moment it was read), and every look keeps it — the pass, the
+  Sessions photo's rail, Print style's rail — until a read answers, a 401, or a new server or
+  password. Pass or photograph then follows that held board as of its last read (a waiting or
+  running row; the photograph when there was none), and a return while it is down — Offline or
+  NotAnswering, or no network — keeps whichever it was, where a return with a working link still
+  starts on the photo until this start's own read lands (brief folio-off-2). `data/PassPresence.kt`
+  is the rule, pure and taking values;
+  `HomeViewModel.buildState` steps it once per rebuild and `HomeUiState.showPass` is the one flag
+  home reads. A rebuild lands at least every 5 s while the activity is started (the presence tick),
+  so the release is on time.
 - The switch between the two is one 300 ms cross-fade of home's own content — the ground, the clock
   slot with the quote or the Pulse Rail, and the pass — in the house's develop easing, or an instant
   swap under Remove animations (or power saving). Nothing else is choreographed; the sheet, search,
