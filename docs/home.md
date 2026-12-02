@@ -180,8 +180,12 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   and none of the last ten while unseen ones remain.
 - The first print (and onboarding's Today's Bing print) is today's: the local market's newest. First
   unlock after midnight quietly fetches a new Bing if the current print is Bing, or shows the next
-  of Your photos, offline, if it is one of them (a single local photo stays). Caption fades after
-  two seconds.
+  of Your photos, offline, if it is one of them (a single local photo stays). The fetch waits while
+  the phone has no network and runs once when one comes back; after a failure with a network it
+  waits 30 minutes, or the next network change, so a resume inside that window asks nothing.
+  Caption fades after two seconds.
+- With no network, a press for another print (double-tap, Settings › Bing print) says "No network"
+  for two seconds instead of asking; with a network it tries as ever, ignoring that wait.
 - Settings → Previous print restores the one before; a Bing or one of Your photos brought back
   counts as today's print (and the roll goes on from it). Choose photo, Your photos and Previous
   print wait for a print change already on its way instead of being dropped; a second Previous tap

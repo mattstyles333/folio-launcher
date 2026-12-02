@@ -120,6 +120,7 @@ class HomeViewModel(
         repo = app.wallpaper,
         prefsStore = prefsStore,
         fitQuote = ::fitQuote,
+        network = app.connectivity.network,
     )
 
     private val extra = MutableStateFlow(

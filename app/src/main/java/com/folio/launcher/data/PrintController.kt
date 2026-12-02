@@ -1,6 +1,7 @@
 package com.folio.launcher.data
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CoroutineScope
@@ -9,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -71,11 +73,39 @@ class PrintController(
     /** Bank index of the quote that suits a new Bing print (with this salt), or null for the daily pick. */
     private val fitQuote: suspend (WallpaperRepository.BingShot, Int) -> Int? = { _, _ -> null },
     private val today: () -> Int = { QuoteBank.todayIndex() },
+    /**
+     * folio-off-3: the default network. The automatic daily Bing fetch never runs with [Net.None],
+     * runs once when a network comes back, and keeps quiet for [RETRY_MS] after a failure.
+     */
+    private val network: StateFlow<Net> = MutableStateFlow(Net.Validated),
+    /** Elapsed realtime, for the negative cache; injected so the rule is a value, not a clock read. */
+    private val elapsed: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     private val _state = MutableStateFlow(PrintState())
     val state: StateFlow<PrintState> = _state.asStateFlow()
 
     private var captionJob: Job? = null
+
+    /** folio-off-3: when the last automatic daily Bing fetch failed with a network, or null. */
+    private var dailyFailedAt: Long? = null
+
+    /** folio-off-3: the network as last seen, so leaving [Net.None] is a change worth one check. */
+    private var lastNet: Net? = null
+
+    init {
+        // folio-off-3: the daily check follows the default network. A network that comes back (or
+        // changes) clears the negative cache and runs the check once; the first value is skipped
+        // because [start] does the cold-start check itself.
+        scope.launch {
+            network.collect { net ->
+                val before = lastNet
+                lastNet = net
+                if (net == Net.None || before == null || before == net) return@collect
+                dailyFailedAt = null
+                ensureToday()
+            }
+        }
+    }
 
     /** The roll's files change under this: an import, and the tidy that drops what the roll no longer names. */
     private val rollLock = Mutex()
@@ -138,6 +168,8 @@ class PrintController(
                     return@withClaim if (showRoll(prefs, at)) null else PHOTO_FAILED
                 }
                 // No print yet (onboarding's button, after the first fetch failed): today's, as the first print is.
+                // folio-off-3: with no network there is nothing to ask; say so for two seconds.
+                if (network.value == Net.None) return@withClaim NO_NETWORK
                 val shot = repo.importBing(avoid = if (repo.exists()) prefs.recentBing() else emptySet())
                 if (shot != null) {
                     commitBing(shot)
@@ -286,11 +318,20 @@ class PrintController(
             return
         }
         if (prefs.bingDay == day) return
+        // folio-off-3: no network, no request; and a failed attempt with one buys [RETRY_MS] of
+        // quiet, so a resume inside that window doesn't re-run the archive fan-out and download chain.
+        if (network.value == Net.None) return
+        val failedAt = dailyFailedAt
+        if (failedAt != null && elapsed() - failedAt < RETRY_MS) return
         withClaim {
             val shot = repo.importBing(avoid = prefs.recentBing())
-            shot?.let {
-                commitBing(it)
-                it.caption
+            if (shot == null) {
+                dailyFailedAt = elapsed()
+                null
+            } else {
+                dailyFailedAt = null
+                commitBing(shot)
+                shot.caption
             }
         }
     }
@@ -437,6 +478,12 @@ class PrintController(
 
         /** The caption for a picked photo (or the current wallpaper) that couldn't be read. */
         const val PHOTO_FAILED = "Couldn't open that photo"
+
+        /** folio-off-3: a user press with no network says so instead of asking Bing. */
+        const val NO_NETWORK = "No network"
+
+        /** folio-off-3: how long a failed automatic daily Bing fetch keeps quiet with a network. */
+        private const val RETRY_MS = 30 * 60 * 1000L
 
         /** Your photos: the most one roll holds, and the most the picker lets through. */
         const val ROLL_MAX = 30
