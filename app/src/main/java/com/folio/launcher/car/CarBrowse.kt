@@ -8,19 +8,24 @@ import com.folio.launcher.data.SessionGroups
 import com.folio.launcher.data.SessionSpeech
 
 /**
- * Folio's browse tree for Android Auto (brief aa-1, behaviour 3): the three tabs, their sessions
- * as playable items, and the media ids the session and the player hand back and forth. Values in,
+ * Folio's browse tree for Android Auto (brief aa-1, behaviour 3): the tabs, their sessions as
+ * playable items, and the media ids the session and the player hand back and forth. Values in,
  * [MediaItem]s out — no Android service, no network, no clock beyond the [nowMs] the caller read.
  *
  * Android Auto takes the root's children as navigational tabs (browsable items only, at most four)
  * and does not paginate, so the tree is flat: root → tab → every session, in the board's own order
  * (`SessionRules.groups`: waiting oldest first, running longest first, finished failed / unread /
- * read). Counts sit in the tab titles, so the car shows them without asking for the lists.
+ * read). Counts sit in the tab titles, so the car shows them without asking for the lists. The
+ * fourth tab is brief aa-2's Call: one row, an action rather than a session, which presses the
+ * OpenCode app's own Start-call button instead of reading anything.
  */
 enum class CarTab(val key: String, val title: String) {
     NeedsYou("needs", "Needs you"),
     Running("running", "Running"),
     Finished("finished", "Finished"),
+
+    /** Brief aa-2: the one Call OpenCode row, beside the three session lists. */
+    Call("call", "Call"),
     ;
 
     companion object {
@@ -38,6 +43,8 @@ data class CarArtwork(val session: Uri, val waiting: Uri, val running: Uri, val 
         CarTab.NeedsYou -> waiting
         CarTab.Running -> running
         CarTab.Finished -> finished
+        // The call is an action, not a list of sessions: it borrows the session glyph.
+        CarTab.Call -> session
     }
 }
 
@@ -61,6 +68,12 @@ object CarBrowse {
     /** The tab a browsable parent id names, or null (the root, an offline item, a session). */
     fun tabOf(parentId: String): CarTab? =
         if (parentId.startsWith(TAB)) CarTab.of(parentId.removePrefix(TAB)) else null
+
+    /** Brief aa-2: the one playable row of the Call tab. It is never a session and never queued. */
+    const val CALL = "call"
+
+    /** True when a playable media id is the Call row rather than a session. */
+    fun isCall(mediaId: String): Boolean = mediaId == CALL
 
     /** The playable media id of one session in [tab]: its root id is what the reader needs. */
     fun sessionId(tab: CarTab, rootId: String): String = "$SESSION${tab.key}:$rootId"
@@ -96,18 +109,24 @@ object CarBrowse {
         .build()
 
     /**
-     * The root's children: the three tabs with their counts ("Needs you (2)"), each staying even at
-     * zero. While the list isn't live the titles say so; when there is no OpenCode to read at all
-     * (or the password was refused) the root is the one line telling the owner to open Folio.
+     * The root's children: the tabs with their counts ("Needs you (2)"), each staying even at zero.
+     * While the list isn't live the titles say so; when there is no OpenCode to read at all (or the
+     * password was refused) the session lists give way to the one line telling the owner to open
+     * Folio. The Call row needs no server, so it stays beside that line (brief aa-2).
      */
     fun rootChildren(groups: SessionGroups, live: Boolean, connected: Boolean, art: CarArtwork): List<MediaItem> {
-        if (!connected) return listOf(offline(art))
+        if (!connected) return listOf(offline(art), tabItem(CarTab.Call, 1, live, art))
         return CarTab.entries.map { tab -> tabItem(tab, sessions(tab, groups).size, live, art) }
     }
 
     /** One tab as the root lists it: browsable, its count in the title. */
     fun tabItem(tab: CarTab, count: Int, live: Boolean, art: CarArtwork): MediaItem {
-        val title = "${tab.title} ($count)" + if (live) "" else NOT_LIVE
+        // The Call tab has one action in it, so a count says nothing (brief aa-2).
+        val title = if (tab == CarTab.Call) {
+            tab.title
+        } else {
+            "${tab.title} ($count)" + (if (live) "" else NOT_LIVE)
+        }
         return MediaItem.Builder()
             .setMediaId(tabId(tab))
             .setMediaMetadata(
@@ -152,7 +171,28 @@ object CarBrowse {
         CarTab.NeedsYou -> groups.waiting
         CarTab.Running -> groups.running
         CarTab.Finished -> groups.finished
+        // The Call tab lists one action, never a session (brief aa-2).
+        CarTab.Call -> emptyList()
     }
+
+    /**
+     * The Call tab's one row (brief aa-2): "Call OpenCode", with what the setup or the last press
+     * says under it. Playing it presses the OpenCode app's own button; nothing is read aloud.
+     */
+    fun callItem(subtitle: String, art: CarArtwork): MediaItem = MediaItem.Builder()
+        .setMediaId(CALL)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle("Call OpenCode")
+                .setArtist(subtitle)
+                .setAlbumTitle(SessionSpeech.ALBUM)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .setIsPlayable(true)
+                .setIsBrowsable(false)
+                .setArtworkUri(art.tab(CarTab.Call))
+                .build(),
+        )
+        .build()
 
     /**
      * One session as the car lists and plays it: the title, the one subtitle line

@@ -46,6 +46,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.folio.launcher.telemetry.Telemetry
+import com.folio.launcher.car.CallButton
+import com.folio.launcher.car.CallPlan
+import com.folio.launcher.car.CallStep
 import com.folio.launcher.car.CarBoard
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.RingerController
@@ -258,6 +261,17 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestPermission(),
                 ) { granted -> viewModel.onNotificationPermissionResult(granted) }
 
+                // The platform's own consent screen for holding a widget (brief aa-2): the row's
+                // tap allocates the id and stores it before this opens, so whatever comes back
+                // finds it. A refusal releases the id again.
+                val callBindLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult(),
+                ) {
+                    val id = state.carCallWidget
+                    if (!CallButton.held(this@MainActivity, id)) viewModel.forgetCallWidget()
+                    viewModel.refreshSystemState()
+                }
+
                 LaunchedEffect(Unit) {
                     viewModel.accessRequests.collect { screen ->
                         accessLauncher.launch(Intent(screen.settingsAction()))
@@ -282,6 +296,37 @@ class MainActivity : ComponentActivity() {
                             isOrderedSelection = true,
                         ),
                     )
+                }
+
+                /**
+                 * Settings › Car › "OpenCode call" (brief aa-2): the one step left. Install opens
+                 * OpenCode's store page, Hold allocates a widget id of Folio's own host and either
+                 * binds it or opens the platform's consent screen, Appear on top opens that page
+                 * for Folio, and Ready has nothing to do.
+                 */
+                fun setupOpenCodeCall() {
+                    when (CallPlan.step(state.carCallSetup)) {
+                        CallStep.Install -> openOpenCodeStore()
+                        CallStep.Hold -> {
+                            val info = CallButton.provider(this@MainActivity) ?: return
+                            // A stored but unbound id is reused, so a refused consent can't leak ids.
+                            val held = CallButton.held(this@MainActivity, state.carCallWidget)
+                            val id = if (state.carCallWidget > 0 && !held) {
+                                state.carCallWidget
+                            } else {
+                                CallButton.allocate(this@MainActivity)
+                            }
+                            viewModel.saveCallWidget(id)
+                            if (CallButton.bind(this@MainActivity, id, info)) {
+                                viewModel.refreshSystemState()
+                            } else {
+                                callBindLauncher.launch(CallButton.bindIntent(id, info))
+                            }
+                        }
+                        CallStep.Overlay ->
+                            runCatching { startActivity(CallButton.overlayIntent(this@MainActivity)) }
+                        CallStep.Ready -> Unit
+                    }
                 }
 
                 fun openHomeRole() {
@@ -386,6 +431,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onCarBoard = { nav.navigate("car") },
                             onAndroidAutoApp = viewModel::setAndroidAutoApp,
+                            onCallAction = { setupOpenCodeCall() },
+                            onCallPress = { viewModel.pressCall() },
+                            onCallForget = { viewModel.forgetCallWidget() },
                             updateText = updateRow.text,
                             onUpdateTap = {
                                 when (app.updates.onTap()) {
@@ -465,6 +513,20 @@ class MainActivity : ComponentActivity() {
             .recoverCatching {
                 startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
+    }
+
+    /**
+     * OpenCode's own page in the store (brief aa-2's "Install or update" step): the release build's
+     * id, then the play.google.com page when no store app answers. Never the GitHub dev build: that
+     * one is for emulators, not the owner's phone.
+     */
+    private fun openOpenCodeStore() {
+        val id = "ai.opencode.mobilecode"
+        val market = Intent(Intent.ACTION_VIEW, "market://details?id=$id".toUri())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val web = Intent(Intent.ACTION_VIEW, "https://play.google.com/store/apps/details?id=$id".toUri())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(market) }.recoverCatching { startActivity(web) }
     }
 
     /** The one-time "install unknown apps" allow for Folio (contract 12), on the system's page. */

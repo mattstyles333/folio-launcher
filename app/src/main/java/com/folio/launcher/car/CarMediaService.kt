@@ -23,6 +23,8 @@ import androidx.media3.session.SessionError
 import com.folio.launcher.FolioApp
 import com.folio.launcher.R
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.CarCall
+import com.folio.launcher.data.PrefsStore
 import com.folio.launcher.data.SessionGroups
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
@@ -33,6 +35,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -72,6 +75,9 @@ class CarMediaService : MediaLibraryService() {
 
     /** Session calls (notifications) run here, on the player's own thread. */
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Settings › Car's stored call setup, read when the Call tab or its row is asked for. */
+    private val store by lazy { PrefsStore(applicationContext) }
 
     private var library: CarLibrary? = null
     private var player: TtsPlayer? = null
@@ -127,7 +133,8 @@ class CarMediaService : MediaLibraryService() {
         val speech = TtsPlayer(this, io, TtsPlayer.Voice { mediaId ->
             // Only the car's own play may read (brief aa-1h F): with no open window nothing may
             // leave the phone, not even a peek.
-            if (mayRead()) reader.textFor(mediaId) else null
+            // The Call row is an action, not a session: it is never spoken (brief aa-2).
+            if (mayRead() && !CarBrowse.isCall(mediaId)) reader.textFor(mediaId) else null
         })
         player = speech
         session = MediaLibrarySession.Builder(this, speech, Library()).build()
@@ -280,10 +287,12 @@ class CarMediaService : MediaLibraryService() {
             snapshot.live,
         )
         for (tab in CarTab.entries) {
-            val items = if (snapshot.connected) {
-                CarBrowse.tabChildren(tab, snapshot.groups, now, lib.art, snapshot.redact)
-            } else {
-                emptyList()
+            val items = when {
+                // The one Call row needs no server, only the stored widget and the last result.
+                tab == CarTab.Call -> callChildren(lib)
+                snapshot.connected ->
+                    CarBrowse.tabChildren(tab, snapshot.groups, now, lib.art, snapshot.redact)
+                else -> emptyList()
             }
             announce(CarBrowse.tabId(tab), items, snapshot.live)
         }
@@ -300,12 +309,30 @@ class CarMediaService : MediaLibraryService() {
     }
 
     /**
+     * The Call tab's one row (brief aa-2): "Call OpenCode", under it the setup line while nothing is
+     * held, else the last press's result. Read from Prefs, with the widget re-checked so a binding
+     * the system dropped doesn't call itself Ready.
+     */
+    private suspend fun callChildren(lib: CarLibrary): List<MediaItem> {
+        val prefs = runCatching { store.data.first() }.getOrNull()
+        val call = prefs?.carCall ?: CarCall()
+        val held = CallButton.held(this, prefs?.carCallWidget ?: 0)
+        return listOf(CarBrowse.callItem(CallPlan.carSubtitle(held, call), lib.art))
+    }
+
+    /**
      * One parent's children, read once (the car's three tab reads share one board). A read only
      * when the car asked; any other controller sees the last snapshot, or the "not connected" line
      * when there is none (brief aa-1g note 5).
      */
     private suspend fun childrenOf(parentId: String, isCar: Boolean): List<MediaItem> {
         val lib = library ?: return emptyList()
+        // The Call tab costs no read: its one row is the stored widget's state and the last result.
+        if (parentId == CarBrowse.tabId(CarTab.Call)) {
+            val items = callChildren(lib)
+            if (isCar) seen[parentId] = CarBrowse.signature(items, live = true)
+            return items
+        }
         // A tab reload within 3 s of our own notifyChildrenChanged is the browser echoing it, and
         // must not extend the window (brief aa-1i 1). Root requests always are the car's own.
         val echo = CarBrowse.tabOf(parentId) != null && isCar &&
@@ -426,6 +453,24 @@ class CarMediaService : MediaLibraryService() {
                 }
                 val lib = library
                 val wanted = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
+                // The Call row is an action, not a session (brief aa-2): press the OpenCode app's
+                // own button, then play the one row itself, with nothing to read and no queue of
+                // sessions behind it. The player ends idle once the press returns.
+                if (wanted != null && CarBrowse.isCall(wanted.mediaId)) {
+                    if (lib == null) {
+                        result.setException(UnsupportedOperationException("No library"))
+                        return@launch
+                    }
+                    val widgetId = runCatching { store.data.first().carCallWidget }.getOrDefault(0)
+                    val record = CallButton.attempt(this@CarMediaService, store, widgetId)
+                    val held = CallButton.held(this@CarMediaService, widgetId)
+                    val item = CarBrowse.callItem(CallPlan.carSubtitle(held, record), lib.art)
+                    // The tab the car is looking at now says what came of the press.
+                    val tabId = CarBrowse.tabId(CarTab.Call)
+                    if (seen.containsKey(tabId)) announce(tabId, listOf(item), live = true)
+                    result.set(MediaSession.MediaItemsWithStartPosition(mutableListOf(item), 0, 0L))
+                    return@launch
+                }
                 val rootId = wanted?.let { CarBrowse.rootIdOf(it.mediaId) }
                 if (lib == null || wanted == null || rootId == null) {
                     result.setException(UnsupportedOperationException("That is not a Folio session"))
@@ -473,13 +518,19 @@ class CarMediaService : MediaLibraryService() {
                 val plays = mediaItems.any { CarBrowse.rootIdOf(it.mediaId) != null }
                 val snapshot = when {
                     lib == null -> null
+                    // A request that is only the Call row needs no board (brief aa-2).
+                    mediaItems.all { CarBrowse.isCall(it.mediaId) } -> null
                     plays -> playSnapshot(lib)
                     else -> snapshotFor(isCar(mediaSession, controller))
                 }
-                val resolved = if (lib == null || snapshot == null) {
+                val resolved = if (lib == null) {
                     emptyList()
                 } else {
-                    mediaItems.mapNotNull { playable(snapshot, it.mediaId, lib.art) }
+                    mediaItems.mapNotNull { item ->
+                        // The Call row is playable on its own, with no board behind it (brief aa-2).
+                        if (CarBrowse.isCall(item.mediaId)) callChildren(lib).firstOrNull()
+                        else snapshot?.let { playable(it, item.mediaId, lib.art) }
+                    }
                 }
                 if (resolved.isEmpty()) {
                     result.setException(UnsupportedOperationException("No known media item in that request"))
@@ -513,6 +564,8 @@ class CarMediaService : MediaLibraryService() {
     private suspend fun itemFor(mediaId: String, isCar: Boolean): MediaItem? {
         val lib = library ?: return null
         if (mediaId == CarBrowse.ROOT) return CarBrowse.root(lib.art)
+        // The Call row, which needs no board read (brief aa-2).
+        if (CarBrowse.isCall(mediaId)) return callChildren(lib).firstOrNull()
         val snapshot = snapshotFor(isCar)
         CarBrowse.tabOf(mediaId)?.let { tab ->
             val groups = snapshot?.groups ?: SessionGroups()

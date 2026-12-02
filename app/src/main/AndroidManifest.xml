@@ -21,6 +21,15 @@
     <!-- Settings › Car's one test message: posted on demand from that row, never by itself
          (Android 13+ asks for it at the row's first tap). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Settings › Car › "OpenCode call" (brief aa-2): Folio holds the OpenCode app's own Start-call
+         widget and presses it. Android's background-activity-start exemptions include "The app has
+         the SYSTEM_ALERT_WINDOW permission granted by the user" and "The launch is initiated by the
+         device's launcher app, such as when a user taps an app icon or interacts with a widget"
+         (developer.android.com/guide/components/activities/background-starts), and the platform
+         sends a hosted widget's click with MODE_BACKGROUND_ACTIVITY_START_ALLOWED, so this grant is
+         what lets a press from the car start OpenCode. It is never requested as a popup: the row
+         opens Settings › Appear on top for Folio. Nothing else in Folio draws over other apps. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Folio updates itself from its own GitHub Release (Settings › Updates): the one-time
          "install unknown apps" allow, and silent installs for an app updating itself. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

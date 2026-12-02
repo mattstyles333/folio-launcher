@@ -8,6 +8,8 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.folio.launcher.car.CallButton
+import com.folio.launcher.car.CallSetup
 import com.folio.launcher.car.CarMediaSwitch
 import com.folio.launcher.car.CarProbe
 import com.folio.launcher.data.AiApps
@@ -19,6 +21,7 @@ import com.folio.launcher.data.AskOutcome
 import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BrainStatus
+import com.folio.launcher.data.CarCall
 import com.folio.launcher.data.ConnectCheck
 import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FieldInput
@@ -270,6 +273,9 @@ class HomeViewModel(
             val wantCar = prefsStore.data.first().androidAutoApp
             if (CarMediaSwitch.isEnabled(app) != wantCar) CarMediaSwitch.setEnabled(app, wantCar)
         }
+        // Brief aa-2: what Settings › Car's call row shows. Nothing is allocated, bound or pressed
+        // by this read: it only looks at what the phone already has.
+        refreshCallSetup()
         viewModelScope.launch {
             // The home style is the one switch (brief sh-3), and the photo follows it wherever it
             // changes: Settings › Home, OpenCode connected or disconnected. Print starts the print
@@ -386,6 +392,8 @@ class HomeViewModel(
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
             canPostNotifications = canPostNotifications(),
         )
+        // A return from Appear on top or the widget consent comes back through here.
+        refreshCallSetup()
         app.signals.refresh()
         // Each read makes the system parse every day of events it keeps, and Home resumes all day.
         val now = SystemClock.elapsedRealtime()
@@ -569,6 +577,53 @@ class HomeViewModel(
             // A live instance a controller kept bound was closed by Off; On reopens it (aa-1i 3).
             if (enabled) CarMediaSwitch.requestOpen()
             prefsStore.update { it.copy(androidAutoApp = enabled) }
+        }
+    }
+
+    /**
+     * "Call OpenCode" (brief aa-2), Settings › Car and the car's one row alike: press the OpenCode
+     * app's own Start-call button, else open OpenCode on the last session, and record what
+     * happened. Folio cannot see the call start, so the result says only that the button was
+     * pressed. Nothing is pressed unless this runs — no host was listening until now.
+     */
+    fun pressCall() {
+        viewModelScope.launch {
+            val widgetId = prefsStore.data.first().carCallWidget
+            CallButton.attempt(app, prefsStore, widgetId)
+            refreshCallSetup()
+        }
+    }
+
+    /** The widget id Folio holds, written before the platform's consent screen can bind it. */
+    fun saveCallWidget(widgetId: Int) {
+        viewModelScope.launch {
+            prefsStore.update { it.copy(carCallWidget = widgetId) }
+            refreshCallSetup()
+        }
+    }
+
+    /**
+     * "Forget": release the widget id (the binding goes with it) and the last result. The host
+     * lives in this process, so this runs on the app thread, where CallButton expects it.
+     */
+    fun forgetCallWidget() {
+        viewModelScope.launch {
+            val widgetId = prefsStore.data.first().carCallWidget
+            CallButton.forget(app, widgetId)
+            prefsStore.update { it.copy(carCallWidget = 0, carCall = CarCall()) }
+            refreshCallSetup()
+        }
+    }
+
+    /**
+     * Re-read the three steps (installed, provider, held, overlay) off the app thread. Every read
+     * is a query, never a bind: the row can say what is missing without changing anything.
+     */
+    private fun refreshCallSetup() {
+        viewModelScope.launch {
+            val widgetId = prefsStore.data.first().carCallWidget
+            val setup = withContext(Dispatchers.IO) { CallButton.setup(app, widgetId) }
+            extra.value = extra.value.copy(callSetup = setup)
         }
     }
 
@@ -1841,6 +1896,9 @@ class HomeViewModel(
             carTestPending = CarProbe.isWaiting(prefs.carTest.pendingAtMs),
             canPostNotifications = extraState.canPostNotifications,
             androidAutoApp = prefs.androidAutoApp,
+            carCallSetup = extraState.callSetup,
+            carCallWidget = prefs.carCallWidget,
+            carCall = prefs.carCall,
         )
     }
 
@@ -1876,6 +1934,8 @@ class HomeViewModel(
         val openCodeTicket: Long = 0L,
         /** A notification would post right now: Android 13+'s permission, checked on resume and at the tap. */
         val canPostNotifications: Boolean = true,
+        /** Brief aa-2: what the OpenCode call row's three steps are up to right now. */
+        val callSetup: CallSetup = CallSetup(),
     )
 
     companion object {
