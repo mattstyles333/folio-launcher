@@ -4,6 +4,8 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
@@ -852,14 +854,24 @@ fun HomeScreen(
             )
         }
 
-        // The peek card (brief folio-7): over home like the Ask overlay, dismissed by its scrim or a drag down.
+        // The peek card (brief folio-7): a docket that rises from the bottom of the screen and is
+        // dismissed by its dimmed home or a drag down (brief pk-1). The sheet's own 220 ms rise and
+        // leave live in it, so nothing fades in with it; this wrapper only holds it composed for
+        // those 220 ms (an instant hide once they are over) and drops it at once under "Remove
+        // animations", like the pass's motion.
         val peek = state.peek
         var lastPeek by remember { mutableStateOf<SessionPeek?>(null) }
         SideEffect { if (peek != null) lastPeek = peek }
+        val docketMotion = rememberPassMotionAllowed()
         AnimatedVisibility(
             visible = peek != null,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(140)),
+            enter = EnterTransition.None,
+            exit = if (docketMotion.still) {
+                ExitTransition.None
+            } else {
+                // Held unchanged while the sheet slides out, then gone: the dim never animates.
+                fadeOut(tween(durationMillis = 1, delayMillis = 220))
+            },
         ) {
             val shown = peek ?: lastPeek
             if (shown != null) {
