@@ -4,11 +4,14 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -66,7 +69,6 @@ import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
-import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OpenCodeLink
@@ -178,11 +180,17 @@ fun HomeScreen(
     val revealProgress = remember { Animatable(0f) }
     val appMenu = rememberAppMenuState()
 
-    val sessions = state.homeStyle == HomeStyle.Sessions
+    // The Sessions home's one flag (brief ip-1): the pass while something needs you or runs, else the
+    // print. Print style never shows the pass, so the old style flag is gone: everything below that
+    // used to ask "is this Sessions style?" now asks what is actually on screen.
+    val showPass = state.showPass
+    // Remove animations (and power saving) stills the pass: the switch between pass and print is an
+    // instant swap, and the docket drops at once, exactly as the pass's own motion does.
+    val motion = rememberPassMotionAllowed()
     // The pass is on screen and nothing covers it. These are the same conditions SessionsHome's own
     // paused input uses, so the ticker and the pass always agree on whether the pass is live.
     val passStill = sheetOpen || state.peek != null || appMenu.shown != null || pinSlot >= 0
-    val passOnScreen = sessions && state.onboarding == null && !searchOpen && !askOpen &&
+    val passOnScreen = showPass && state.onboarding == null && !searchOpen && !askOpen &&
         (boardOpen || !passStill)
     // The board behind "+N more" belongs to the pass's rows: a refused password, a disconnect, a
     // switch to Print or a board that emptied closes it. An empty opaque screen is never a place to
@@ -190,7 +198,7 @@ fun HomeScreen(
     val boardHasRows = state.sessionGroups.let {
         it.waiting.isNotEmpty() || it.running.isNotEmpty() || it.finished.isNotEmpty()
     }
-    val boardLive = sessions && boardHasRows && state.openCodeLink != OpenCodeLink.NotSet &&
+    val boardLive = showPass && boardHasRows && state.openCodeLink != OpenCodeLink.NotSet &&
         state.openCodeLink != OpenCodeLink.Unauthorized
     LaunchedEffect(boardOpen, boardLive) {
         if (boardOpen && !boardLive) boardOpen = false
@@ -382,8 +390,9 @@ fun HomeScreen(
             .detectPrintTaps(
                 enabled = gesturesEnabled,
                 onDoubleTap = {
-                    // The pass has no print to turn (brief sh-3): a double tap does nothing there.
-                    if (!sessions && pull.px < 8f) {
+                    // No print under the pass (brief ip-1): a double tap turns the next print only
+                    // while the photo is home, as Print style always does.
+                    if (!showPass && pull.px < 8f) {
                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                         onNextBing()
                     }
@@ -428,32 +437,38 @@ fun HomeScreen(
         }
 
         val parallax = rememberParallax(
-            enabled = !sessions && gesturesEnabled && !developing,
+            // The sensor lives only while the photo is actually on screen (brief ip-1).
+            enabled = !showPass && gesturesEnabled && !developing,
         )
         val namedLook = targetLook ?: look
-        if (sessions) {
-            // The pass's ground (brief sh-2a): no photo, VoidBlack lifting a touch at the top,
-            // drawn as one background, never as a layer per frame.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack)),
-            )
-        } else {
-            WallpaperLayer(
-                photo = state.wallpaper,
-                mode = look,
-                accent = state.accent,
-                parallax = parallax,
-                reveal = targetLook?.let {
-                    GradeReveal(
-                        origin = revealOrigin,
-                        progress = revealProgress.value,
-                        target = it,
-                    )
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+        // The one switch (brief ip-1): a 300 ms cross-fade of home's own content on both of its sides
+        // — the ground here under the scrim, and the clock slot with the pass or the rail below the
+        // gesture layer — or an instant swap under Remove animations. Nothing else is choreographed.
+        HomeSwitch(showPass = showPass, instant = motion.still) { pass ->
+            if (pass) {
+                // The pass's ground (brief sh-2a): no photo, VoidBlack lifting a touch at the top,
+                // drawn as one background, never as a layer per frame.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack)),
+                )
+            } else {
+                WallpaperLayer(
+                    photo = state.wallpaper,
+                    mode = look,
+                    accent = state.accent,
+                    parallax = parallax,
+                    reveal = targetLook?.let {
+                        GradeReveal(
+                            origin = revealOrigin,
+                            progress = revealProgress.value,
+                            target = it,
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         // The scrim under the sheet is drawn, not layered: a layer's alpha filled a full-screen
@@ -469,11 +484,11 @@ fun HomeScreen(
 
         // The print's gestures are pointer input only. Assistive tech gets the everyday ones as
         // actions, on the gestures' own guards, while the print is home's to touch. The pass has no
-        // print to advance, so "Next print" isn't offered there (brief sh-3).
+        // print to advance, so "Next print" isn't offered there (brief ip-1).
         val printActions = if (gesturesEnabled && !pull.showing) {
             val center = Offset(constraints.maxWidth / 2f, constraints.maxHeight / 2f)
             buildList {
-                if (!sessions) {
+                if (!showPass) {
                     add(
                         CustomAccessibilityAction("Next print") {
                             if (pull.px < 8f) {
@@ -515,7 +530,7 @@ fun HomeScreen(
                         Modifier
                     } else {
                         Modifier.semantics {
-                            contentDescription = if (sessions) "Home" else "Print"
+                            contentDescription = if (showPass) "Home" else "Print"
                             customActions = printActions
                         }
                     },
@@ -541,117 +556,124 @@ fun HomeScreen(
             else -> null
         }
         // The hint stacks under the clock: on the clock's own top anchor it covered the quote.
-        // In the sessions style this column is the whole screen's trunk (brief sh-2a): the clock,
-        // then the pass in the room the strip and dock leave. Print style keeps it as it was.
-        Column(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .then(if (sessions) Modifier.fillMaxSize() else Modifier),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // Composed whenever home is idle: with Show clock off, the clock's slot is still the way into Settings.
-            if (!searchOpen && !askOpen && state.onboarding == null) {
-                ClockCluster(
-                    showClock = state.showClock,
-                    dimClock = namedLook == RingerVisual.Silent && (!developing || revealProgress.value > 0.45f),
-                    showCharge = chargeHairlineVisible(state.charging, state.charge),
-                    charge = state.charge,
-                    chargeColor = chargeOvalColor(state.charging, namedLook),
-                    quote = state.quote,
-                    quoteAuthor = state.quoteAuthor,
-                    sessions = state.openCodeSessions,
-                    sessionsReadAtMs = state.openCodeReadAtMs,
-                    sessionSlot = !sessions,
-                    accent = state.accent,
-                    onOpenSession = onOpenPeek,
-                    lookName = if (developing || flashLook) namedLook.label() else null,
-                    caption = if (sessions) "" else state.wallpaperCaption,
-                    captionBusy = if (sessions) false else state.wallpaperBusy,
-                    onClockTap = { },
-                    onClockLongPress = onOpenSettings,
-                    onPrintLongPress = { cycleRingerFrom(it) },
-                    modifier = Modifier
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                        .padding(top = (paneHeight * 0.045f).coerceIn(18.dp, 32.dp))
-                        .graphicsLayer {
-                            val span = (maxSheetPx - peekSheetPx).coerceAtLeast(1f)
-                            val pastPeek = ((pull.px - peekSheetPx) / span).coerceIn(0f, 1f)
-                            alpha = 1f - pastPeek * 0.92f
-                            translationY = -pastPeek * 18f
-                        },
-                )
-            }
-            hint?.let { (text, action) ->
-                Box(
-                    Modifier
-                        .padding(top = 10.dp, start = 20.dp, end = 20.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(VoidBlack.copy(alpha = 0.75f))
-                        .clickable(onClick = action)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text,
-                        color = PrintInk.copy(alpha = 0.7f),
-                        fontSize = 12.sp,
+        // This column is the whole screen's trunk while the pass is home (brief sh-2a): the clock,
+        // then the pass in the room the strip and dock leave. With the photo it is as it always was.
+        HomeSwitch(
+            showPass = showPass,
+            instant = motion.still,
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) { pass ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (pass) Modifier.fillMaxSize() else Modifier),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Composed whenever home is idle: with Show clock off, the clock's slot is still the way into Settings.
+                if (!searchOpen && !askOpen && state.onboarding == null) {
+                    ClockCluster(
+                        showClock = state.showClock,
+                        dimClock = namedLook == RingerVisual.Silent && (!developing || revealProgress.value > 0.45f),
+                        showCharge = chargeHairlineVisible(state.charging, state.charge),
+                        charge = state.charge,
+                        chargeColor = chargeOvalColor(state.charging, namedLook),
+                        quote = state.quote,
+                        quoteAuthor = state.quoteAuthor,
+                        sessions = state.openCodeSessions,
+                        sessionsReadAtMs = state.openCodeReadAtMs,
+                        // The pass draws its own rows below the clock; with the photo the quote's slot
+                        // is the Pulse Rail's while the board has rows, exactly as Print style has it.
+                        sessionSlot = !pass,
+                        accent = state.accent,
+                        onOpenSession = onOpenPeek,
+                        lookName = if (developing || flashLook) namedLook.label() else null,
+                        caption = if (pass) "" else state.wallpaperCaption,
+                        captionBusy = if (pass) false else state.wallpaperBusy,
+                        onClockTap = { },
+                        onClockLongPress = onOpenSettings,
+                        onPrintLongPress = { cycleRingerFrom(it) },
+                        modifier = Modifier
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                            .padding(top = (paneHeight * 0.045f).coerceIn(18.dp, 32.dp))
+                            .graphicsLayer {
+                                val span = (maxSheetPx - peekSheetPx).coerceAtLeast(1f)
+                                val pastPeek = ((pull.px - peekSheetPx) / span).coerceIn(0f, 1f)
+                                alpha = 1f - pastPeek * 0.92f
+                                translationY = -pastPeek * 18f
+                            },
                     )
                 }
-            }
-            if (sessions && !searchOpen && !askOpen && state.onboarding == null) {
-                // The pass's own room: from under the clock down to the strip's top, inside the
-                // safe-drawing insets (never a share of the raw screen). Its rows pull the sheet
-                // exactly as the bare ground does, so a drag that starts on a row still opens it.
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(
-                                WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
-                            ),
+                hint?.let { (text, action) ->
+                    Box(
+                        Modifier
+                            .padding(top = 10.dp, start = 20.dp, end = 20.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VoidBlack.copy(alpha = 0.75f))
+                            .clickable(onClick = action)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text,
+                            color = PrintInk.copy(alpha = 0.7f),
+                            fontSize = 12.sp,
                         )
-                        // The pass's ground takes home's gestures itself (brief sh-3f note 2): its
-                        // rows and the sheet pull are inside, so they see a touch first and keep
-                        // their own taps and drags — and the tap and hold detectors skip any
-                        // touch a row has already taken (brief sh-3g note B).
-                        .then(groundGestures(requireUnconsumed = true)),
-                ) {
-                    BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val area = (maxHeight - PassMetrics.BOTTOM_RESERVE.dp).coerceAtLeast(0.dp)
-                        SessionsHome(
-                            groups = state.sessionGroups,
-                            link = state.openCodeLink,
-                            readAtMs = state.openCodeReadAtMs,
-                            clock = passClock,
-                            quote = state.quote,
-                            availableDp = area.value,
-                            onOpen = onOpenPeek,
-                            onMore = { boardOpen = true },
-                            onOpenSettings = onOpenSettings,
-                            // Still while the sheet is open or an overlay covers the home.
-                            paused = passStill || boardOpen,
-                            // The counts line opens the whole board: a group with no room is one tap away.
-                            onShowAll = { boardOpen = true },
-                            modifier = Modifier
-                                .padding(horizontal = 20.dp)
-                                .graphicsLayer {
-                                    val span = (maxSheetPx - peekSheetPx).coerceAtLeast(1f)
-                                    val pastPeek = ((pull.px - peekSheetPx) / span).coerceIn(0f, 1f)
-                                    alpha = 1f - pastPeek * 0.92f
-                                    translationY = -pastPeek * 18f
-                                }
-                                .folioSheetPull(
-                                    enabled = gesturesEnabled,
-                                    pull = pull,
-                                    maxPx = maxSheetPx,
-                                    onGrab = { grabSheet() },
-                                    onSettle = { settleSheet(it) },
-                                    onSwipeDownShade = {
-                                        if (onExpandShade != null) onExpandShade() else StatusShade.expand(context)
-                                    },
+                    }
+                }
+                if (pass && !searchOpen && !askOpen && state.onboarding == null) {
+                    // The pass's own room: from under the clock down to the strip's top, inside the
+                    // safe-drawing insets (never a share of the raw screen). Its rows pull the sheet
+                    // exactly as the bare ground does, so a drag that starts on a row still opens it.
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(
+                                    WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
                                 ),
-                        )
+                            )
+                            // The pass's ground takes home's gestures itself (brief sh-3f note 2): its
+                            // rows and the sheet pull are inside, so they see a touch first and keep
+                            // their own taps and drags — and the tap and hold detectors skip any
+                            // touch a row has already taken (brief sh-3g note B).
+                            .then(groundGestures(requireUnconsumed = true)),
+                    ) {
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                            val area = (maxHeight - PassMetrics.BOTTOM_RESERVE.dp).coerceAtLeast(0.dp)
+                            SessionsHome(
+                                groups = state.sessionGroups,
+                                link = state.openCodeLink,
+                                readAtMs = state.openCodeReadAtMs,
+                                clock = passClock,
+                                quote = state.quote,
+                                availableDp = area.value,
+                                onOpen = onOpenPeek,
+                                onMore = { boardOpen = true },
+                                onOpenSettings = onOpenSettings,
+                                // Still while the sheet is open or an overlay covers the home.
+                                paused = passStill || boardOpen,
+                                // The counts line opens the whole board: a group with no room is one tap away.
+                                onShowAll = { boardOpen = true },
+                                modifier = Modifier
+                                    .padding(horizontal = 20.dp)
+                                    .graphicsLayer {
+                                        val span = (maxSheetPx - peekSheetPx).coerceAtLeast(1f)
+                                        val pastPeek = ((pull.px - peekSheetPx) / span).coerceIn(0f, 1f)
+                                        alpha = 1f - pastPeek * 0.92f
+                                        translationY = -pastPeek * 18f
+                                    }
+                                    .folioSheetPull(
+                                        enabled = gesturesEnabled,
+                                        pull = pull,
+                                        maxPx = maxSheetPx,
+                                        onGrab = { grabSheet() },
+                                        onSettle = { settleSheet(it) },
+                                        onSwipeDownShade = {
+                                            if (onExpandShade != null) onExpandShade() else StatusShade.expand(context)
+                                        },
+                                    ),
+                            )
+                        }
                     }
                 }
             }
@@ -865,11 +887,10 @@ fun HomeScreen(
         val peek = state.peek
         var lastPeek by remember { mutableStateOf<SessionPeek?>(null) }
         SideEffect { if (peek != null) lastPeek = peek }
-        val docketMotion = rememberPassMotionAllowed()
         AnimatedVisibility(
             visible = peek != null,
             enter = EnterTransition.None,
-            exit = if (docketMotion.still) {
+            exit = if (motion.still) {
                 ExitTransition.None
             } else {
                 // Held unchanged while the sheet slides out, then gone: the dim never animates.
@@ -941,6 +962,31 @@ fun HomeScreen(
 
 private fun developSpec() = tween<Float>(
     durationMillis = 580,
+    easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f),
+)
+
+/**
+ * The one switch between the pass and the print (brief ip-1): one target, one 300 ms fade on each of
+ * home's own sides — the ground, and the clock slot with the pass or the rail — in the house's
+ * develop easing, or an instant swap under Remove animations | power saving.
+ */
+@Composable
+private fun HomeSwitch(
+    showPass: Boolean,
+    instant: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable (Boolean) -> Unit,
+) {
+    Crossfade(
+        targetState = showPass,
+        modifier = modifier,
+        animationSpec = if (instant) snap() else switchSpec(),
+        label = "home-switch",
+    ) { pass -> content(pass) }
+}
+
+private fun switchSpec(): FiniteAnimationSpec<Float> = tween(
+    durationMillis = 300,
     easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f),
 )
 

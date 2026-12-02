@@ -38,6 +38,7 @@ import com.folio.launcher.data.OpenCodeConnectResult
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.data.OpenRouter
+import com.folio.launcher.data.PassPresence
 import com.folio.launcher.data.PeekAnswer
 import com.folio.launcher.data.PeekAnswerResult
 import com.folio.launcher.data.PeekAsk
@@ -175,8 +176,24 @@ class HomeViewModel(
     /** The client for the saved address and password, so its parent cache outlives one read. */
     private var openCodeClient: OpenCodeClient? = null
 
-    /** The home style the last prefs read resolved to; null until the first (start() covers that one). */
-    private var styleSeen: HomeStyle? = null
+    /**
+     * The Sessions home's one decision (brief ip-1), stepped in [buildState] and read by every use of
+     * the old style flag in home. [presenceFresh] is a return to the foreground this start hasn't read
+     * the board for yet: the 30 s hold is not claimed from the board it was left on.
+     */
+    @Volatile
+    private var presence = PassPresence()
+
+    @Volatile
+    private var presenceFresh = false
+
+    /** True once the activity has been started before: the next start is a return, not a cold start. */
+    private var hasBeenStarted = false
+
+    /** The rebuild the pass's 30 s release rides on (brief ip-1): bumped every 5 s while started. */
+    private val presenceTick = MutableStateFlow(0L)
+
+    private var presenceTickJob: Job? = null
 
     /** One board read at a time: the client's parent cache isn't safe to share between ticks. */
     private val openCodeLock = Mutex()
@@ -251,7 +268,9 @@ class HomeViewModel(
         usageStore.data,
         appsRepo.apps,
         combine(ringer.visual, ringer.needsDndAccess) { visual, dnd -> visual to dnd },
-        combine(print.state, extra) { p, e -> p to e },
+        // The presence tick rides with the board (brief ip-1): a rebuild at least every 5 s while
+        // Opagent is up, so the pass's 30 s release lands on time even when nothing else changes.
+        combine(print.state, extra, presenceTick) { p, e, _ -> p to e },
     ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState) ->
         buildState(prefs, usage, apps, visual, needsDnd, printState, extraState)
     }
@@ -277,19 +296,6 @@ class HomeViewModel(
         // Settings › Car's call row shows. Nothing is allocated, bound or pressed beyond that.
         settlePendingCall()
         refreshCallSetup()
-        viewModelScope.launch {
-            // The home style is the one switch (brief sh-3), and the photo follows it wherever it
-            // changes: Settings › Home, OpenCode connected or disconnected. Print starts the print
-            // (the stored photo at once, then today's check); Sessions stops what it had on its way.
-            // The first read is start()'s: only a later change acts here.
-            prefsStore.data.collect { prefs ->
-                val style = prefs.resolvedHomeStyle()
-                val was = styleSeen
-                styleSeen = style
-                if (was == null || was == style) return@collect
-                if (style == HomeStyle.Sessions) print.stop() else print.ensureToday()
-            }
-        }
         viewModelScope.launch {
             combine(prefsStore.data, usageStore.data, appsRepo.apps) { p, u, a -> Triple(p, u, a) }
                 .collect { (prefs, usage, apps) ->
@@ -897,12 +903,36 @@ class HomeViewModel(
         started = isStarted
         // The OpenCode board is read only while Opagent is up: at once, then every 5 s (contract §3).
         if (isStarted) {
+            // Back on screen: with nothing live the pass goes at once, so no 30 s hold from before he
+            // left survives (brief ip-1). A cold start keeps what it had, like any other rebuild.
+            presenceFresh = hasBeenStarted
+            hasBeenStarted = true
             startOpenCodePoll()
+            startPresenceTick()
         } else {
             stopOpenCodePoll()
+            stopPresenceTick()
             // The peek's fetch runs only while Opagent is showing too: leaving closes the card.
             closePeek()
         }
+    }
+
+    /** A rebuild at least every 5 s while started, on which the pass's 30 s release lands (brief ip-1). */
+    private fun startPresenceTick() {
+        stopPresenceTick()
+        // Once now, so a return to the foreground swaps to the print before any read answers.
+        presenceTick.update { it + 1 }
+        presenceTickJob = viewModelScope.launch {
+            while (true) {
+                delay(OPENCODE_TICK_MS)
+                presenceTick.update { it + 1 }
+            }
+        }
+    }
+
+    private fun stopPresenceTick() {
+        presenceTickJob?.cancel()
+        presenceTickJob = null
     }
 
     fun openGoogleSearch(host: Context) {
@@ -1706,6 +1736,8 @@ class HomeViewModel(
         if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
             // Contract §3: no request at all until both are set. The next tick looks again.
             forgetOpenCode()
+            // Nothing to trust at a fresh start either: the style is Print until both are saved.
+            presenceFresh = false
             return@withLock false
         }
         val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch(prefs.openCodeAskTimes)
@@ -1740,6 +1772,9 @@ class HomeViewModel(
                         openCodePair = pair,
                     )
                 }
+                // The board is this start's own answer: it can be trusted again (brief ip-1). After
+                // the update, so a rebuild racing this read sees the new board and the flag together.
+                presenceFresh = false
                 // Brief folio-7: a row that has just started needing you buzzes, once per update.
                 val board = fetch.board
                 if (board != null) {
@@ -1750,6 +1785,8 @@ class HomeViewModel(
             // Contract §3: stop until the address or password changes. Never another server's rows.
             OpenCodeLink.Unauthorized -> {
                 openCodeOkAt = null
+                // Refused is an answer: the pass says so, fresh start or not (brief ip-1).
+                presenceFresh = false
                 extra.update {
                     it.copy(
                         openCodeLink = OpenCodeLink.Unauthorized,
@@ -1921,6 +1958,19 @@ class HomeViewModel(
         }
         val homeStyle = prefs.resolvedHomeStyle()
         sessionsHome = homeStyle == HomeStyle.Sessions
+        // Brief ip-1: the one decision the home reads. Live is a session waiting or running; a return
+        // to the foreground keeps the pass up only while the held board reads live, and its own first
+        // read is what may start a new 30 s, so the print is what he comes back to.
+        val fresh = presenceFresh
+        val live = sessionGroups.waiting.isNotEmpty() || sessionGroups.running.isNotEmpty()
+        val presenceNow = presence.step(
+            style = homeStyle,
+            link = openCode,
+            live = live,
+            nowMs = SystemClock.elapsedRealtime(),
+            freshStart = fresh,
+        )
+        presence = presenceNow
 
         return HomeUiState(
             apps = apps,
@@ -1965,6 +2015,7 @@ class HomeViewModel(
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else extraState.openCodeReadAtMs,
             sessionGroups = sessionGroups,
             homeStyle = homeStyle,
+            showPass = presenceNow.showPass,
             // Brief folio-9: only OpenCode chosen, an address and password saved (so a link), and
             // the last board read Ok. Anything else and Ask is exactly as it was.
             askOpenCode = aiKind == AiKind.OpenCode && openCode == OpenCodeLink.Ok,

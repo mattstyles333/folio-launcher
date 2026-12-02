@@ -203,7 +203,8 @@ fun SettingsScreen(
                         "Home",
                         when {
                             state.openCodeLink == OpenCodeLink.NotSet -> "Print · connect OpenCode for Sessions"
-                            state.homeStyle == HomeStyle.Sessions -> "Sessions · the pass. Tap for the print."
+                            state.homeStyle == HomeStyle.Sessions ->
+                                "Sessions · the pass while agents work, the photo when idle"
                             else -> "Print · the photo. Tap for the pass."
                         },
                         enabled = state.openCodeLink != OpenCodeLink.NotSet,
@@ -239,30 +240,29 @@ fun SettingsScreen(
                         },
                     ) { onCycleAi() }
 
-                    // The photo's rows only exist in Print style (brief sh-3): the pass has no print to change.
-                    if (state.homeStyle == HomeStyle.Print) {
-                        SectionLabel("PRINT")
-                        // The picker comes back here, not to the clock, so a photo that can't be read says so here.
-                        SettingsRow(
-                            "Choose photo",
-                            state.wallpaperCaption.takeIf { it == PrintController.PHOTO_FAILED } ?: "Replace the print",
-                        ) { onPickPhoto() }
-                        // The picker comes back here too: how many made it in, and how many couldn't be read.
-                        SettingsRow(
-                            "Your photos",
-                            when {
-                                state.rollNote.isNotEmpty() -> state.rollNote
-                                state.rollSize > 0 -> "${state.rollSize} photos, one a day. Double-tap for the next."
-                                else -> "Up to ${PrintController.ROLL_MAX}, one a day"
-                            },
-                        ) { onPickPhotos() }
-                        SettingsRow(
-                            "Bing print",
-                            if (state.rollSize > 0) "Back to Bing's prints" else "Double-tap the print for the next one",
-                        ) { onNextBing() }
-                        if (state.hasPreviousPrint) {
-                            SettingsRow("Previous print", "The one before this") { onPreviousPrint() }
-                        }
+                    // The photo's rows (brief ip-1): both styles now show the print whenever nothing is
+                    // live, so they belong in Sessions style too.
+                    SectionLabel("PRINT")
+                    // The picker comes back here, not to the clock, so a photo that can't be read says so here.
+                    SettingsRow(
+                        "Choose photo",
+                        state.wallpaperCaption.takeIf { it == PrintController.PHOTO_FAILED } ?: "Replace the print",
+                    ) { onPickPhoto() }
+                    // The picker comes back here too: how many made it in, and how many couldn't be read.
+                    SettingsRow(
+                        "Your photos",
+                        when {
+                            state.rollNote.isNotEmpty() -> state.rollNote
+                            state.rollSize > 0 -> "${state.rollSize} photos, one a day. Double-tap for the next."
+                            else -> "Up to ${PrintController.ROLL_MAX}, one a day"
+                        },
+                    ) { onPickPhotos() }
+                    SettingsRow(
+                        "Bing print",
+                        if (state.rollSize > 0) "Back to Bing's prints" else "Double-tap the print for the next one",
+                    ) { onNextBing() }
+                    if (state.hasPreviousPrint) {
+                        SettingsRow("Previous print", "The one before this") { onPreviousPrint() }
                     }
 
                     SectionLabel("OPENCODE")

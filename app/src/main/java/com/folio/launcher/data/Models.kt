@@ -149,6 +149,12 @@ data class HomeUiState(
     val sessionGroups: SessionGroups = SessionGroups(),
     /** The stored home style, else Sessions when OpenCode is configured, else Print (brief sh-1). */
     val homeStyle: HomeStyle = HomeStyle.Print,
+    /**
+     * Home is the pass, not the print (brief ip-1): true in Sessions style while a session needs you
+     * or is running, and for 30 s after the last one finishes; always false in Print style. The one
+     * derived flag — [PassPresence] decides it in `HomeViewModel.buildState`, home only reads it.
+     */
+    val showPass: Boolean = false,
     /** When those rows were read: a row's age is this minus its `sinceMs`, never below zero. */
     val openCodeReadAtMs: Long = 0L,
     /** The peek card's session and what was last read of it; null = the card is closed. */
