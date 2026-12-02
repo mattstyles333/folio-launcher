@@ -94,6 +94,12 @@ class CarMediaService : MediaLibraryService() {
     /** The last list each parent was served or announced, so only a changed tab is notified. */
     private val seen = HashMap<String, String>()
 
+    /**
+     * When each parent was last announced (elapsedRealtime). The legacy browser reloads a tab when
+     * Folio notifies it, and that reload must not count as the car asking again (brief aa-1i 1).
+     */
+    private val announcedAt = HashMap<String, Long>()
+
     /** True while this process shows the bare home: no library, no engine, no session. */
     private val bareMode: Boolean get() = (application as? FolioApp)?.safeMode == true
 
@@ -139,6 +145,14 @@ class CarMediaService : MediaLibraryService() {
             return START_NOT_STICKY
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    /**
+     * Switching the row back On while this instance is still alive (a controller held it bound):
+     * the closed flag goes, so plays read again (brief aa-1i 3). Nothing else changes.
+     */
+    internal fun reopen() {
+        closed = false
     }
 
     /**
@@ -226,15 +240,31 @@ class CarMediaService : MediaLibraryService() {
         session.isAutoCompanionController(controller) || session.isAutomotiveController(controller)
 
     /**
-     * The board a browse or play request is answered from: a read only when the car asked and the
-     * switch is on, else the last snapshot (null when there is none) — never a read for anything
-     * else. Opening the window here is what keeps the 10 s refresh alive while the car is in use.
+     * The board a browse request is answered from: a read only when the car asked and the switch is
+     * on, else the last snapshot (null when there is none) — never a read for anything else.
+     * Opening the window here is what keeps the 10 s refresh alive while the car is in use.
      */
-    private suspend fun snapshotFor(isCar: Boolean): CarLibrary.Snapshot? {
+    private suspend fun snapshotFor(isCar: Boolean, extend: Boolean = true): CarLibrary.Snapshot? {
         val lib = library ?: return null
         if (!isCar || closed) return lib.cached()
+        // An echo of our own announcement is answered from the snapshot: it is not the car asking.
+        if (!extend) return lib.cached()
         touch()
         if (closed) return lib.cached()
+        return lib.board()
+    }
+
+    /**
+     * The board a play is answered from (brief aa-1i 2): a play of one of Folio's sessions is the
+     * car's request whatever controller carried it (the legacy transport controller's package is
+     * not always Android Auto's), so it opens the window and reads when the snapshot is older than
+     * that window. Browsing by any other controller stays cache-only.
+     */
+    private suspend fun playSnapshot(lib: CarLibrary): CarLibrary.Snapshot? {
+        if (closed) return lib.cached()
+        touch()
+        val cached = lib.cached()
+        if (cached != null && SystemClock.elapsedRealtime() - cached.atElapsedMs < WINDOW_MS) return cached
         return lib.board()
     }
 
@@ -264,6 +294,7 @@ class CarMediaService : MediaLibraryService() {
         val was = seen.put(parentId, signature)
         // Only a parent the car already has is announced: nothing was ever served otherwise.
         if (was != null && was != signature) {
+            announcedAt[parentId] = SystemClock.elapsedRealtime()
             session?.notifyChildrenChanged(parentId, items.size, null)
         }
     }
@@ -275,7 +306,11 @@ class CarMediaService : MediaLibraryService() {
      */
     private suspend fun childrenOf(parentId: String, isCar: Boolean): List<MediaItem> {
         val lib = library ?: return emptyList()
-        val snapshot = snapshotFor(isCar)
+        // A tab reload within 3 s of our own notifyChildrenChanged is the browser echoing it, and
+        // must not extend the window (brief aa-1i 1). Root requests always are the car's own.
+        val echo = CarBrowse.tabOf(parentId) != null && isCar &&
+            announcedAt[parentId]?.let { SystemClock.elapsedRealtime() - it < ECHO_MS } == true
+        val snapshot = snapshotFor(isCar, extend = !echo)
         val now = System.currentTimeMillis()
         val items = when {
             parentId == CarBrowse.ROOT ->
@@ -391,10 +426,15 @@ class CarMediaService : MediaLibraryService() {
                 }
                 val lib = library
                 val wanted = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
-                val snapshot = snapshotFor(isCar(mediaSession, controller))
-                val found = if (snapshot == null || wanted == null) null else findSession(snapshot, wanted.mediaId)
                 val rootId = wanted?.let { CarBrowse.rootIdOf(it.mediaId) }
-                if (lib == null || snapshot == null || wanted == null || found == null || rootId == null) {
+                if (lib == null || wanted == null || rootId == null) {
+                    result.setException(UnsupportedOperationException("That is not a Folio session"))
+                    return@launch
+                }
+                // A play of one of Folio's sessions counts as activity whatever controller sent it.
+                val snapshot = playSnapshot(lib)
+                val found = if (snapshot == null) null else findSession(snapshot, wanted.mediaId)
+                if (snapshot == null || found == null) {
                     result.setException(UnsupportedOperationException("That session is no longer in the board"))
                     return@launch
                 }
@@ -430,7 +470,12 @@ class CarMediaService : MediaLibraryService() {
                     return@launch
                 }
                 val lib = library
-                val snapshot = snapshotFor(isCar(mediaSession, controller))
+                val plays = mediaItems.any { CarBrowse.rootIdOf(it.mediaId) != null }
+                val snapshot = when {
+                    lib == null -> null
+                    plays -> playSnapshot(lib)
+                    else -> snapshotFor(isCar(mediaSession, controller))
+                }
                 val resolved = if (lib == null || snapshot == null) {
                     emptyList()
                 } else {
@@ -567,6 +612,9 @@ class CarMediaService : MediaLibraryService() {
 
         /** The public version of the media notification: never a session's title. */
         const val PUBLIC_TITLE = "Folio · reading a session"
+
+        /** A tab reload this soon after our own announcement is its echo (brief aa-1i 1). */
+        const val ECHO_MS = 3_000L
     }
 }
 
@@ -618,6 +666,11 @@ object CarMediaSwitch {
         runCatching {
             context.startService(Intent(context, CarMediaService::class.java).setAction(ACTION_STOP))
         }
+    }
+
+    /** A live instance still bound when the row goes On: let it read again (brief aa-1i 3). */
+    fun requestOpen() {
+        live?.let { service -> service.reopen() }
     }
 
     /** Turns the media app on or off; DONT_KILL_APP keeps Folio running through the change. */

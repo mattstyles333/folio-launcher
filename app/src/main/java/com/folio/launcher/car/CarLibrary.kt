@@ -17,6 +17,7 @@ import com.folio.launcher.data.SessionSpeech
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,7 +57,7 @@ class CarLibrary(
     private var client: OpenCodeClient? = null
 
     /** The read in flight, if any: a second caller waits on it instead of starting another tick. */
-    private var inFlight: Deferred<SessionFetch>? = null
+    private var inFlight: Deferred<SessionFetch?>? = null
 
     /** Which saved server the read in flight belongs to: a changed pair cancels it. */
     private var inFlightIdentity: String? = null
@@ -193,23 +194,34 @@ class CarLibrary(
      * the background and the caller gets the stale list.
      */
     private suspend fun fetch(prefs: Prefs, identity: String): SessionFetch? {
-        // The gate is asked here, immediately before the network, not only where the job started.
+        // The gate is asked here too, but the job's own check is the one that decides.
         if (!mayRead()) return null
         val job = startFetch(prefs, identity)
         return withTimeoutOrNull(READ_TIMEOUT_MS) { job.await() }
     }
 
-    private fun startFetch(prefs: Prefs, identity: String): Deferred<SessionFetch> {
+    /**
+     * The read job, registered as in-flight **before** it can run (brief aa-1i 4): it is created
+     * lazy, the reference is set, and only then started. Its first statement asks the gate, and it
+     * asks again after the network, so an Off landing anywhere in between is honoured and a result
+     * that arrives after it is discarded rather than published.
+     */
+    private fun startFetch(prefs: Prefs, identity: String): Deferred<SessionFetch?> {
         val running = inFlight
         if (running != null && !running.isCompleted && inFlightIdentity == identity) return running
         // The saved server changed: the old read's answer belongs to a server this card no longer is.
         if (running != null && inFlightIdentity != identity) running.cancel()
         val reader = clientFor(prefs)
         val times = prefs.openCodeAskTimes
-        return scope.async { reader.fetch(times) }.also {
-            inFlight = it
-            inFlightIdentity = identity
+        val job = scope.async(start = CoroutineStart.LAZY) {
+            if (!mayRead()) return@async null
+            val result = reader.fetch(times)
+            if (mayRead()) result else null
         }
+        inFlight = job
+        inFlightIdentity = identity
+        job.start()
+        return job
     }
 
     private fun clientFor(prefs: Prefs): OpenCodeClient {

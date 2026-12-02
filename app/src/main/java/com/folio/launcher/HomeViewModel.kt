@@ -566,6 +566,8 @@ class HomeViewModel(
             if (enabled && !configured) return@launch
             if (!enabled) CarMediaSwitch.requestStop(app)
             CarMediaSwitch.setEnabled(app, enabled)
+            // A live instance a controller kept bound was closed by Off; On reopens it (aa-1i 3).
+            if (enabled) CarMediaSwitch.requestOpen()
             prefsStore.update { it.copy(androidAutoApp = enabled) }
         }
     }
