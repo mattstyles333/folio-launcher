@@ -1,6 +1,9 @@
 package com.folio.launcher.car
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -11,6 +14,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
+import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
 import com.folio.launcher.data.SessionSpeech
 import com.google.common.util.concurrent.Futures
@@ -84,6 +88,9 @@ class TtsPlayer(
 
     private val audio: AudioManager? = context.getSystemService(AudioManager::class.java)
     private var focusRequest: AudioFocusRequest? = null
+
+    /** The "audio route went away" receiver: registered only while something is being spoken. */
+    private var noisy: BroadcastReceiver? = null
 
     override fun getState(): State {
         val builder = State.Builder()
@@ -302,6 +309,7 @@ class TtsPlayer(
             finish("")
             return
         }
+        listenForNoise()
         currentUtterance = "folio-${utteranceSeq.incrementAndGet()}"
         val result = speech.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance)
         if (result == TextToSpeech.ERROR) {
@@ -382,6 +390,7 @@ class TtsPlayer(
         speakingIndex = -1
         playWhenReady = false
         playbackState = Player.STATE_IDLE
+        stopListeningForNoise()
         abandonFocus()
     }
 
@@ -394,6 +403,7 @@ class TtsPlayer(
         loading = false
         speakingIndex = -1
         currentUtterance = ""
+        stopListeningForNoise()
         abandonFocus()
     }
 
@@ -412,6 +422,34 @@ class TtsPlayer(
     private fun abandonFocus() {
         val request = focusRequest ?: return
         audio?.abandonAudioFocusRequest(request)
+    }
+
+    /**
+     * The reading is a media stream, so the route going away — a headset unplugged, the car's audio
+     * device detached — raises ACTION_AUDIO_BECOMING_NOISY: the reading stops like a pause, and the
+     * focus goes back (brief aa-1h D). The receiver lives only while something is being spoken.
+     */
+    private fun listenForNoise() {
+        if (noisy != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) setPlayWhenReady(false)
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }.onSuccess { noisy = receiver }
+    }
+
+    private fun stopListeningForNoise() {
+        val receiver = noisy ?: return
+        noisy = null
+        runCatching { context.unregisterReceiver(receiver) }
     }
 
     /**

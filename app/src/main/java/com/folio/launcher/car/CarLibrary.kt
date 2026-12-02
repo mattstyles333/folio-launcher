@@ -40,7 +40,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  * running: the service owns that timer and stops it when the last controller goes. Nothing of a
  * session's content is logged.
  */
-class CarLibrary(private val context: Context) {
+class CarLibrary(
+    private val context: Context,
+    /**
+     * Whether a network read is allowed right now (brief aa-1h F): the service's switch state and
+     * car activity window, asked again immediately before every read and every peek.
+     */
+    private val mayRead: () -> Boolean = { true },
+) {
     private val prefsStore = PrefsStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
@@ -118,10 +125,10 @@ class CarLibrary(private val context: Context) {
         val identity = serverIdentity(prefs)
         val now = SystemClock.elapsedRealtime()
         val current = last?.takeIf { it.identity == identity }
-        if (!force && current != null && now - current.atElapsedMs < CarBrowse.FRESH_MS) return current
+        if (!force && current != null && now - current.atElapsedMs < REUSE_MS) return current
         return lock.withLock {
             val again = last?.takeIf { it.identity == identity }
-            if (!force && again != null && SystemClock.elapsedRealtime() - again.atElapsedMs < CarBrowse.FRESH_MS) {
+            if (!force && again != null && SystemClock.elapsedRealtime() - again.atElapsedMs < REUSE_MS) {
                 return again
             }
             read(prefs, identity)
@@ -186,6 +193,8 @@ class CarLibrary(private val context: Context) {
      * the background and the caller gets the stale list.
      */
     private suspend fun fetch(prefs: Prefs, identity: String): SessionFetch? {
+        // The gate is asked here, immediately before the network, not only where the job started.
+        if (!mayRead()) return null
         val job = startFetch(prefs, identity)
         return withTimeoutOrNull(READ_TIMEOUT_MS) { job.await() }
     }
@@ -219,7 +228,7 @@ class CarLibrary(private val context: Context) {
      * the peek from the client for it. Never a password or the server's address, which are scrubbed
      * from what it says.
      */
-    suspend fun textFor(mediaId: String): String {
+    suspend fun textFor(mediaId: String): String? {
         val rootId = CarBrowse.rootIdOf(mediaId) ?: return SessionSpeech.OFFLINE
         val prefs = prefs()
         if (prefs == null) {
@@ -228,11 +237,13 @@ class CarLibrary(private val context: Context) {
             val known = last?.all()?.any { it.rootId == rootId } == true
             return if (known) SessionSpeech.GENERIC else SessionSpeech.OFFLINE
         }
-        val snapshot = board(prefs)
+        val snapshot = (if (mayRead()) board(prefs) else cached()) ?: return SessionSpeech.OFFLINE
         val session = snapshot.all().firstOrNull { it.rootId == rootId }
             ?: return SessionSpeech.OFFLINE
         val redact = secrets(prefs)
         if (!snapshot.connected) return SessionSpeech.spokenTitle(session, redact)
+        // No peek may leave the phone once the car's window has closed or the switch is off.
+        if (!mayRead()) return null
         val peek = try {
             withTimeoutOrNull(READ_TIMEOUT_MS) {
                 clientFor(prefs).peek(session.openId, session.rootId)
@@ -284,9 +295,12 @@ class CarLibrary(private val context: Context) {
         scope.cancel()
     }
 
-    private companion object {
+    companion object {
         /** The car waits this long for one read before being shown the last list (behaviour 4). */
         const val READ_TIMEOUT_MS = 5_000L
+
+        /** A snapshot younger than this is reused instead of read again (brief aa-1h C). */
+        const val REUSE_MS = 5_000L
 
         /**
          * Which saved server a snapshot came from: the address as the client normalises it, and the
