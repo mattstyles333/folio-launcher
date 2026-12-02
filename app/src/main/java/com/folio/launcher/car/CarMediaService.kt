@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -23,6 +22,7 @@ import androidx.media3.session.SessionError
 import com.folio.launcher.FolioApp
 import com.folio.launcher.R
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.SessionGroups
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -64,11 +64,11 @@ class CarMediaService : MediaLibraryService() {
     private var player: TtsPlayer? = null
     private var session: MediaLibrarySession? = null
 
-    /** The 10 s refresh (behaviour 4): only while a real controller is connected. */
+    /** The 10 s refresh (behaviour 4): only while an Android Auto controller is connected. */
     private var poll: Job? = null
 
-    /** Connected controllers other than media3's notification controller and Folio itself. */
-    private val controllers = AtomicInteger(0)
+    /** Connected Android Auto / Automotive OS controllers: the only ones that may cause a read. */
+    private val cars = AtomicInteger(0)
 
     /** The last list each parent was served or announced, so only a changed tab is notified. */
     private val seen = HashMap<String, String>()
@@ -79,14 +79,6 @@ class CarMediaService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         if (bareMode) return
-        val reader = CarLibrary(this)
-        library = reader
-        val speech = TtsPlayer(this, io, TtsPlayer.Voice { mediaId ->
-            // Only the car's own play may read: with no real controller connected there is nothing
-            // to answer, and no peek is allowed to leave the phone for the notification alone.
-            if (controllers.get() > 0) reader.textFor(mediaId) else ""
-        })
-        player = speech
         // The notification carries a session's title, so keep it off the lock screen: the public
         // version is one neutral line. It goes when the utterance ends or is stopped, because the
         // player reports STATE_IDLE then and the service never shows a notification for an idle one.
@@ -102,11 +94,28 @@ class CarMediaService : MediaLibraryService() {
                 }
             },
         )
-        session = MediaLibrarySession.Builder(this, speech, Library()).build()
+        ensureSession()
+        // Settings' switch Off calls the live instance directly (brief aa-1g note 6).
+        CarMediaSwitch.running(this)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
-        if (bareMode) null else session
+        if (bareMode) null else ensureSession()
+
+    /**
+     * The session, built on first use. The last car leaving releases it and stops the service; when
+     * something is still bound and the car comes back, this builds a fresh one for it.
+     */
+    private fun ensureSession(): MediaLibrarySession? {
+        session?.let { return it }
+        val reader = library ?: CarLibrary(this).also { library = it }
+        val speech = player ?: TtsPlayer(this, io, TtsPlayer.Voice { mediaId ->
+            // Only the car's own play may read (brief aa-1g note 5): with no Android Auto
+            // controller connected nothing may leave the phone, not even a peek.
+            if (cars.get() > 0) reader.textFor(mediaId) else null
+        }).also { player = it }
+        return MediaLibrarySession.Builder(this, speech, Library()).build().also { session = it }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Settings › Car switched the row off: release the session, stop the speech and the reads,
@@ -119,6 +128,7 @@ class CarMediaService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        CarMediaSwitch.stopped(this)
         poll?.cancel()
         poll = null
         session?.release()
@@ -133,12 +143,14 @@ class CarMediaService : MediaLibraryService() {
     }
 
     /**
-     * The last real controller went, or the switch said off: silence now, no more reads, and the
-     * service leaves the foreground (its notification goes with the released session).
+     * The last Android Auto controller went, or the switch said off: the loop and the read in
+     * flight are cancelled, the speech stops and the focus goes back, and the service leaves the
+     * foreground (its notification goes with the released session).
      */
-    private fun stopEverything() {
+    internal fun stopEverything() {
         poll?.cancel()
         poll = null
+        library?.cancelReads()
         seen.clear()
         // Pause first: it stops the utterance and abandons the audio focus on the player's thread.
         player?.pause()
@@ -150,12 +162,13 @@ class CarMediaService : MediaLibraryService() {
     }
 
     /**
-     * A real controller connected (Android Auto, a headset — never media3's notification
-     * controller and never Folio itself): the board is read again every [POLL_MS] from now on, and
-     * a tab whose list changed is announced. Nothing is read while none is connected.
+     * An Android Auto controller connected (the projector app on the phone, or an Automotive OS
+     * media/launcher controller — media3's own [MediaSession.isAutoCompanionController] and
+     * [MediaSession.isAutomotiveController] tests): the board is read again every [POLL_MS] from
+     * now on, and a tab whose list changed is announced. Nothing is read while none is connected.
      */
-    private fun controllerConnected() {
-        if (controllers.incrementAndGet() == 1 && poll == null) {
+    private fun carConnected() {
+        if (cars.incrementAndGet() == 1 && poll == null) {
             poll = main.launch {
                 while (isActive) {
                     delay(POLL_MS)
@@ -165,17 +178,36 @@ class CarMediaService : MediaLibraryService() {
         }
     }
 
-    private fun controllerDisconnected() {
-        if (controllers.updateAndGet { current -> (current - 1).coerceAtLeast(0) } == 0) {
+    private fun carDisconnected() {
+        if (cars.updateAndGet { current -> (current - 1).coerceAtLeast(0) } == 0) {
             // The car has gone: nothing should still be reading, and the service has no reason to
             // stay in the foreground. Posted, so the session isn't released inside its own callback.
-            android.os.Handler(android.os.Looper.getMainLooper()).post { stopEverything() }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                // A car that reconnected in the meantime keeps its session.
+                if (cars.get() == 0) stopEverything()
+            }
         }
     }
 
-    /** Media3's own notification controller and Folio's own process are not "the car". */
-    private fun external(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean =
-        controller.uid != Process.myUid() && !session.isMediaNotificationController(controller)
+    /**
+     * Whether [controller] is the car. media3 1.11.1's own tests (MediaSession.java: "Returns
+     * whether the given ControllerInfo belongs to an Android Auto companion app controller" /
+     * "belongs to an Automotive OS controller") match the package names
+     * `com.google.android.projection.gearhead`, `com.android.car.media` and
+     * `com.android.car.carlauncher`; System UI, Bluetooth, an assistant and Folio itself are none
+     * of them, so they never start a read (brief aa-1g note 5).
+     */
+    private fun car(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean =
+        session.isAutoCompanionController(controller) || session.isAutomotiveController(controller)
+
+    /**
+     * The board a browse or play request is answered from: a read only when the car asked, else
+     * the last snapshot (null when there is none) — never a read for another controller.
+     */
+    private suspend fun snapshotFor(isCar: Boolean): CarLibrary.Snapshot? {
+        val lib = library ?: return null
+        return if (isCar) lib.board() else lib.cached()
+    }
 
     /** One 10 s read: the tabs and their sessions, notifying only the parents whose line changed. */
     private suspend fun refresh() {
@@ -206,17 +238,25 @@ class CarMediaService : MediaLibraryService() {
         }
     }
 
-    /** One parent's children, read once (the car's three tab reads share one board). */
-    private suspend fun childrenOf(parentId: String): List<MediaItem> {
+    /**
+     * One parent's children, read once (the car's three tab reads share one board). A read only
+     * when the car asked; any other controller sees the last snapshot, or the "not connected" line
+     * when there is none (brief aa-1g note 5).
+     */
+    private suspend fun childrenOf(parentId: String, isCar: Boolean): List<MediaItem> {
         val lib = library ?: return emptyList()
-        val snapshot = lib.board()
+        val snapshot = snapshotFor(isCar)
         val now = System.currentTimeMillis()
         val items = when {
             parentId == CarBrowse.ROOT ->
-                CarBrowse.rootChildren(snapshot.groups, snapshot.live, snapshot.connected, lib.art)
+                if (snapshot != null && snapshot.connected) {
+                    CarBrowse.rootChildren(snapshot.groups, snapshot.live, connected = true, art = lib.art)
+                } else {
+                    CarBrowse.rootChildren(SessionGroups(), live = false, connected = false, art = lib.art)
+                }
             CarBrowse.tabOf(parentId) != null -> {
                 val tab = CarBrowse.tabOf(parentId)!!
-                if (snapshot.connected) {
+                if (snapshot != null && snapshot.connected) {
                     CarBrowse.tabChildren(tab, snapshot.groups, now, lib.art, snapshot.redact)
                 } else {
                     emptyList()
@@ -224,7 +264,8 @@ class CarMediaService : MediaLibraryService() {
             }
             else -> emptyList()
         }
-        seen[parentId] = CarBrowse.signature(items, snapshot.live)
+        // Only the car's own reads take part in the change announcements.
+        if (isCar) seen[parentId] = CarBrowse.signature(items, snapshot?.live == true)
         return items
     }
 
@@ -258,14 +299,14 @@ class CarMediaService : MediaLibraryService() {
     }
 
     private inner class Library : MediaLibrarySession.Callback {
-        /** A real controller is connected (Android Auto, a headset): the car is reading. */
+        /** An Android Auto controller connected: the car is reading. */
         override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
-            if (external(session, controller)) controllerConnected()
+            if (car(session, controller)) carConnected()
         }
 
-        /** A real controller went: when it was the last, the reading stops and so does the service. */
+        /** An Android Auto controller went: when it was the last, the reading stops and so does the service. */
         override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
-            if (external(session, controller)) controllerDisconnected()
+            if (car(session, controller)) carDisconnected()
         }
 
         override fun onGetLibraryRoot(
@@ -286,7 +327,7 @@ class CarMediaService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> = answerIO {
-            val item = itemFor(mediaId)
+            val item = itemFor(mediaId, car(session, browser))
             if (item == null) {
                 LibraryResult.ofError<MediaItem>(SessionError.ERROR_BAD_VALUE)
             } else {
@@ -302,7 +343,10 @@ class CarMediaService : MediaLibraryService() {
             pageSize: Int,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = answerIO {
-            LibraryResult.ofItemList(pageOf(childrenOf(parentId), page, pageSize), params)
+            LibraryResult.ofItemList(
+                pageOf(childrenOf(parentId, car(session, browser)), page, pageSize),
+                params,
+            )
         }
 
         /**
@@ -322,15 +366,18 @@ class CarMediaService : MediaLibraryService() {
             io.launch {
                 val lib = library
                 val wanted = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
-                val snapshot = lib?.board()
+                val snapshot = snapshotFor(car(mediaSession, controller))
                 val found = if (snapshot == null || wanted == null) null else findSession(snapshot, wanted.mediaId)
-                if (lib == null || snapshot == null || wanted == null || found == null) {
+                val rootId = wanted?.let { CarBrowse.rootIdOf(it.mediaId) }
+                if (lib == null || snapshot == null || wanted == null || found == null || rootId == null) {
                     result.setException(UnsupportedOperationException("That session is no longer in the board"))
                     return@launch
                 }
                 val (tab, _) = found
                 val queue = CarBrowse.queue(tab, snapshot.groups, System.currentTimeMillis(), lib.art, snapshot.redact)
-                val at = queue.indexOfFirst { it.mediaId == wanted.mediaId }
+                // Matched by the session's root id: the id the car holds may name the tab it was
+                // in when the list was drawn, and the session has moved since (brief aa-1g note 9).
+                val at = queue.indexOfFirst { CarBrowse.rootIdOf(it.mediaId) == rootId }
                 if (at < 0) {
                     result.setException(UnsupportedOperationException("That session is no longer in the board"))
                 } else {
@@ -352,10 +399,12 @@ class CarMediaService : MediaLibraryService() {
         ): ListenableFuture<MutableList<MediaItem>> {
             val result = SettableFuture.create<MutableList<MediaItem>>()
             io.launch {
-                val resolved = try {
-                    mediaItems.mapNotNull { itemFor(it.mediaId) }
-                } catch (e: Exception) {
+                val lib = library
+                val snapshot = snapshotFor(car(mediaSession, controller))
+                val resolved = if (lib == null || snapshot == null) {
                     emptyList()
+                } else {
+                    mediaItems.mapNotNull { playable(snapshot, it.mediaId, lib.art) }
                 }
                 if (resolved.isEmpty()) {
                     result.setException(UnsupportedOperationException("No known media item in that request"))
@@ -377,23 +426,33 @@ class CarMediaService : MediaLibraryService() {
         return null
     }
 
-    /** One item by id, from the board the car already has (root, a tab, a session, or the notes). */
-    private suspend fun itemFor(mediaId: String): MediaItem? {
+    /**
+     * One browsable item by id (root, a tab, or the "not connected" line) from the board the car
+     * already has. It is what a browse asks for; a play never goes through it, so a folder or a
+     * placeholder can't be queued (brief aa-1g note 8).
+     */
+    private suspend fun itemFor(mediaId: String, isCar: Boolean): MediaItem? {
         val lib = library ?: return null
         if (mediaId == CarBrowse.ROOT) return CarBrowse.root(lib.art)
+        val snapshot = snapshotFor(isCar)
         CarBrowse.tabOf(mediaId)?.let { tab ->
-            val snapshot = lib.board()
-            return CarBrowse.tabItem(tab, CarBrowse.sessions(tab, snapshot.groups).size, snapshot.live, lib.art)
+            val groups = snapshot?.groups ?: SessionGroups()
+            return CarBrowse.tabItem(tab, CarBrowse.sessions(tab, groups).size, snapshot?.live == true, lib.art)
         }
-        val snapshot = lib.board()
-        findSession(snapshot, mediaId)?.let { (tab, session) ->
-            return CarBrowse.sessionItem(tab, session, System.currentTimeMillis(), lib.art, snapshot.redact)
+        if (snapshot != null && snapshot.connected) {
+            findSession(snapshot, mediaId)?.let { (tab, session) ->
+                return CarBrowse.sessionItem(tab, session, System.currentTimeMillis(), lib.art, snapshot.redact)
+            }
+            return null
         }
-        // The offline and "Nothing here" lines, whose own metadata is all they need.
-        if (!snapshot.connected) {
-            return CarBrowse.rootChildren(snapshot.groups, snapshot.live, connected = false, lib.art).firstOrNull()
-        }
-        return null
+        // The "not connected" line, whose own metadata is all it needs.
+        return CarBrowse.rootChildren(SessionGroups(), live = false, connected = false, lib.art).firstOrNull()
+    }
+
+    /** The playable session item an id names in [snapshot], or null: folders and notes never queue. */
+    private fun playable(snapshot: CarLibrary.Snapshot, mediaId: String, art: CarArtwork): MediaItem? {
+        val (tab, session) = findSession(snapshot, mediaId) ?: return null
+        return CarBrowse.sessionItem(tab, session, System.currentTimeMillis(), art, snapshot.redact)
     }
 
     /**
@@ -427,19 +486,31 @@ class CarMediaService : MediaLibraryService() {
             actionFactory: MediaNotification.ActionFactory,
             onNotificationChangedCallback: MediaNotification.Provider.Callback,
         ): MediaNotification {
-            val created = delegate.createNotification(
-                mediaSession,
-                mediaButtonPreferences,
-                actionFactory,
-                onNotificationChangedCallback,
+            // The default provider can post again through its callback (an artwork bitmap, a state
+            // change), so every notification leaving this wrapper is made private, not just the
+            // first (brief aa-1g note 13).
+            val wrapped = MediaNotification.Provider.Callback { notification ->
+                onNotificationChangedCallback.onNotificationChanged(private(notification))
+            }
+            return private(
+                delegate.createNotification(
+                    mediaSession,
+                    mediaButtonPreferences,
+                    actionFactory,
+                    wrapped,
+                ),
             )
+        }
+
+        /** The session's title stays off the lock screen: the public version is one neutral line. */
+        private fun private(created: MediaNotification): MediaNotification {
             created.notification.visibility = Notification.VISIBILITY_PRIVATE
             created.notification.publicVersion = NotificationCompat.Builder(
                 context,
                 delegate.notificationChannelInfo.id,
             )
                 .setSmallIcon(R.drawable.ic_car_attribution)
-                .setContentTitle("Folio · reading a session")
+                .setContentTitle(PUBLIC_TITLE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setSilent(true)
                 .build()
@@ -456,6 +527,9 @@ class CarMediaService : MediaLibraryService() {
     private companion object {
         /** The board is re-read this often while the car is connected (behaviour 4). */
         const val POLL_MS = 10_000L
+
+        /** The public version of the media notification: never a session's title. */
+        const val PUBLIC_TITLE = "Folio · reading a session"
     }
 }
 
@@ -480,8 +554,28 @@ object CarMediaSwitch {
         context.packageManager.getComponentEnabledSetting(COMPONENT) ==
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
 
-    /** Asks a running service to release its session, stop its speech and reads, and stop itself. */
+    /** The service instance in this process, set in its onCreate and cleared in its onDestroy. */
+    @Volatile
+    private var live: CarMediaService? = null
+
+    internal fun running(service: CarMediaService) {
+        live = service
+    }
+
+    internal fun stopped(service: CarMediaService) {
+        if (live === service) live = null
+    }
+
+    /**
+     * Asks a running service to release its session, stop its speech and reads, and stop itself
+     * (brief aa-1g note 6). The service runs in Folio's own process, so the live instance is called
+     * directly; the intent is only the fallback for when no instance is reachable.
+     */
     fun requestStop(context: Context) {
+        live?.let { service ->
+            service.stopEverything()
+            return
+        }
         if (!isEnabled(context)) return
         runCatching {
             context.startService(Intent(context, CarMediaService::class.java).setAction(ACTION_STOP))

@@ -40,6 +40,9 @@ object SessionSpeech {
     /** What the now-playing line says when the utterance could not be spoken. */
     const val COULD_NOT_READ = "Couldn't read this aloud"
 
+    /** The only title said when the saved address and password cannot be read at all. */
+    const val GENERIC = "A session"
+
     private const val REDACTED = "hidden"
 
     /** A token longer than this, with no space in it, is never read out. */

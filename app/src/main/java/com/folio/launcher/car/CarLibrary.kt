@@ -128,6 +128,20 @@ class CarLibrary(private val context: Context) {
         }
     }
 
+    /** The last board, without any read: what a controller that isn't the car is shown. */
+    fun cached(): Snapshot? = last
+
+    /**
+     * No read may outlive the car's connection (brief aa-1g note 5): the tick in flight is
+     * cancelled and its client dropped, so its half-written caches are never reused.
+     */
+    fun cancelReads() {
+        inFlight?.cancel()
+        inFlight = null
+        inFlightIdentity = null
+        client = null
+    }
+
     /** One read, off the calling thread; a stale list is handed back marked not live. */
     private suspend fun read(prefs: Prefs, identity: String): Snapshot {
         val at = SystemClock.elapsedRealtime()
@@ -209,9 +223,10 @@ class CarLibrary(private val context: Context) {
         val rootId = CarBrowse.rootIdOf(mediaId) ?: return SessionSpeech.OFFLINE
         val prefs = prefs()
         if (prefs == null) {
-            // The saved address couldn't be read at all: the title, cleaned, and nothing else.
-            val known = last?.all()?.firstOrNull { it.rootId == rootId } ?: return SessionSpeech.OFFLINE
-            return SessionSpeech.spokenTitle(known)
+            // The saved address and password couldn't be read, so no title can be trusted to be
+            // free of them: only the generic line is said (brief aa-1g note 12).
+            val known = last?.all()?.any { it.rootId == rootId } == true
+            return if (known) SessionSpeech.GENERIC else SessionSpeech.OFFLINE
         }
         val snapshot = board(prefs)
         val session = snapshot.all().firstOrNull { it.rootId == rootId }

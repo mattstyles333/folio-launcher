@@ -169,7 +169,8 @@ object CarBrowse {
             .setMediaId(sessionId(tab, session.rootId))
             .setMediaMetadata(
                 MediaMetadata.Builder()
-                    .setTitle(session.title)
+                    // The title is the session's own text: the same cleaner as speech, secrets too.
+                    .setTitle(SessionSpeech.clean(session.title, redact))
                     .setArtist(SessionSpeech.subtitle(session, nowMs, redact))
                     .setAlbumTitle(SessionSpeech.ALBUM)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)

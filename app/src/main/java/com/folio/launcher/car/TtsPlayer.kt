@@ -52,9 +52,13 @@ class TtsPlayer(
     private val voice: Voice,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
 
-    /** What a media id says, read when its playback starts (never on the car's thread). */
+    /**
+     * What a media id says, read when its playback starts (never on the car's thread). Null means
+     * there is nothing to read right now (no Android Auto controller is connected, so no read is
+     * allowed): the play ends quietly rather than with a notice.
+     */
     fun interface Voice {
-        suspend fun textFor(mediaId: String): String
+        suspend fun textFor(mediaId: String): String?
     }
 
     private var items: List<MediaItem> = emptyList()
@@ -262,6 +266,13 @@ class TtsPlayer(
             }
             withContext(Dispatchers.Main) {
                 if (released || speakingIndex != currentIndex || !playWhenReady) return@withContext
+                if (text == null) {
+                    // Nothing may be read now: end the play without claiming it failed.
+                    loading = false
+                    finish("")
+                    invalidateState()
+                    return@withContext
+                }
                 loading = false
                 playbackState = Player.STATE_READY
                 say(text)
@@ -299,31 +310,55 @@ class TtsPlayer(
         }
     }
 
+    /**
+     * The engine, built on the first utterance. Its init result can arrive inside the constructor
+     * (brief aa-1g note 7), so a failure is recorded in [failed] and checked after construction:
+     * the failed engine is always shut down and dropped, whichever order the callback arrives in,
+     * and the next play builds a new one.
+     */
     private fun engine(): TextToSpeech? {
         engine?.let { return it }
+        var failed = false
         val created = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 engineReady = true
                 engine?.setOnUtteranceProgressListener(progress)
-                val text = pending
-                pending = null
-                if (text != null && playWhenReady) {
-                    say(text)
-                    invalidateState()
-                }
+                flushPending()
             } else {
-                // A failed engine is dropped, so a later play starts a new one (a voice engine
-                // installed or enabled since then works) instead of waiting on a dead object.
-                engineReady = false
-                pending = null
-                engine?.shutdown()
-                engine = null
-                finish(SessionSpeech.COULD_NOT_READ)
-                invalidateState()
+                failed = true
+                onEngineFailed()
             }
         }
+        if (failed) {
+            // The listener ran inside the constructor, so `engine` was never this object: drop it
+            // here rather than assigning it below.
+            created.shutdown()
+            onEngineFailed()
+            return null
+        }
         engine = created
+        created.setOnUtteranceProgressListener(progress)
+        if (engineReady) flushPending()
         return created
+    }
+
+    /** Speak the text that waited for the engine, once there is an engine to speak it. */
+    private fun flushPending() {
+        if (engine == null || !engineReady) return
+        val text = pending ?: return
+        pending = null
+        if (playWhenReady) say(text)
+    }
+
+    /** A failed engine is dropped and the play ends cleanly with the one line. */
+    private fun onEngineFailed() {
+        val stale = engine
+        engine = null
+        engineReady = false
+        pending = null
+        stale?.shutdown()
+        finish(SessionSpeech.COULD_NOT_READ)
+        invalidateState()
     }
 
     /** The end of an utterance: playback stops where it is (no auto-advance), focus goes back. */
