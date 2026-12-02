@@ -26,7 +26,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -55,7 +54,6 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.activity.compose.BackHandler
@@ -106,29 +104,21 @@ private const val PEEK_CACHE_MAX = 12
  *
  * It reads nothing new: the queue is [HomeUiState.sessionGroups] from the poll the activity's start
  * already runs, and a page is the existing peek read ([onOpenPeek] / [onClosePeek]). Leaving the
- * board hands the window back to the activity ([onCarVisible]): portrait, screen-on cleared.
+ * route in MainActivity owns the board's landscape window and gives it back on every way out.
  */
 @Composable
 fun CarBoard(
     state: HomeUiState,
     onClose: () -> Unit,
     onBack: () -> Unit,
-    onCarVisible: (Boolean) -> Unit,
     onOpenPeek: (BoardSession) -> Unit,
     onClosePeek: () -> Unit,
     onOpenSession: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Back leaves the board through the same release as Close (brief cb-1f note 1), before the
-    // route underneath composes.
+    // Back leaves the board through the same release as Close (brief cb-1f note 1); the route owns
+    // the window and gives it back when it goes (brief cb-1g A).
     BackHandler(onBack = onBack)
-    DisposableEffect(Unit) {
-        onCarVisible(true)
-        onDispose {
-            onCarVisible(false)
-            onClosePeek()
-        }
-    }
 
     // The rows are held while the board is up: a failed read leaves the last board on screen, dimmed
     // and aged ("last seen 34s ago"), instead of blanking it (brief cb-1 states).
@@ -200,21 +190,35 @@ fun CarBoard(
         }
     }
 
-    // The dwell is keyed to the displayed session and to a manual tap only (note 4): a 5 s poll that
-    // changes some other row never restarts it, and it never reads a page list from a past frame.
+    // The dwell keeps running while the board is shown (brief cb-1g C): wait the displayed page's
+    // dwell, turn, and wait again — a single page turns to itself and goes on waiting, so a second
+    // session arriving later is picked up at the next deadline. A tap (`turn`) or a change of the
+    // displayed openId restarts it; no other list change does.
     val pagesNow = rememberUpdatedState(pages)
     val showingNow = rememberUpdatedState(showing)
     val jumpNow = rememberUpdatedState(jumpId)
     val atNow = rememberUpdatedState(showingAt)
     LaunchedEffect(showing?.openId, turn, refused) {
-        val current = showingNow.value ?: return@LaunchedEffect
         if (refused) return@LaunchedEffect
-        delay(CarBoardPlan.dwellMs(current))
-        val list = pagesNow.value
-        val next = CarBoardPlan.nextPage(list, current.openId, jumpNow.value, atNow.value)
-        jumpId = null
-        showing = next
-        showingAt = next?.let { page -> list.indexOfFirst { it.openId == page.openId } }?.coerceAtLeast(0) ?: 0
+        while (true) {
+            delay(CarBoardPlan.dwellMs(showingNow.value))
+            val list = pagesNow.value
+            val current = showingNow.value
+            val next = CarBoardPlan.nextPage(list, current?.openId, jumpNow.value, atNow.value)
+            jumpId = null
+            if (next == null) {
+                // Nothing to show: the clock page, and a page arriving later starts the board again.
+                showing = null
+                delay(CarBoardPlan.DWELL_MS)
+                pagesNow.value.firstOrNull()?.let {
+                    showing = it
+                    showingAt = 0
+                }
+            } else {
+                showing = next
+                showingAt = list.indexOfFirst { it.openId == next.openId }.coerceAtLeast(0)
+            }
+        }
     }
 
     // The page's read: the existing peek, opened for the page that is showing and closed on leaving.
@@ -493,16 +497,25 @@ private fun SessionPage(
         val density = LocalDensity.current
         val titleLine = with(density) { CarPageTitleStyle.lineHeight.toDp() }
         val metaLine = with(density) { CarMetaStyle.fontSize.toDp() } * 1.4f
-        val capsLine = with(density) { CarCapsStyle.fontSize.toDp() } * 1.4f
-        val bodyLine = with(density) { CarBodyStyle.lineHeight.toDp() }
         val waiting = page.group == CarGroup.Waiting
-        // What the fixed parts take at worst (a two-line title, its spacers, both small labels, the
-        // page number); the page has this much to share between the ask and LAST SAID.
-        val fixed = titleLine * 2 + 8.dp + metaLine + 20.dp + capsLine + 4.dp + 5.dp + metaLine +
-            (if (waiting) 20.dp else 0.dp)
+        // What the fixed parts take at worst (a two-line title, spacers, the page number); the rest
+        // is shared by the ask and LAST SAID (brief cb-1g B).
+        val fixed = titleLine * 2 + 8.dp + metaLine + 20.dp + 12.dp + 5.dp + metaLine
         val free = (maxHeight - fixed).coerceAtLeast(0.dp)
-        // The ask takes at most about 45 % of it and never the last three lines of LAST SAID (note 2).
-        val askRoom = minOf(free * 0.45f, (free - bodyLine * 3).coerceAtLeast(0.dp))
+        val lines = CarAskLines(
+            caps = with(density) { CarCapsStyle.fontSize.toDp() }.value * 1.4f,
+            heading = with(density) { CarRowTitleStyle.lineHeight.toDp() }.value,
+            option = with(density) { CarBodyStyle.lineHeight.toDp() }.value,
+            more = with(density) { CarMetaStyle.fontSize.toDp() }.value * 1.4f,
+            body = with(density) { CarBodyStyle.lineHeight.toDp() }.value,
+        )
+        // A waiting page's ask is laid out first and always keeps its heading and two options; LAST
+        // SAID takes what is left and goes entirely (label too) when it cannot keep one line.
+        val fit = if (waiting) {
+            CarBoardPlan.askFit(free.value, ask?.items?.size ?: 0, lines, ask?.moreAsks == true)
+        } else {
+            null
+        }
 
         Column(Modifier.fillMaxSize()) {
             Text(
@@ -524,18 +537,21 @@ private fun SessionPage(
             }
             Spacer(Modifier.height(20.dp))
 
-            if (waiting && askRoom > 1.dp) {
-                AskBlock(ask = ask, peek = peek, maxHeight = askRoom)
-                Spacer(Modifier.height(20.dp))
+            if (fit != null) {
+                AskBlock(ask = ask, peek = peek, fit = fit)
+                Spacer(Modifier.height(12.dp))
             }
 
-            Text(saidLabel, style = CarCapsStyle, color = PrintMute, maxLines = 1)
-            Spacer(Modifier.height(4.dp))
-            SaidPane(
-                said = said,
-                muted = saidFailed || ((peek == null || reading) && cachedSaid.isEmpty()),
-                modifier = Modifier.weight(1f),
-            )
+            if (fit == null || fit.saidLines > 0) {
+                Text(saidLabel, style = CarCapsStyle, color = PrintMute, maxLines = 1)
+                Spacer(Modifier.height(4.dp))
+                SaidPane(
+                    said = said,
+                    muted = saidFailed || ((peek == null || reading) && cachedSaid.isEmpty()),
+                    maxLines = fit?.saidLines,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             Spacer(Modifier.height(5.dp))
             if (count > 0) {
                 Text(
@@ -550,22 +566,16 @@ private fun SessionPage(
 }
 
 /**
- * The waiting page's ask, cut to the room the page can give it (brief cb-1f note 2): the label, the
- * heading, as many numbered options as fit with one "+N more in OpenCode" line reserved when the
- * list is cut. Its own height never grows past [maxHeight], so LAST SAID keeps its three lines.
+ * The waiting page's ask, laid out first (brief cb-1g B): its label, its heading, as many numbered
+ * options as [fit] allows with one "+N more in OpenCode" line when it is cut. The block is exactly
+ * [CarAskFit.usedDp] tall and clipped, so LAST SAID keeps whatever the fit left it.
  */
 @Composable
-private fun AskBlock(ask: CarAsk?, peek: SessionPeek?, maxHeight: Dp) {
-    val density = LocalDensity.current
-    val capsLine = with(density) { CarCapsStyle.fontSize.toDp() } * 1.4f
-    val headingLine = with(density) { CarRowTitleStyle.lineHeight.toDp() }
-    val optionLine = with(density) { CarBodyStyle.lineHeight.toDp() }
-    val moreLine = with(density) { CarMetaStyle.fontSize.toDp() } * 1.4f
-
+private fun AskBlock(ask: CarAsk?, peek: SessionPeek?, fit: CarAskFit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .heightIn(max = maxHeight)
+            .heightIn(max = fit.usedDp.dp)
             .clipToBounds(),
     ) {
         Text("ASKS", style = CarCapsStyle, color = PassOrange, maxLines = 1)
@@ -573,27 +583,21 @@ private fun AskBlock(ask: CarAsk?, peek: SessionPeek?, maxHeight: Dp) {
         if (ask == null) {
             Text(
                 text = if (peek?.asksFailed == true) CarBoardPlan.NOT_READ else CarBoardPlan.READING,
-                style = CarBodyStyle,
+                style = CarMetaStyle,
                 color = PrintMute,
+                maxLines = fit.headingLines.coerceAtLeast(1),
+                overflow = TextOverflow.Ellipsis,
             )
             return@Column
         }
-        val room = (maxHeight - capsLine - 4.dp).coerceAtLeast(0.dp)
-        val headingLines = if (room >= headingLine) minOf(2, (room / headingLine).toInt()) else 1
-        val headingRoom = (headingLine * headingLines).coerceAtMost(room)
         Text(
             text = ask.heading,
             style = CarRowTitleStyle,
             color = PrintInk,
-            maxLines = headingLines,
+            maxLines = fit.headingLines.coerceAtLeast(1),
             overflow = TextOverflow.Ellipsis,
         )
-        val optionsRoom = (room - headingRoom - 4.dp).coerceAtLeast(0.dp)
-        val reserveMore = ask.items.isNotEmpty() || ask.moreAsks
-        val roomForItems = if (reserveMore) (optionsRoom - moreLine).coerceAtLeast(0.dp) else optionsRoom
-        val fits = (roomForItems / optionLine).toInt().coerceAtLeast(0)
-        val shown = minOf(fits, ask.items.size)
-        ask.items.take(shown).forEachIndexed { number, label ->
+        ask.items.take(fit.options).forEachIndexed { number, label ->
             Text(
                 text = "${number + 1}. $label",
                 style = CarBodyStyle,
@@ -602,17 +606,10 @@ private fun AskBlock(ask: CarAsk?, peek: SessionPeek?, maxHeight: Dp) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val cut = ask.items.size - shown
-        when {
-            cut > 0 -> Text(
-                text = "+$cut ${CarBoardPlan.MORE_IN_OPENCODE}",
-                style = CarMetaStyle,
-                color = PrintMute,
-                maxLines = 1,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            ask.moreAsks -> Text(
-                text = CarBoardPlan.MORE_IN_OPENCODE,
+        if (fit.more) {
+            val cut = (ask.items.size - fit.options).coerceAtLeast(0)
+            Text(
+                text = if (cut > 0) "+$cut ${CarBoardPlan.MORE_IN_OPENCODE}" else CarBoardPlan.MORE_IN_OPENCODE,
                 style = CarMetaStyle,
                 color = PrintMute,
                 maxLines = 1,
@@ -624,10 +621,10 @@ private fun AskBlock(ask: CarAsk?, peek: SessionPeek?, maxHeight: Dp) {
 
 /** What the session last said, clipped to the room left (an ellipsis), never scrolled. */
 @Composable
-private fun SaidPane(said: String, muted: Boolean, modifier: Modifier = Modifier) {
+private fun SaidPane(said: String, muted: Boolean, modifier: Modifier = Modifier, maxLines: Int? = null) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val linePx = with(LocalDensity.current) { CarBodyStyle.lineHeight.toPx() }.coerceAtLeast(1f)
-        val lines = (constraints.maxHeight / linePx).toInt().coerceAtLeast(1)
+        val lines = maxLines?.takeIf { it > 0 } ?: (constraints.maxHeight / linePx).toInt().coerceAtLeast(1)
         Text(
             text = said,
             style = CarBodyStyle,

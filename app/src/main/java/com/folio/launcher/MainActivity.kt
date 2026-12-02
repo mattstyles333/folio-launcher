@@ -12,6 +12,7 @@ import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.addCallback
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -22,7 +23,10 @@ import androidx.activity.viewModels
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,6 +34,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.core.view.WindowCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,11 +54,13 @@ import com.folio.launcher.onboarding.AccessScreen
 import com.folio.launcher.safemode.SafeModeHome
 import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
+import com.folio.launcher.ui.VoidBlack
 import com.folio.launcher.update.AfterUpdateReceiver
 import com.folio.launcher.update.HomeInFront
 import com.folio.launcher.update.UpdateTap
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
@@ -169,11 +179,54 @@ class MainActivity : ComponentActivity() {
                     if (state.peek == null) carPeek = false
                 }
 
+                // The car board's window transition (brief cb-1g A). "Portrait" is read from the
+                // window's own container size, which recomposes only when the window changes shape;
+                // both effects clear the target before popping, so neither can run twice or loop.
+                val windowSize = LocalWindowInfo.current.containerSize
+                val portrait = windowSize.width <= windowSize.height
+                var carLeave by remember { mutableStateOf<String?>(null) }
+                fun beginCarLeave(target: String) {
+                    if (carLeave != null) return
+                    releaseCarBoard()
+                    carLeave = target
+                }
+                fun finishCarLeave(target: String) {
+                    if (target == "back") {
+                        nav.popBackStack()
+                    } else {
+                        nav.popToHome()
+                        if (target == "idle") idleEpoch++
+                    }
+                }
+                // Step two: the next route composes only once the window is portrait again...
+                LaunchedEffect(carLeave, portrait) {
+                    val target = carLeave ?: return@LaunchedEffect
+                    if (!portrait) return@LaunchedEffect
+                    carLeave = null
+                    finishCarLeave(target)
+                }
+                // ...or after 800 ms, so a phone that will not rotate is never stuck on black.
+                LaunchedEffect(carLeave) {
+                    val target = carLeave ?: return@LaunchedEffect
+                    delay(800)
+                    if (carLeave != target) return@LaunchedEffect
+                    carLeave = null
+                    finishCarLeave(target)
+                }
+
                 LaunchedEffect(Unit) {
-                    // Home (the idle tick) releases the board before home composes, like Close and Back.
+                    // Home (the idle tick) releases the board into the same two-step leave; only when
+                    // the board is not showing does it go home at once.
                     nav.followIdle(
                         idleTick = viewModel.idleTick,
-                        release = { if (carRoute) releaseCarBoard() },
+                        release = {
+                            if (carRoute) {
+                                beginCarLeave("idle")
+                                true
+                            } else {
+                                false
+                            }
+                        },
                     ) { idleEpoch++ }
                 }
 
@@ -347,28 +400,52 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     // The car board (brief cb-1): the settings row's landscape, large-type board of the
-                    // sessions, for the phone's picture mirrored onto the car screen. Back and Home
-                    // leave it like any other route (Home pops it through followIdle).
+                    // sessions, for the phone's picture mirrored onto the car screen. The route owns
+                    // the window (cb-1g A): it asks for landscape as it composes, gives it back
+                    // whenever it goes, and holds a plain black frame — never the board's layout at
+                    // portrait bounds, never the next route at landscape bounds — until the window is
+                    // the right shape (800 ms at most).
                     composable("car") {
-                        CarBoard(
-                            state = state,
-                            // Release the peek and the window first, then pop (brief cb-1f note 1).
-                            onClose = {
-                                releaseCarBoard()
-                                nav.popToHome()
-                            },
-                            onBack = {
-                                releaseCarBoard()
-                                nav.popBackStack()
-                            },
-                            onCarVisible = { setCarBoard(it) },
-                            onOpenPeek = { session ->
-                                carPeek = true
-                                viewModel.openPeek(session)
-                            },
-                            onClosePeek = { viewModel.closePeek() },
-                            onOpenSession = { viewModel.openSession(this@MainActivity, it) },
-                        )
+                        DisposableEffect(Unit) {
+                            setCarBoard(true)
+                            onDispose {
+                                setCarBoard(false)
+                                viewModel.closePeek()
+                            }
+                        }
+                        // Back can arrive while the first black frame is still up.
+                        BackHandler { beginCarLeave("back") }
+
+                        // The board's layout is never drawn at portrait bounds: nor on the first
+                        // entry, nor when a stop gave the window back to portrait (cb-1g A).
+                        var entered by remember { mutableStateOf(!portrait) }
+                        LaunchedEffect(portrait) { if (!portrait) entered = true }
+                        val started = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+                            .isAtLeast(Lifecycle.State.STARTED)
+                        LaunchedEffect(started) {
+                            if (!started) {
+                                entered = false
+                            } else {
+                                delay(800)
+                                entered = true
+                            }
+                        }
+
+                        if (carLeave != null || (!entered && portrait)) {
+                            Box(Modifier.fillMaxSize().background(VoidBlack))
+                        } else {
+                            CarBoard(
+                                state = state,
+                                onClose = { beginCarLeave("home") },
+                                onBack = { beginCarLeave("back") },
+                                onOpenPeek = { session ->
+                                    carPeek = true
+                                    viewModel.openPeek(session)
+                                },
+                                onClosePeek = { viewModel.closePeek() },
+                                onOpenSession = { viewModel.openSession(this@MainActivity, it) },
+                            )
+                        }
                     }
                 }
             }
@@ -490,12 +567,13 @@ internal fun NavController.popToHome(): Boolean = popBackStack("home", inclusive
 /** Home ([idleTick], from onNewIntent): back to the idle print, Settings included, then [toIdle] resets home's own state. */
 internal suspend fun NavController.followIdle(
     idleTick: Flow<Unit>,
-    release: () -> Unit = {},
+    release: () -> Boolean = { false },
     toIdle: () -> Unit,
 ) {
     idleTick.collectLatest {
-        // The car board gives its window and peek back before home composes (brief cb-1f note 1).
-        release()
+        // True = the car board took the press and will pop itself once the window is portrait
+        // (brief cb-1g A); nothing is popped here.
+        if (release()) return@collectLatest
         popToHome()
         toIdle()
     }

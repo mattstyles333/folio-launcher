@@ -42,6 +42,37 @@ data class CarQueueWindow(val start: Int, val count: Int, val more: Int)
  */
 data class CarAsk(val heading: String, val items: List<String>, val moreAsks: Boolean)
 
+/** The line heights a waiting page's ask and LAST SAID are measured with, in dp (brief cb-1g B). */
+data class CarAskLines(
+    /** The ASKS and LAST SAID labels (one caps line). */
+    val caps: Float = 24f,
+    /** One heading line. */
+    val heading: Float = 30f,
+    /** One numbered option. */
+    val option: Float = 30f,
+    /** The "+N more in OpenCode" line. */
+    val more: Float = 24f,
+    /** One line of LAST SAID. */
+    val body: Float = 30f,
+)
+
+/**
+ * How much of a waiting page's free height the ask takes and what is left for LAST SAID (brief
+ * cb-1g B): the ask is laid out first, always gets its heading and two options (or the whole ask
+ * when it is shorter) plus the "+N more" line when it is cut, may take up to 60 % of the free
+ * height, and LAST SAID — label and all — is dropped entirely when less than one body line remains.
+ */
+data class CarAskFit(
+    val headingLines: Int,
+    val options: Int,
+    /** The "+N more in OpenCode" line is drawn (the list is cut, or another ask is waiting). */
+    val more: Boolean,
+    /** The exact height the ask block takes. */
+    val usedDp: Float,
+    /** Body lines left for LAST SAID; 0 = draw neither its label nor its text. */
+    val saidLines: Int,
+)
+
 object CarBoardPlan {
     /** The board turns at most this many pages: the queue can be longer. */
     const val MAX_PAGES = 12
@@ -288,6 +319,53 @@ object CarBoardPlan {
             items = shown,
             moreAsks = shown.size < labels.size || asks.size > 1,
         )
+    }
+
+    /**
+     * How a waiting page's ask fits the [freeDp] the page has for it and for LAST SAID (brief
+     * cb-1g B). The ask goes first: its heading and two options are always kept (or the whole ask
+     * when it is shorter), with the "+N more" line when it is cut; it may take up to 60 % of the
+     * free height, and more only when nothing would be left for a line of LAST SAID — then LAST
+     * SAID is dropped. Pure, so a scratch harness can print it for any height and line set.
+     */
+    fun askFit(
+        freeDp: Float,
+        optionCount: Int,
+        lines: CarAskLines = CarAskLines(),
+        moreAsks: Boolean = false,
+    ): CarAskFit {
+        val free = freeDp.coerceAtLeast(0f)
+        val options = optionCount.coerceAtLeast(0)
+        // The ask always keeps its heading and two options (the whole ask when it is shorter).
+        val guaranteed = lines.caps + lines.heading + minOf(2, options) * lines.option +
+            (if (options > 2 || moreAsks) lines.more else 0f)
+        var fit = fitAsk(maxOf(free * 0.6f, guaranteed), options, lines, moreAsks)
+        // No room for even one line of LAST SAID (its label included): drop it, and give the ask
+        // the room that frees up.
+        if (saidLinesFor(free, fit.usedDp, lines) == 0) fit = fitAsk(free, options, lines, moreAsks)
+        return fit.copy(saidLines = saidLinesFor(free, fit.usedDp, lines))
+    }
+
+    /** Body lines left under an ask that used [usedDp]: the label, its gap, then whole lines. */
+    private fun saidLinesFor(freeDp: Float, usedDp: Float, lines: CarAskLines): Int {
+        val room = freeDp - usedDp - lines.caps - 4f
+        return if (room >= lines.body) (room / lines.body).toInt() else 0
+    }
+
+    /** The ask cut to at most [capDp]: heading lines, options, and the "+N more" line. */
+    private fun fitAsk(capDp: Float, options: Int, lines: CarAskLines, moreAsks: Boolean): CarAskFit {
+        val mustShow = minOf(2, options)
+        val roomForSecondHeading = lines.caps + 2 * lines.heading + mustShow * lines.option +
+            (if (options > mustShow || moreAsks) lines.more else 0f)
+        val headingLines = if (capDp >= roomForSecondHeading) 2 else 1
+        val room = (capDp - lines.caps - headingLines * lines.heading).coerceAtLeast(0f)
+        val withoutMore = (room / lines.option).toInt()
+        val withMore = ((room - lines.more) / lines.option).toInt()
+        val shown = if (!moreAsks && withoutMore >= options) options else withMore.coerceIn(0, options)
+        val more = shown < options || moreAsks
+        val used = lines.caps + headingLines * lines.heading + shown * lines.option +
+            (if (more) lines.more else 0f)
+        return CarAskFit(headingLines = headingLines, options = shown, more = more, usedDp = used, saidLines = 0)
     }
 
     /** A read older than [STALE_MS], or no read at all: the board says "last seen …" and dims. */
