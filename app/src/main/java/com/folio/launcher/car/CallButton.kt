@@ -14,9 +14,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.net.toUri
+import com.folio.launcher.FolioApp
 import com.folio.launcher.data.CarCall
 import com.folio.launcher.data.OpenCodeApp
 import com.folio.launcher.data.PrefsStore
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -32,14 +34,18 @@ import kotlinx.coroutines.withContext
  * OpenCode side has no assistant check on that path; it starts its private router itself.
  *
  * The pieces:
- * - [provider] finds OpenCode's Start-call provider among the installed OpenCode builds. Nothing is
- *   listed, allocated or bound until Settings › Car asks.
- * - [allocate], [bind], [bindIntent] and [forget] are the setup: a widget id of Folio's own host,
- *   bound to that provider (the consent screen when the platform wants one), and released on Forget.
+ * - [provider] finds OpenCode's Start-call provider (by its class name, and nothing else) among the
+ *   installed OpenCode builds. Nothing is listed, allocated or bound until Settings › Car asks.
+ * - [allocate], [bind], [bindIntent], [known] and [forget] are the setup: a widget id of Folio's own
+ *   host, bound to that provider (the consent screen when the platform wants one), released on Forget.
  * - [press] makes a host view for the stored id, waits up to [WAIT_MS] for its RemoteViews, clicks
- *   its one clickable view, and lets the view go again. The host listens only while that happens.
- * - [attempt] is what both callers run: press, else open OpenCode on the last session, then record
- *   the result in Prefs. Folio cannot see whether the call started; the row says so.
+ *   its one call button, and stops listening again. The host listens only while that happens.
+ * - [attempt] is what both callers run: one attempt process-wide ([busy]), press, else ask OpenCode
+ *   to open its last session, then record the result in Prefs — unless [cancelAttempts] (Off,
+ *   Forget, safe mode) ran while it was waiting.
+ *
+ * Folio cannot see the call start, and a blocked background launch or a cancelled PendingIntent is
+ * swallowed by the platform, so a press is reported as "asked", never as "started".
  *
  * Everything touching an [AppWidgetHost] or a view runs on the main thread; nothing here is ever
  * listening, holding a view or holding a binding the owner didn't set up.
@@ -55,7 +61,7 @@ object CallButton {
     /** How often that wait looks for the views. */
     private const val POLL_MS = 50L
 
-    /** The provider's class name, as OpenCode's manifest declares it; used to pick it out of a package. */
+    /** The provider's class name, as OpenCode's manifest declares it; nothing else is accepted. */
     private const val START_CALL_CLASS = "StartCallWidgetReceiver"
 
     /**
@@ -73,13 +79,37 @@ object CallButton {
     /** The widget id [view] was made for. */
     private var viewId: Int = 0
 
+    /** One attempt process-wide: a second tap (Settings or the car) does nothing (note 3). */
+    private val busy = AtomicBoolean(false)
+
+    /**
+     * Bumped by [cancelAttempts]: Off, Forget and a bare-mode start make an attempt already waiting
+     * press nothing, launch nothing and write nothing (note 4).
+     */
+    @Volatile
+    private var token = 0L
+
+    /** Whether an attempt may still act: nothing cancelled it, and Folio is in normal mode. */
+    fun alive(mine: Long, context: Context): Boolean =
+        mine == token && (context.applicationContext as? FolioApp)?.safeMode != true
+
+    /** Off, Forget or a bare-mode start: every attempt already under way stops where it is. */
+    fun cancelAttempts() {
+        // Only the flag: a running attempt releases [busy] in its own finally, so cancelling can
+        // never let a second attempt run beside one that is still waiting.
+        token++
+    }
+
+    /** The attempt token to carry through one attempt. */
+    fun token(): Long = token
+
     /** The OpenCode package that answers: release first, then the dev build. */
     fun packageName(context: Context): String? = OpenCodeApp.installed(context.packageManager)
 
     /**
      * OpenCode's Start-call provider, or null when the app isn't installed or its build has no such
-     * widget. Matched by the receiver's class name first (the widget exists in both builds under the
-     * same class), then by a provider label that says "call".
+     * widget. The class name decides and nothing else: another widget of the same app is never
+     * pressed (note 7), so a rename shows as "call button wasn't found: update Folio".
      */
     fun provider(context: Context): AppWidgetProviderInfo? {
         val manager = AppWidgetManager.getInstance(context) ?: return null
@@ -88,11 +118,8 @@ object CallButton {
             val providers = runCatching { manager.getInstalledProvidersForPackage(pkg, user) }
                 .getOrNull()
                 .orEmpty()
-            providers.firstOrNull { it.provider.className.contains(START_CALL_CLASS, ignoreCase = true) }
+            providers.firstOrNull { it.provider.className.endsWith(START_CALL_CLASS) }
                 ?.let { return it }
-            providers.firstOrNull {
-                it.loadLabel(context.packageManager).contains("call", ignoreCase = true)
-            }?.let { return it }
         }
         return null
     }
@@ -105,12 +132,18 @@ object CallButton {
         overlay = overlay(context),
     )
 
-    /** True when [widgetId] is bound to one of OpenCode's providers right now. */
+    /** The widget service's own record of [widgetId], or null when it no longer knows the id (note 8). */
+    fun info(context: Context, widgetId: Int): AppWidgetProviderInfo? {
+        if (widgetId <= 0) return null
+        val manager = AppWidgetManager.getInstance(context) ?: return null
+        return runCatching { manager.getAppWidgetInfo(widgetId) }.getOrNull()
+    }
+
+    /** True when [widgetId] is bound to OpenCode's Start-call provider right now. */
     fun held(context: Context, widgetId: Int): Boolean {
-        if (widgetId <= 0) return false
-        val manager = AppWidgetManager.getInstance(context) ?: return false
-        val info = runCatching { manager.getAppWidgetInfo(widgetId) }.getOrNull() ?: return false
-        return info.provider?.packageName?.let { it in OpenCodeApp.PACKAGES } == true
+        val provider = info(context, widgetId)?.provider ?: return false
+        return provider.packageName in OpenCodeApp.PACKAGES &&
+            provider.className.endsWith(START_CALL_CLASS)
     }
 
     /** Whether Folio may draw over other apps: the one background-start exemption a press needs. */
@@ -122,7 +155,7 @@ object CallButton {
         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /** A fresh widget id of Folio's own host: the caller stores it before binding. Main thread only. */
+    /** A fresh widget id of Folio's own host. Main thread only. */
     fun allocate(context: Context): Int = host(context).allocateAppWidgetId()
 
     /** Binds [widgetId] to [info] straight away; false means the platform wants its consent screen. */
@@ -140,8 +173,9 @@ object CallButton {
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
 
-    /** Forget: the binding and the view go with the id. Main thread only. */
+    /** Forget: the binding and the view go with the id, and any attempt under way is cancelled. */
     fun forget(context: Context, widgetId: Int) {
+        cancelAttempts()
         if (widgetId <= 0) return
         if (viewId == widgetId) {
             view = null
@@ -151,30 +185,50 @@ object CallButton {
     }
 
     /**
-     * The one press path: make a host view for [widgetId], click its button, and — whenever that
-     * isn't a press — open OpenCode on the last session instead, saying which of the two was tried.
+     * The one press path: press [widgetId]'s button, and — whenever the click did not go out — ask
+     * OpenCode to open its last session instead. Records the result unless [cancelAttempts] ran.
+     * Returns null when it was cancelled, so the caller announces nothing.
      */
     suspend fun attempt(
         context: Context,
         store: PrefsStore,
         widgetId: Int,
-    ): CarCall {
-        val press = press(context, widgetId)
-        val fallback = if (press is CallPress.Pressed) null else openLastSession(context)
-        val record = CallPlan.record(press, fallback, System.currentTimeMillis())
-        runCatching { store.update { it.copy(carCall = record) } }
-        return record
+    ): CarCall? {
+        if (!busy.compareAndSet(false, true)) {
+            // One attempt at a time: the second tap presses nothing (note 3) — and says so only
+            // when nothing cancelled it meanwhile.
+            val record = CallPlan.record(CallPress.Busy, null, System.currentTimeMillis())
+            if (alive(token(), context)) runCatching { store.update { it.copy(carCall = record) } }
+            return record
+        }
+        try {
+            val mine = token()
+            if (!alive(mine, context)) return null
+            val press = press(context, widgetId, mine)
+            if (press == null) return null
+            // A click that went out is the end of it: a second launch could land on a starting call.
+            val fallback = if (press is CallPress.Pressed) {
+                null
+            } else {
+                if (!alive(mine, context)) return null
+                openLastSession(context)
+            }
+            if (!alive(mine, context)) return null
+            val record = CallPlan.record(press, fallback, System.currentTimeMillis())
+            runCatching { store.update { it.copy(carCall = record) } }
+            return record
+        } finally {
+            busy.set(false)
+        }
     }
 
     /**
-     * Make the host view for [widgetId], wait up to [WAIT_MS] for its RemoteViews, click the one
-     * clickable view, and let both go. The host listens only for the length of this call.
+     * Make the host view for [widgetId], wait up to [WAIT_MS] for its RemoteViews, click its one
+     * call button. Null means [cancelAttempts] ran while it waited (note 4); nothing was clicked.
      */
-    suspend fun press(context: Context, widgetId: Int): CallPress {
+    suspend fun press(context: Context, widgetId: Int, mine: Long): CallPress? {
         if (widgetId <= 0) return CallPress.NotSetUp
-        val manager = AppWidgetManager.getInstance(context) ?: return CallPress.NotSetUp
-        val info = runCatching { manager.getAppWidgetInfo(widgetId) }.getOrNull()
-            ?: return CallPress.NotSetUp
+        val info = info(context, widgetId) ?: return CallPress.NotSetUp
         return withContext(Dispatchers.Main) {
             val appWidgetHost = host(context)
             try {
@@ -182,8 +236,13 @@ object CallButton {
                 // already has, and they can only land in a view that exists.
                 val hosted = view(context, appWidgetHost, widgetId, info)
                 appWidgetHost.startListening()
-                val button = awaitButton(hosted, WAIT_MS) ?: return@withContext CallPress.DidntLoad
-                if (!button.performClick()) return@withContext CallPress.DidntLoad
+                val button = when (val target = awaitButton(hosted, WAIT_MS)) {
+                    Target.None -> return@withContext CallPress.DidntLoad
+                    Target.Unclear -> return@withContext CallPress.Ambiguous
+                    is Target.One -> target.view
+                }
+                if (!alive(mine, context)) return@withContext null
+                if (!button.performClick()) return@withContext CallPress.Ambiguous
                 CallPress.Pressed
             } catch (e: Exception) {
                 CallPress.Failed(e.javaClass.simpleName)
@@ -195,13 +254,14 @@ object CallButton {
     }
 
     /**
-     * OpenCode on the last session, the one tap left after a press Folio couldn't make: the app's own
-     * `opencode://last-session`, else its launcher entry. With "Appear on top" off this is a start
-     * from the background, which the platform may drop without saying so — hence [MaybeBlocked].
+     * Ask OpenCode to open its last session, the one tap left after a press Folio couldn't make: the
+     * app's own `opencode://last-session`, else its launcher entry. The result says exactly which
+     * was asked, and whether "Appear on top" was there to let a background start through (note 9).
      */
     fun openLastSession(context: Context): CallFallback {
         val pkg = packageName(context) ?: return CallFallback.NotInstalled
-        val overlayGranted = overlay(context)
+        val granted = overlay(context)
+        var lastSession = true
         val sent = runCatching {
             val intent = Intent(Intent.ACTION_VIEW, "opencode://last-session".toUri())
                 .setPackage(pkg)
@@ -209,6 +269,7 @@ object CallButton {
             val launch = if (context.packageManager.resolveActivity(intent, 0) != null) {
                 intent
             } else {
+                lastSession = false
                 context.packageManager.getLaunchIntentForPackage(pkg)
             }
             if (launch == null) {
@@ -220,8 +281,10 @@ object CallButton {
         }.getOrDefault(false)
         return when {
             !sent -> CallFallback.Failed
-            overlayGranted -> CallFallback.Opened
-            else -> CallFallback.MaybeBlocked
+            lastSession && granted -> CallFallback.LastSession
+            lastSession -> CallFallback.MaybeBlockedLast
+            granted -> CallFallback.App
+            else -> CallFallback.MaybeBlockedApp
         }
     }
 
@@ -246,20 +309,36 @@ object CallButton {
         }
     }
 
+    /** What a wait for the widget's views found. */
+    private sealed interface Target {
+        /** The one call button. */
+        data class One(val view: View) : Target
+
+        /** No clickable view in the widget, or the views never arrived. */
+        data object None : Target
+
+        /** Several clickables and no single one saying "call": nothing may be clicked. */
+        data object Unclear : Target
+    }
+
     /**
-     * Up to [waitMs] for the widget's RemoteViews, then its clickable view: the first one, unless
-     * there are several — then the one whose text or content description says "call".
+     * Up to [waitMs] for the widget's RemoteViews, then its one call button: the only clickable view,
+     * or the only one of several whose text or content description says "call". Two candidates and
+     * no telling which is the call row is [Target.Unclear] — the caller reports "looks different"
+     * and clicks nothing (note 7).
      */
-    private suspend fun awaitButton(root: View, waitMs: Long): View? {
+    private suspend fun awaitButton(root: View, waitMs: Long): Target {
         val until = SystemClock.uptimeMillis() + waitMs
         while (true) {
-            clickables(root).let { found ->
-                if (found.size == 1) return found.first()
-                if (found.isNotEmpty()) {
-                    return found.firstOrNull { describesCall(it) } ?: found.first()
+            val found = clickables(root)
+            when {
+                found.size == 1 -> return Target.One(found.first())
+                found.size > 1 -> {
+                    val named = found.filter { describesCall(it) }
+                    return if (named.size == 1) Target.One(named.first()) else Target.Unclear
                 }
             }
-            if (SystemClock.uptimeMillis() >= until) return null
+            if (SystemClock.uptimeMillis() >= until) return Target.None
             delay(POLL_MS)
         }
     }

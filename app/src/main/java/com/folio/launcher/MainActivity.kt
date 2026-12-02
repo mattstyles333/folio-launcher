@@ -45,6 +45,7 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.runtime.rememberCoroutineScope
 import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.car.CallButton
 import com.folio.launcher.car.CallPlan
@@ -63,7 +64,10 @@ import com.folio.launcher.update.HomeInFront
 import com.folio.launcher.update.UpdateTap
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
@@ -261,16 +265,15 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestPermission(),
                 ) { granted -> viewModel.onNotificationPermissionResult(granted) }
 
-                // The platform's own consent screen for holding a widget (brief aa-2): the row's
-                // tap allocates the id and stores it before this opens, so whatever comes back
-                // finds it. A refusal releases the id again.
+                // The platform's own consent screen for holding a widget (brief aa-2f note 2): the
+                // id was persisted (awaited) before this opened, and the result settles that same
+                // id — kept when it is bound, deleted otherwise. Nothing here reads the row.
                 val callBindLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult(),
-                ) {
-                    val id = state.carCallWidget
-                    if (!CallButton.held(this@MainActivity, id)) viewModel.forgetCallWidget()
-                    viewModel.refreshSystemState()
+                ) { result ->
+                    viewModel.resolveCallConsent(result.resultCode == android.app.Activity.RESULT_OK)
                 }
+                val callScope = rememberCoroutineScope()
 
                 LaunchedEffect(Unit) {
                     viewModel.accessRequests.collect { screen ->
@@ -299,33 +302,66 @@ class MainActivity : ComponentActivity() {
                 }
 
                 /**
+                 * Hold (brief aa-2f notes 1, 2, 8): every step is wrapped, a stored id the widget
+                 * service no longer knows is released before a fresh one is allocated, the pending id
+                 * is written and awaited before the consent screen opens, and any id this attempt
+                 * allocated is released when it fails.
+                 */
+                fun holdCallButton() {
+                    callScope.launch {
+                        var allocated = 0
+                        try {
+                            val info = withContext(Dispatchers.IO) {
+                                CallButton.provider(this@MainActivity)
+                            }
+                            if (info == null) {
+                                viewModel.setCallError("Couldn't find OpenCode's call widget.")
+                                return@launch
+                            }
+                            val stored = state.carCallWidget
+                            val known = stored > 0 && withContext(Dispatchers.IO) {
+                                CallButton.info(this@MainActivity, stored) != null
+                            }
+                            if (stored > 0 && !known) {
+                                // A dead id is not an unbound one: release it and start again (note 8).
+                                CallButton.forget(this@MainActivity, stored)
+                            }
+                            // An id the service still knows and OpenCode hasn't bound is reused, so a
+                            // refused consent can't leak ids.
+                            val reusable = stored > 0 && known &&
+                                !withContext(Dispatchers.IO) { CallButton.held(this@MainActivity, stored) }
+                            val id = if (reusable) stored else CallButton.allocate(this@MainActivity)
+                            if (!reusable) allocated = id
+                            if (!viewModel.saveCallPending(id)) {
+                                CallButton.forget(this@MainActivity, id)
+                                viewModel.setCallError("Couldn't save that on the phone.")
+                                return@launch
+                            }
+                            if (CallButton.bind(this@MainActivity, id, info)) {
+                                viewModel.callBound(id)
+                            } else {
+                                callBindLauncher.launch(CallButton.bindIntent(id, info))
+                            }
+                        } catch (e: Exception) {
+                            if (allocated > 0) CallButton.forget(this@MainActivity, allocated)
+                            viewModel.setCallError(CallPlan.setupError(e.javaClass.simpleName))
+                        }
+                    }
+                }
+
+                /**
                  * Settings › Car › "OpenCode call" (brief aa-2): the one step left. Install opens
-                 * OpenCode's store page, Hold allocates a widget id of Folio's own host and either
-                 * binds it or opens the platform's consent screen, Appear on top opens that page
-                 * for Folio, and Ready has nothing to do.
+                 * OpenCode's store page, Appear on top opens that page for Folio, Update and Ready
+                 * have nothing to do, and Hold goes through [holdCallButton].
                  */
                 fun setupOpenCodeCall() {
                     when (CallPlan.step(state.carCallSetup)) {
                         CallStep.Install -> openOpenCodeStore()
-                        CallStep.Hold -> {
-                            val info = CallButton.provider(this@MainActivity) ?: return
-                            // A stored but unbound id is reused, so a refused consent can't leak ids.
-                            val held = CallButton.held(this@MainActivity, state.carCallWidget)
-                            val id = if (state.carCallWidget > 0 && !held) {
-                                state.carCallWidget
-                            } else {
-                                CallButton.allocate(this@MainActivity)
-                            }
-                            viewModel.saveCallWidget(id)
-                            if (CallButton.bind(this@MainActivity, id, info)) {
-                                viewModel.refreshSystemState()
-                            } else {
-                                callBindLauncher.launch(CallButton.bindIntent(id, info))
-                            }
-                        }
+                        CallStep.Update -> Unit
                         CallStep.Overlay ->
                             runCatching { startActivity(CallButton.overlayIntent(this@MainActivity)) }
                         CallStep.Ready -> Unit
+                        CallStep.Hold -> holdCallButton()
                     }
                 }
 

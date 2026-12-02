@@ -309,8 +309,12 @@ fun SettingsScreen(
             // Hold releases the button again. Folio never sees the call start: the row says so.
             SettingsRow(
                 "OpenCode call",
-                CallPlan.setupLine(state.carCallSetup),
-                onLongClick = if (state.carCallWidget > 0) onCallForget else null,
+                CallPlan.setupLine(state.carCallSetup, state.carCallError),
+                onLongClick = if (state.carCallWidget > 0 || state.carCallPending > 0) {
+                    onCallForget
+                } else {
+                    null
+                },
             ) { onCallAction() }
             SettingsRow("Try it now", CallPlan.tryLine(state.carCall)) { onCallPress() }
             SettingsRow(

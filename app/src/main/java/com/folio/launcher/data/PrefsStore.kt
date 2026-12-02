@@ -161,6 +161,13 @@ data class Prefs(
     val carCallWidget: Int = 0,
     /** The last press's result, kept across restarts (brief aa-2). */
     val carCall: CarCall = CarCall(),
+    /**
+     * The widget id this app allocated and is waiting for Android's consent to bind (brief aa-2f):
+     * 0 = none. Written before the consent screen opens, so a process death can still settle it.
+     */
+    val carCallPending: Int = 0,
+    /** A setup step that threw, one line for the row ("Couldn't ask Android: …"); empty = none. */
+    val carCallError: String = "",
 ) {
     val isBingPrint: Boolean get() = bingId.isNotEmpty()
 

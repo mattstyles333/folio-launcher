@@ -180,6 +180,10 @@ data class HomeUiState(
     val carCallWidget: Int = 0,
     /** The last press, as Settings › Car and the car's Call row say it. */
     val carCall: CarCall = CarCall(),
+    /** The widget id waiting for Android's bind consent; 0 = none (brief aa-2f). */
+    val carCallPending: Int = 0,
+    /** A setup step that threw, for the row; empty = none. */
+    val carCallError: String = "",
 )
 
 /**
