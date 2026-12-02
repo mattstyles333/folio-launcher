@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -50,7 +52,11 @@ fun SessionsBoard(
     clock: State<Long>,
     onOpen: (BoardSession) -> Unit,
     onClose: () -> Unit,
+    /** The link is down (brief folio-off-3): the held rows keep the timers they were read with. */
+    stale: Boolean = false,
 ) {
+    val rowClock: State<Long> =
+        if (stale && readAtMs > 0L) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
     Column(
         Modifier
             .fillMaxSize()
@@ -92,19 +98,19 @@ fun SessionsBoard(
             if (groups.waiting.isNotEmpty()) {
                 item { BoardLabel("WAITING", groups.waiting.size) }
                 items(groups.waiting, key = { "w-${it.openId}" }) { session ->
-                    WaitingTicket(session, readAtMs, clock, lines = 2, onOpen = onOpen)
+                    WaitingTicket(session, readAtMs, rowClock, lines = 2, onOpen = onOpen)
                 }
             }
             if (groups.running.isNotEmpty()) {
                 item { BoardLabel("RUNNING", groups.running.size) }
                 items(groups.running, key = { "r-${it.openId}" }) { session ->
-                    RunningRow(session, readAtMs, clock, onOpen)
+                    RunningRow(session, readAtMs, rowClock, onOpen)
                 }
             }
             if (groups.finished.isNotEmpty()) {
                 item { BoardLabel("DONE", groups.finished.size) }
                 items(groups.finished, key = { "f-${it.openId}" }) { session ->
-                    FinishedRow(session, readAtMs, clock, onOpen)
+                    FinishedRow(session, readAtMs, rowClock, onOpen)
                 }
             }
         }

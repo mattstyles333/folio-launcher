@@ -78,12 +78,21 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Motion: nothing moves on first load or with nothing live; a ticket drops in, a band laps a running
   row, a count splits its flap, an answered ticket tears off, a link down freezes the pass; all of
   it in draw, no composition reads.
+- A link down says so quietly (brief folio-off-3): while the home's link is Offline or NotAnswering,
+  the counts line's slot becomes one quiet line — "Offline · last seen 4m ago" or "OpenCode not
+  answering · last seen 4m ago" (just the state when no read ever landed) — the rows dim, their
+  timers and ages stay at the last read, and nothing moves. One failed read changes nothing (the
+  policy waits out a handover and its own 15 s); the line goes and the timers run again when the
+  server answers.
 - The print is kept current in both styles (brief ip-1): the daily Bing fetch, the roll and the
   resume check run in Sessions style too, and switching styles neither stops nor restarts them. The
   parallax sensor is registered only while the photo is actually on screen. In its photo, Sessions
   style shows the Pulse Rail (`home/SessionRail.kt`) in the quote's slot while the board has rows,
   and double-tap and "Next print" work as in Print style; on the pass they still do nothing, while
-  triple-tap Ask, the ringer hold, the swipes and the sheet all stay.
+  triple-tap Ask, the ringer hold, the swipes and the sheet all stay. While the link is Offline or
+  NotAnswering the rail's rows dim like the pass's and the same one-line cue sits directly under the
+  rail — with no rows, under the quote — and its capsules hold still; the cue goes when the server
+  answers.
 - A tap on the Pulse Rail opens that session's docket (`home/SessionPeek.kt`, its parts in
   `home/SessionPeekParts.kt`): a bottom sheet in the pass's look over the dimmed home — the docket
   number, the name in serif, the ticking meta line, ASKS as full-width option rows then LAST SAID.

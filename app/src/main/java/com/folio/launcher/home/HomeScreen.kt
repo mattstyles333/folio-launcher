@@ -71,6 +71,7 @@ import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
+import com.folio.launcher.data.HomeLink
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OpenCodeLink
@@ -220,8 +221,11 @@ fun HomeScreen(
     // note 9: it used to tick every second under the Ask overlay too). Only timer texts read it.
     val started = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
     val rowsLive = state.sessionGroups.waiting.isNotEmpty() || state.sessionGroups.running.isNotEmpty()
-    val passLive = started && rowsLive && passOnScreen
-    val passClock = rememberPassClock(passLive)
+    // Brief folio-off-3: a frozen row is no reason to tick a second. While the link is offline or not
+    // answering the rows stand still at the last read; the clock keeps a minute for the cue's age.
+    val linkStale = state.homeLink is HomeLink.Offline || state.homeLink is HomeLink.NotAnswering
+    val passLive = started && rowsLive && passOnScreen && !linkStale
+    val passClock = rememberPassClock(passLive, state.homeLink)
     val look = lookOverride ?: state.mode
     val developing = revealTarget != null
     LaunchedEffect(state.mode) {
@@ -598,6 +602,8 @@ fun HomeScreen(
                             quoteAuthor = state.quoteAuthor,
                             sessions = state.openCodeSessions,
                             sessionsReadAtMs = state.openCodeReadAtMs,
+                            homeLink = state.homeLink,
+                            linkClock = passClock,
                             // The pass draws its own rows below the clock; with the photo the quote's slot
                             // is the Pulse Rail's while the board has rows, exactly as Print style has it.
                             sessionSlot = !pass,
@@ -660,6 +666,7 @@ fun HomeScreen(
                                 SessionsHome(
                                     groups = state.sessionGroups,
                                     link = state.openCodeLink,
+                                    homeLink = state.homeLink,
                                     readAtMs = state.openCodeReadAtMs,
                                     clock = passClock,
                                     quote = state.quote,
@@ -893,6 +900,7 @@ fun HomeScreen(
                 groups = state.sessionGroups,
                 readAtMs = state.openCodeReadAtMs,
                 clock = passClock,
+                stale = linkStale,
                 onOpen = { session ->
                     boardOpen = false
                     onOpenPeek(session)
