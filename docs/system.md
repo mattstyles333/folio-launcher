@@ -30,6 +30,15 @@ guard, and the diagnostics that carry names and codes only.
   pulled, changed or older release drops it silently without spending an attempt.
 - The automatic trigger asks GitHub once more immediately before it installs (a failed ask waits 60
   minutes, stored).
+- "Tap to finish the update" rechecks too: one `releases/latest` ask before the system's sheet opens,
+  and the tap launches it only while GitHub still names the tag and digest the session was built from
+  (not whatever candidate is current), and only from a caller still at least started. A pulled or
+  replaced release (a different tag or digest, or a 404) abandons the session, deletes the file and
+  says "<version> was pulled; nothing installed."; a session the system won't abandon keeps the tap
+  blocked ("Couldn't cancel the old update; try again."); an ask that fails (offline, 403) launches
+  and abandons nothing and keeps the confirmation for another tap. A check that finds a newer
+  candidate gives up the old session and confirmation before it downloads, and a resume whose session
+  the system no longer has drops the waiting confirmation.
 - The non-exported install-status receiver records the result, judged again at the next start.
 - A non-exported `AfterUpdateReceiver` for the system's `MY_PACKAGE_REPLACED` starts MainActivity
   (explicit, with `AfterUpdateReceiver.EXTRA_AFTER_UPDATE`) only while Opagent is the default Home

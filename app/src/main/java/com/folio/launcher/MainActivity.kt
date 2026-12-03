@@ -450,6 +450,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     composable("settings") {
+                        val settingsLifecycle = LocalLifecycleOwner.current.lifecycle
                         SettingsScreen(
                             state = state,
                             onBack = { nav.popToHome() },
@@ -488,9 +489,15 @@ class MainActivity : ComponentActivity() {
                             onUpdateTap = {
                                 when (app.updates.onTap()) {
                                     UpdateTap.OpenInstallPermission -> openUnknownSources()
-                                    // Rule 8: only a finger here ever opens the system's sheet.
-                                    UpdateTap.Confirm -> app.updates.takeConfirm()?.let { confirm ->
-                                        runCatching { startActivity(confirm) }
+                                    // Rule 8: only a finger here ever opens the system's sheet, and
+                                    // only once the controller has rechecked the session's release is
+                                    // still newest; a dead activity keeps the tap for later.
+                                    UpdateTap.Confirm -> app.updates.confirm(
+                                        canLaunch = {
+                                            settingsLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                                        },
+                                    ) { confirm ->
+                                        runCatching { startActivity(confirm) }.isSuccess
                                     }
                                     else -> Unit
                                 }

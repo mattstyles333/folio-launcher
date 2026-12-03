@@ -24,6 +24,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Wires the updater's edges to its values (contract 3-13). Owned by [FolioApp] in normal and bare
@@ -64,6 +65,17 @@ class UpdateController(context: Context) {
     /** The system's pending confirmation intent, kept only in memory: an Intent can't be stored. */
     @Volatile
     private var pendingConfirm: Intent? = null
+
+    /** The tap's recheck in the row's words, until the next tap or resume; null when none. */
+    @Volatile
+    private var confirmNotice: String? = null
+
+    /** The exact release a session was built from, in this process: an Intent belongs to this file. */
+    private data class SessionOrigin(val version: String, val digest: String)
+
+    /** The release the tracked session was built from; null when no session was created here. */
+    @Volatile
+    private var sessionOrigin: SessionOrigin? = null
 
     /** The one check, download or install under way (contract: one at a time). */
     @Volatile
@@ -136,6 +148,13 @@ class UpdateController(context: Context) {
         if (stopRefused && (snapshot.sessionId == -1 || sessionInfo(snapshot.sessionId) == null)) {
             stopRefused = false
         }
+        // Rule 8: the confirmation Intent is only good for the session the system holds. A resume
+        // that finds it gone drops the Intent with it; a read that fails is not an answer, so it stays.
+        if (pendingConfirm != null && (snapshot.sessionId == -1 || sessionHeld(snapshot.sessionId) == false)) {
+            pendingConfirm = null
+        }
+        // A recheck's words were for the moment of the tap; the store's own row is current again.
+        confirmNotice = null
         publish()
         if (snapshot.mode == UpdateMode.Off) return
         if (!UpdateRules.checkDue(snapshot.checkedDay, today())) return
@@ -148,7 +167,9 @@ class UpdateController(context: Context) {
     /** The row's tap (contract: cycles the mode, or asks the system for the one-time allow). */
     fun onTap(): UpdateTap {
         val tap = _row.value.tap
-        if (tap == UpdateTap.CycleMode) runCatching { cycleMode() }
+        // A recheck's words are for that one tap; the row now reads as its store says.
+        confirmNotice = null
+        if (tap == UpdateTap.CycleMode) runCatching { cycleMode() } else publish()
         return tap
     }
 
@@ -164,12 +185,158 @@ class UpdateController(context: Context) {
     /** Rule 12: whether the one-time "install unknown apps" allow is in place (the bare home's tap). */
     fun installAllowed(): Boolean = canInstall()
 
-    /** The confirmation to start from the activity, if the system left one (rule 8). */
-    fun takeConfirm(): Intent? {
+    /**
+     * Rule 8's tap: the system left a confirmation Intent, and only a finger starts it. Before it
+     * does, GitHub is asked once more, off the main thread, that the release is still
+     * `releases/latest` with the session's own tag and digest; [onReady] runs on the main thread and
+     * only while [canLaunch] says the caller can still start an activity, and the Intent is spent
+     * only when it returns true (it actually launched). A pulled or replaced release gives up the
+     * session and the candidate; an ask that fails launches and abandons nothing, and the row offers
+     * the tap again. False means no confirmation was waiting (the bare home checks instead).
+     */
+    fun confirm(canLaunch: () -> Boolean, onReady: (Intent) -> Boolean): Boolean {
+        val confirm = pendingConfirm
+        // A new tap starts a new story: the last recheck's words are done either way.
+        confirmNotice = null
+        if (confirm == null) {
+            publish()
+            return false
+        }
+        // One check, download, install or recheck at a time: a tap during one leaves the row as is.
+        if (job?.isActive == true) {
+            publish()
+            return true
+        }
+        job = scope.launch {
+            var ready: Intent? = null
+            try {
+                startup?.join()
+                gate.withLock { ready = recheckConfirm() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // An unexpected failure is a failed ask: nothing launched, nothing abandoned.
+                val version = runCatching { store.read().candidateVersion }.getOrDefault("")
+                if (version.isNotEmpty()) confirmNotice = UpdateRules.confirmStatus(version, pulled = false)
+                Telemetry.warn("update.confirm_failed", null, mapOf("result" to e.javaClass.simpleName))
+            } finally {
+                publish()
+            }
+            val intent = ready ?: return@launch
+            // A dead activity or a refused launch keeps the tap for later instead of losing it.
+            val launched = withContext(Dispatchers.Main) { canLaunch() && onReady(intent) }
+            if (launched && pendingConfirm === intent) {
+                pendingConfirm = null
+                publish()
+            }
+        }
+        return true
+    }
+
+    /**
+     * Rule 8's recheck, under the gate: the Intent is handed back only while GitHub still names the
+     * exact file the session was built from (not whatever candidate is current now), so a release
+     * pulled or replaced since the system asked can never be installed by the tap.
+     */
+    private suspend fun recheckConfirm(): Intent? {
         val confirm = pendingConfirm ?: return null
+        val origin = sessionOrigin
+        if (origin == null) {
+            // No session of this process owns the Intent: there is nothing safe to launch.
+            pendingConfirm = null
+            return null
+        }
+        val version = origin.version
+        if (!store.read().candidateReady) {
+            // Nothing verified is behind the Intent: there is nothing its session could install.
+            pendingConfirm = null
+            return null
+        }
+        return when (val latest = client.latest()) {
+            is Latest.Failed -> {
+                if (latest.httpStatus == 404) {
+                    // GitHub publishes no latest release at all: the one the system holds was pulled.
+                    abandonPulled(version)
+                } else {
+                    // Offline, 403 or a body that wouldn't parse: the tap can try again.
+                    confirmNotice = UpdateRules.confirmStatus(version, pulled = false)
+                    Telemetry.warn("update.confirm_failed", null, checkAttrs(latest))
+                }
+                null
+            }
+            is Latest.Found -> {
+                val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)
+                if (UpdateRules.candidateVerdict(version, origin.digest, decision) !=
+                    CandidateVerdict.Confirmed
+                ) {
+                    // Another tag or digest, or a newer release: the sheet is for a file no longer newest.
+                    abandonPulled(version)
+                    return null
+                }
+                Telemetry.event("update.confirm", mapOf("result" to "confirmed"))
+                confirm
+            }
+        }
+    }
+
+    /**
+     * Rule 8: the session and the candidate behind a confirmation that can't go ahead are given up
+     * together, so no tap can launch it and no file stays behind; the row says what happened. A
+     * session the system won't abandon stays tracked, so no new one is ever made beside it.
+     */
+    private fun abandonPulled(version: String) {
+        if (!abandonSession()) {
+            // The old session is still the system's: the tap stays blocked and says why.
+            confirmNotice = UpdateRules.confirmBlockedStatus()
+            publish()
+            Telemetry.warn("update.confirm_failed", null, mapOf("result" to "cancel_refused"))
+            return
+        }
         pendingConfirm = null
-        publish()
-        return confirm
+        confirmNotice = UpdateRules.confirmStatus(version, pulled = true)
+        write {
+            it.copy(
+                candidateVersion = "",
+                candidateReady = false,
+                candidateDigest = "",
+                candidateCode = 0,
+                firstSeen = emptyMap(),
+                failedKind = "",
+                failedText = "",
+            )
+        }
+        deleteStray(null)
+        Telemetry.event("update.confirm_failed", mapOf("result" to "pulled"))
+    }
+
+    /**
+     * Rule 8: a pending confirmation belongs to one session and one candidate. A check that drops
+     * or replaces the candidate gives up that session and the Intent before it touches the file.
+     */
+    private fun abandonPendingConfirm() {
+        if (pendingConfirm == null) return
+        pendingConfirm = null
+        if (!abandonSession()) {
+            // Still live: the next hold stops it (the Stopping row) and no Intent may launch it.
+            confirmNotice = UpdateRules.confirmBlockedStatus()
+            publish()
+        }
+    }
+
+    /**
+     * Abandons the stored session, forgetting it only once the system has let it go: an abandon
+     * that throws or leaves the session in place keeps it tracked. False means it is still there.
+     */
+    private fun abandonSession(): Boolean {
+        val snapshot = store.read()
+        val id = snapshot.sessionId
+        if (id != -1) {
+            if (!runCatching { app.packageManager.packageInstaller.abandonSession(id) }.isSuccess) return false
+            if (sessionHeld(id) != false) return false
+        }
+        sessionOrigin = null
+        write { it.copy(attemptedCode = 0, attemptedFromCode = 0, sessionId = -1) }
+        return true
     }
 
     /**
@@ -196,16 +363,29 @@ class UpdateController(context: Context) {
         val automatic = snapshot.autoAttemptCode != 0 && snapshot.autoAttemptCode == snapshot.attemptedCode
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                if (confirm != null) {
-                    pendingConfirm = confirm
-                    transient = null
-                    installing = false
-                    waiting = false
-                    stopRefused = false
-                    // The system wants one tap on its own sheet; the row offers it, never unprompted.
-                    Telemetry.event("update.install", mapOf("result" to "pending"))
-                    if (automatic) autoEvent("pending")
+                // The Intent belongs to the release the session was built from. A check that replaced
+                // the candidate while this broadcast waited on the gate must not turn the tap into an
+                // install of the old file: the session is given up and no Intent is kept.
+                val origin = sessionOrigin
+                val sameFile = origin != null &&
+                    origin.version == snapshot.candidateVersion &&
+                    origin.digest == snapshot.candidateDigest
+                if (!sameFile) {
+                    if (!abandonSession()) {
+                        // It can't be given up: no Intent may launch it, and the row says why.
+                        confirmNotice = UpdateRules.confirmBlockedStatus()
+                    }
+                    return
                 }
+                if (confirm == null) return
+                pendingConfirm = confirm
+                transient = null
+                installing = false
+                waiting = false
+                stopRefused = false
+                // The system wants one tap on its own sheet; the row offers it, never unprompted.
+                Telemetry.event("update.install", mapOf("result" to "pending"))
+                if (automatic) autoEvent("pending")
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 // The process is about to be replaced: the next start judges it (rule 9).
@@ -215,6 +395,7 @@ class UpdateController(context: Context) {
             else -> {
                 val failure = installFailureOf(status)
                 pendingConfirm = null
+                sessionOrigin = null
                 installing = false
                 waiting = false
                 stopRefused = false
@@ -398,6 +579,13 @@ class UpdateController(context: Context) {
         null
     }
 
+    /** Whether the system still holds the session: null when the read itself failed (not an answer). */
+    private fun sessionHeld(sessionId: Int): Boolean? = try {
+        app.packageManager.packageInstaller.getSessionInfo(sessionId) != null
+    } catch (e: Exception) {
+        null
+    }
+
     private fun sessions(): List<PackageInstaller.SessionInfo> = try {
         app.packageManager.packageInstaller.mySessions.orEmpty()
     } catch (e: Exception) {
@@ -436,6 +624,8 @@ class UpdateController(context: Context) {
         // bare home's tap is an explicit ask and checks whatever the mode is (rule 10).
         if (!explicit && store.read().mode == UpdateMode.Off) return
         currentCoroutineContext().ensureActive()
+        // A new check is newer news than any recheck's words.
+        confirmNotice = null
         transient = UpdatePhase.Checking
         // A failed install's row stays (rule 6's one attempt is spent); a check's own failure is fresh.
         write { snapshot ->
@@ -479,6 +669,7 @@ class UpdateController(context: Context) {
                 }
             }
             is CandidateVerdict.Fetch -> {
+                // Rule 8: dropCandidate gives up the pending confirmation's session with the file.
                 dropCandidate()
                 noteSeen(verdict.version, verdict.asset.digest)
                 write { it.copy(checkedDay = today, latestVersion = verdict.version) }
@@ -492,6 +683,7 @@ class UpdateController(context: Context) {
                     // Rule 4 needs the named asset with a digest; without one there is nothing to
                     // download, and any candidate the newest release no longer confirms is dropped.
                     Telemetry.warn("update.check_failed", null, mapOf("type" to "no_asset"))
+                    abandonPendingConfirm()
                     write {
                         it.copy(
                             checkedDay = today,
@@ -515,9 +707,10 @@ class UpdateController(context: Context) {
 
     /**
      * Rule 6's pull: a candidate the newest release no longer confirms is dropped without a word,
-     * file and all, and no automatic attempt is spent on it.
+     * file and all, and no automatic attempt is spent on it. Its pending confirmation goes too.
      */
     private fun dropCandidate() {
+        abandonPendingConfirm()
         val snapshot = store.read()
         if (snapshot.candidateVersion.isEmpty() && !snapshot.candidateReady) return
         write {
@@ -548,6 +741,8 @@ class UpdateController(context: Context) {
             write { it.copy(failedKind = "download", failedText = "") }
             return
         }
+        // A download is newer news than any recheck's words.
+        confirmNotice = null
         transient = UpdatePhase.Downloading
         publish()
         val part = File(updatesDir(), UpdateRules.assetName(version) + ".part")
@@ -618,6 +813,8 @@ class UpdateController(context: Context) {
     }
 
     private fun finishCheck(today: Int, latest: String?) {
+        // Rule 8: the candidate goes, so its session and pending confirmation go with it.
+        abandonPendingConfirm()
         transient = null
         write {
             it.copy(
@@ -754,6 +951,9 @@ class UpdateController(context: Context) {
      * and downloaded now, then the same install function runs; one ask, one check, one install.
      */
     fun updateNow() {
+        // The bare home's own press is newer news than any recheck's words.
+        confirmNotice = null
+        publish()
         if (job?.isActive == true) return
         if (!canInstall()) {
             publish()
@@ -793,6 +993,8 @@ class UpdateController(context: Context) {
 
     private suspend fun installLocked(apk: File, version: String, digest: String, trigger: UpdateTrigger) {
         transient = null
+        // A new install is newer news than any recheck's words.
+        confirmNotice = null
         // A. The guards first: a hold cancelled by Off changes nothing at all, not even a session.
         currentCoroutineContext().ensureActive()
         if (!UpdateRules.modeAllows(store.read().mode, trigger)) return
@@ -817,6 +1019,7 @@ class UpdateController(context: Context) {
                 return
             }
             // Gone: the marker goes, the verified file stays, and the *next* hold installs.
+            sessionOrigin = null
             write {
                 it.copy(
                     attemptedCode = 0,
@@ -832,7 +1035,10 @@ class UpdateController(context: Context) {
         installing = false
         // Any id left here is a dead session's, kept only for a late status; this hold's session is
         // new, so the stale id goes before it (rule D compares the id it created).
-        if (stored.sessionId != -1) write { it.copy(sessionId = -1) }
+        if (stored.sessionId != -1) {
+            sessionOrigin = null
+            write { it.copy(sessionId = -1) }
+        }
         // C. No stored session is alive: verify, then create and commit this hold's own session.
         when (val verdict = verify(apk, version, digest)) {
             is Verdict.Bad -> {
@@ -861,6 +1067,8 @@ class UpdateController(context: Context) {
                         stopped = true
                         false
                     } else {
+                        // This session is the origin of any confirmation Intent the system returns for it.
+                        sessionOrigin = SessionOrigin(version, digest)
                         // The automatic install ends with the system killing this process: the
                         // sleep flag must be on disk before that, not left to the activity's stop
                         // (which may not have been delivered yet). Only when Opagent's home was the
@@ -888,6 +1096,7 @@ class UpdateController(context: Context) {
                         marked
                     }
                 }
+                if (!committed) sessionOrigin = null
                 if (committed) {
                     installing = true
                     Telemetry.event("update.install", mapOf("result" to "committed"))
@@ -1008,13 +1217,19 @@ class UpdateController(context: Context) {
     private fun publish() {
         val state = currentState()
         val now = System.currentTimeMillis()
+        val notice = confirmNotice
         _row.value = try {
-            UpdateRules.row(state, now)
+            if (notice != null) {
+                // A recheck's whole story is its one line; the tap is offered only when it can retry.
+                UpdateRow(notice, if (pendingConfirm != null) UpdateTap.Confirm else UpdateTap.CycleMode, null)
+            } else {
+                UpdateRules.row(state, now)
+            }
         } catch (e: Exception) {
             _row.value
         }
         _status.value = try {
-            UpdateRules.safeModeStatus(state, now)
+            notice ?: UpdateRules.safeModeStatus(state, now)
         } catch (e: Exception) {
             _status.value
         }
