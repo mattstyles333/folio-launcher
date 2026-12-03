@@ -127,8 +127,13 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   easing, and is simply there under "Remove animations".
 - Its head is the docket number (`№ 4F2A`: four characters of the session id's own arithmetic, so one
   session always reads the same number), the session's name in serif (two lines at most), then the
-  pass's own meta line — `project · needs you · waiting 7:12`, ticking as the rows do. The last
-  answer's line, when there is one, sits between the head and the perforated rule.
+  pass's own meta line — `project · needs you · waiting 7:12`, ticking as the rows do — and, under
+  it, one quiet totals line read once when the docket opened (`sessionTotals`: the whole tree's
+  tokens and cost): `412k tokens · $3.20 · with 2 subagents`, each part only when it is known
+  (`850`, `4.2k`, `1.3M`; `<$0.01` for a cost under a cent; the subagent count only at one or more).
+  A tree that couldn't be read falls back to the row's own tokens and cost, and to no subagent
+  count; with neither, the line isn't there. The last answer's line, when there is one, sits
+  between the head and the perforated rule.
 - ASKS comes first when the session needs you: each ask's title and description, its options as
   full-width rows (square marks for a multi-select, round for one choice), a box for free text,
   Yes/No, and a permission's action, resources and message in mono. LAST SAID follows: the newest

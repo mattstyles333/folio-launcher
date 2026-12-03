@@ -1,6 +1,7 @@
 package com.folio.launcher.data
 
 import java.security.MessageDigest
+import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -483,6 +484,20 @@ class PeekServer(val url: String, private val secret: String) {
 }
 
 /**
+ * What the docket's totals line is built from (brief ind-2b, spec 5): one read of the whole session
+ * tree when the card opened, or the row's own pair when that read came back null. [subagents] is
+ * how many subagents were running under the root at the open; the tree read counts tokens, never
+ * children, so it is the row's own count (0 for a run that has finished, and then the line leaves
+ * the part out).
+ */
+data class PeekTotals(
+    val rootId: String,
+    val tokensTotal: Long?,
+    val costUsd: Double?,
+    val subagents: Int = 0,
+)
+
+/**
  * The peek card's state: the board row it is showing, and what was last read of that session.
  * [loading] is true until the first read lands; a later read leaves the last text in place while
  * it runs. [failed] says the last read didn't land, so the card says so instead of guessing.
@@ -524,6 +539,11 @@ data class SessionPeek(
     val awaitingRefresh: Boolean = false,
     /** The address and password the last data in this card was read from (note 3); null before it. */
     val server: PeekServer? = null,
+    /**
+     * The tree's tokens and cost, read once when the card opened (brief ind-2b, spec 5); null until
+     * that read lands, and when it leaves nothing to say.
+     */
+    val totals: PeekTotals? = null,
 )
 
 /** One message reduced to what a peek reads: its type and its parts. */
@@ -531,6 +551,46 @@ data class PeekMessage(val type: String = "", val parts: List<PeekPart> = emptyL
 
 /** One part of a message. Only `text` parts are shown; every other type is skipped. */
 data class PeekPart(val type: String = "", val text: String = "")
+
+/**
+ * The docket's one totals line (brief ind-2b, spec 5), shaped from values alone:
+ * `<tokens> tokens · <cost> · with <n> subagents`. Each part stands only when it is known — no
+ * tokens, no tokens part; a cost of zero or unknown, no cost; fewer than one subagent, no
+ * subagents — and nothing known at all is no line (the empty string).
+ */
+object PeekTotalsText {
+    fun line(totals: PeekTotals?): String {
+        if (totals == null) return ""
+        val parts = ArrayList<String>(3)
+        tokens(totals.tokensTotal)?.let { parts += "$it tokens" }
+        cost(totals.costUsd)?.let { parts += it }
+        if (totals.subagents >= 1) parts += "with ${totals.subagents} subagents"
+        return parts.joinToString(" · ")
+    }
+
+    /**
+     * `850` under a thousand, one decimal in the thousands (`4.2k`), whole thousands under a
+     * million (`412k`), then one decimal in millions (`1.3M`). Null for an unknown or absurd count.
+     */
+    fun tokens(count: Long?): String? = when {
+        count == null || count < 0L -> null
+        count < 1_000L -> count.toString()
+        count < 10_000L -> decimal(count / 1_000.0, 1) + "k"
+        count < 1_000_000L -> "${count / 1_000L}k"
+        else -> decimal(count / 1_000_000.0, 1) + "M"
+    }
+
+    /** `$3.20`, or `<$0.01` for a cost too small for two decimals. Null at zero or unknown. */
+    fun cost(usd: Double?): String? = when {
+        usd == null || !usd.isFinite() || usd <= 0.0 -> null
+        usd < 0.01 -> "<$0.01"
+        else -> "$" + decimal(usd, 2)
+    }
+
+    /** A plain decimal point, whatever the phone's locale: a price reads the same everywhere. */
+    private fun decimal(value: Double, places: Int): String =
+        String.format(Locale.US, "%.${places}f", value)
+}
 
 /** A session's project, as the card's second line names it. Empty when no directory is known. */
 fun projectOf(directory: String): String =

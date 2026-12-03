@@ -83,6 +83,7 @@ import com.folio.launcher.data.PeekAskKind
 import com.folio.launcher.data.PeekFingerprint
 import com.folio.launcher.data.PeekNeeds
 import com.folio.launcher.data.PeekText
+import com.folio.launcher.data.PeekTotalsText
 import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
@@ -91,6 +92,7 @@ import com.folio.launcher.ui.DocketPaper
 import com.folio.launcher.ui.DocketReadStyle
 import com.folio.launcher.ui.DocketSmallStyle
 import com.folio.launcher.ui.DocketTitleStyle
+import com.folio.launcher.ui.PassAskStyle
 import com.folio.launcher.ui.PassOrange
 import com.folio.launcher.ui.PassTimerStyle
 import com.folio.launcher.ui.PrintInk
@@ -700,6 +702,18 @@ private fun DocketHeader(peek: SessionPeek, clock: State<Long>) {
     )
     Spacer(Modifier.height(6.dp))
     DocketMeta(peek, clock)
+    // The whole tree's size in one quiet line (brief ind-2b): tokens, cost, subagents, when known.
+    val totalsLine = PeekTotalsText.line(peek.totals)
+    if (totalsLine.isNotEmpty()) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = totalsLine,
+            style = PassAskStyle,
+            color = PrintMute,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**
