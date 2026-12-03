@@ -24,6 +24,8 @@ data class UpdateFailure(val kind: FailureKind, val reason: String = "")
  */
 data class UpdateState(
     val mode: UpdateMode = UpdateMode.Off,
+    /** The engine's one switch (the panel's Automatic toggle); [mode] is only the old row's. */
+    val automatic: Boolean = false,
     val installedVersionName: String = "",
     val installedVersionCode: Int = 0,
     val canInstall: Boolean = false,
@@ -34,6 +36,8 @@ data class UpdateState(
     val candidateVersion: String = "",
     /** The verified file is still on disk and ready (false clears [candidateVersion]'s claim). */
     val candidateReady: Boolean = false,
+    /** The candidate's file is on disk right now: an install reads it, and only it. */
+    val candidateOnDisk: Boolean = false,
     /** The candidate's own versionCode, read from the verified archive; 0 when unknown. */
     val candidateCode: Int = 0,
     /** Wall time this device first saw the candidate's tag; 0 when it has not been noted. */
@@ -44,6 +48,8 @@ data class UpdateState(
     val sessionAlive: Boolean = false,
     val failure: UpdateFailure? = null,
     val checkedToday: Boolean = false,
+    /** Wall time of the last check that landed or failed; 0 before any ("not checked yet"). */
+    val checkedAtMs: Long = 0L,
 )
 
 /** What a tap does (contract: "Tap cycles the mode"; the two exceptions ask the system). */
@@ -51,6 +57,27 @@ enum class UpdateTap { CycleMode, OpenInstallPermission, Confirm, None }
 
 /** What a hold does (contract: Update now / try again / check now when up to date). */
 enum class UpdateHold { InstallNow, CheckNow, None }
+
+/** The three things the Settings panel's buttons ask for; also the one running, if any. */
+enum class UpdateStep { Check, Download, Install }
+
+/**
+ * The Settings panel, decided from [UpdateState] alone (one switch, one status line, three
+ * buttons). [busy] is the step running now: its button shows the spinner and the others wait.
+ * [canDownload] means a newer release is known and not yet downloaded; [canInstall] that a
+ * verified file is on disk. [needsPermission] means the last install ask found the one-time
+ * "install unknown apps" allow missing; [needsConfirm] that Android's own sheet wants a tap.
+ */
+data class UpdatePanel(
+    val automatic: Boolean = false,
+    val status: String = "",
+    val canCheck: Boolean = true,
+    val canDownload: Boolean = false,
+    val canInstall: Boolean = false,
+    val busy: UpdateStep? = null,
+    val needsPermission: Boolean = false,
+    val needsConfirm: Boolean = false,
+)
 
 /** Why an install is being asked for (rule 6/7): a finger on the row, an automatic screen-off, or
  * the bare home's explicit Update button (which acts whatever the mode is). The install function is
@@ -164,13 +191,13 @@ object UpdateRules {
     }
 
     /**
-     * Whether the mode still allows this install at the last moment before the session commits
-     * (rule 6, note 3): a hold is cancelled by Off, an automatic install needs Automatic still, and
-     * the bare home's explicit tap is its own ask whatever the mode.
+     * Whether the switch still allows this install at the last moment before the session commits
+     * (rule 6, note 3): the panel's install button is its own ask whatever the switch says, an
+     * automatic install needs Automatic still, and the bare home's explicit tap is its own ask too.
      */
-    fun modeAllows(mode: UpdateMode, trigger: UpdateTrigger): Boolean = when (trigger) {
-        UpdateTrigger.Manual -> mode != UpdateMode.Off
-        UpdateTrigger.Auto -> mode == UpdateMode.Automatic
+    fun installAllowed(automatic: Boolean, trigger: UpdateTrigger): Boolean = when (trigger) {
+        UpdateTrigger.Manual -> true
+        UpdateTrigger.Auto -> automatic
         UpdateTrigger.Explicit -> true
     }
 
@@ -220,7 +247,7 @@ object UpdateRules {
         canInstall: Boolean,
     ): Boolean {
         if (!screenOff || !canInstall) return false
-        if (state.mode != UpdateMode.Automatic) return false
+        if (!state.automatic) return false
         if (!state.candidateReady || state.candidateVersion.isEmpty()) return false
         if (state.candidateCode <= 0 || state.candidateCode <= state.installedVersionCode) return false
         if (state.sessionAlive) return false
@@ -275,6 +302,103 @@ object UpdateRules {
             !state.checkedToday -> "Tap to check for updates."
             else -> "Opagent ${state.installedVersionName} is the newest."
         }
+    }
+
+    /**
+     * The Settings panel: the switch's value, one status line and which of the three buttons can be
+     * pressed, from the state alone. [note] is the one transient line the engine keeps (a pulled
+     * download). Pure: no store, no system, no clock of its own.
+     */
+    fun panel(
+        state: UpdateState,
+        needsPermission: Boolean = false,
+        note: String? = null,
+        now: Long = 0L,
+    ): UpdatePanel {
+        val busy = busyStep(state)
+        // A session the system holds is not a reason to refuse a check: a panel stuck on a lost
+        // confirmation still has its refresh. A download and the install wait for that session.
+        val committed = state.phase == UpdatePhase.Waiting || state.phase == UpdatePhase.Stopping
+        return UpdatePanel(
+            automatic = state.automatic,
+            status = statusLine(state, note, now),
+            canCheck = busy == null && !committed,
+            canDownload = busy == null && !committed && state.phase != UpdatePhase.PendingUserAction &&
+                canDownload(state),
+            canInstall = busy == null && state.phase != UpdatePhase.PendingUserAction && canInstall(state),
+            busy = busy,
+            needsPermission = needsPermission,
+            needsConfirm = state.phase == UpdatePhase.PendingUserAction,
+        )
+    }
+
+    /** The step running now, or null: its button shows the spinner and the other two wait. */
+    fun busyStep(state: UpdateState): UpdateStep? = when (state.phase) {
+        UpdatePhase.Checking -> UpdateStep.Check
+        UpdatePhase.Downloading -> UpdateStep.Download
+        UpdatePhase.Installing -> UpdateStep.Install
+        else -> null
+    }
+
+    /**
+     * A newer release is known and its file isn't already the verified one on disk. A candidate
+     * whose file went missing (a cleanup, a wipe) still wants that version: the button takes it again.
+     */
+    fun canDownload(state: UpdateState): Boolean =
+        state.latestVersion.isNotEmpty() &&
+            isNewer(state.latestVersion, state.installedVersionName) &&
+            !(state.candidateReady && state.candidateOnDisk && state.candidateVersion == state.latestVersion)
+
+    /** A downloaded, verified, newer file is on disk and ready for the install button. */
+    fun canInstall(state: UpdateState): Boolean =
+        state.candidateReady && state.candidateOnDisk &&
+            state.candidateVersion.isNotEmpty() &&
+            isNewer(state.candidateVersion, state.installedVersionName)
+
+    /** How long ago a check landed: "just now", "5min ago", "2h ago", "3d ago". */
+    fun ageText(ageMs: Long): String {
+        if (ageMs < 60_000L) return "just now"
+        val minutes = ageMs / 60_000L
+        if (minutes < 60L) return "${minutes}min ago"
+        val hours = minutes / 60L
+        if (hours < 24L) return "${hours}h ago"
+        return "${hours / 24L}d ago"
+    }
+
+    /** The line a re-confirm says when the candidate is no longer GitHub's latest release. */
+    fun pulledNote(version: String): String = "$version was pulled; download deleted"
+
+    /**
+     * The panel's one line: the step under way, a pulled download, a failure, a ready file, a known
+     * newer release, else the installed build and how long ago it was checked.
+     */
+    fun statusLine(state: UpdateState, note: String? = null, now: Long = 0L): String {
+        when (busyStep(state)) {
+            UpdateStep.Check -> return "Checking for updates…"
+            UpdateStep.Download ->
+                return "Downloading ${state.latestVersion.ifEmpty { state.candidateVersion }}…"
+            UpdateStep.Install -> return "Installing ${state.candidateVersion}…"
+            null -> Unit
+        }
+        if (note != null) return note
+        val failure = state.failure
+        if (failure != null) {
+            return when (failure.kind) {
+                FailureKind.Check -> "Couldn't check for updates."
+                FailureKind.Download -> "That download didn't check out."
+                FailureKind.Install -> "The update didn't install: ${failure.reason}."
+            }
+        }
+        if (state.candidateReady && state.candidateOnDisk && state.candidateVersion.isNotEmpty()) {
+            return "${state.candidateVersion} ready to install"
+        }
+        if (canDownload(state)) return "${state.latestVersion} available"
+        val checked = if (state.checkedAtMs <= 0L) {
+            "not checked yet"
+        } else {
+            "checked ${ageText((now - state.checkedAtMs).coerceAtLeast(0L))}"
+        }
+        return "${state.installedVersionName} · up to date · $checked"
     }
 
     /**
