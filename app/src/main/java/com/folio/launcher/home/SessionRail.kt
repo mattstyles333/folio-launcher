@@ -101,6 +101,9 @@ fun SessionRail(
     val motion = rememberRailMotion(live && !still)
     val openNow = rememberUpdatedState(onOpen)
     val holdNow = rememberUpdatedState(onHold)
+    // The row on screen now, never the one this target was keyed on: a board read can change a
+    // row's counts between two taps (brief ind-2c note 4).
+    val firstNow = rememberUpdatedState(first)
     // The rail's own origin in root coordinates: a hold reports a point in the rail's space.
     val railAt = remember { mutableStateOf(Offset.Zero) }
     val headlineAt = remember { mutableStateOf(Offset.Zero) }
@@ -124,7 +127,7 @@ fun SessionRail(
                 // Keyed on the session, so a board that moves on still opens the row it shows.
                 .pointerInput(first.openId) {
                     detectTapGestures(
-                        onTap = { openNow.value(first) },
+                        onTap = { openNow.value(firstNow.value) },
                         onLongPress = { down -> holdNow.value(headlineAt.value - railAt.value + down) },
                     )
                 }
@@ -132,7 +135,7 @@ fun SessionRail(
                     contentDescription = "${first.title} · ${stateWord(first.state)} · ${ageLabel(ageMs)}"
                     role = Role.Button
                     onClick {
-                        openNow.value(first)
+                        openNow.value(firstNow.value)
                         true
                     }
                 },
@@ -194,6 +197,8 @@ private fun Capsule(
 ) {
     val openNow = rememberUpdatedState(onOpen)
     val holdNow = rememberUpdatedState(onHold)
+    // The row on screen now, not the one this capsule was keyed on (brief ind-2c note 4).
+    val shown = rememberUpdatedState(session)
     val at = remember { mutableStateOf(Offset.Zero) }
     val shape = RoundedCornerShape(CapsuleCorner)
     val dimmed = if (dim) 0.78f else 1f
@@ -210,7 +215,7 @@ private fun Capsule(
             // Keyed on this row's session: a capsule whose row changed opens what it now shows.
             .pointerInput(session.openId) {
                 detectTapGestures(
-                    onTap = { openNow.value(session) },
+                    onTap = { openNow.value(shown.value) },
                     onLongPress = { down -> holdNow.value(at.value - railAt.value + down) },
                 )
             }
@@ -218,7 +223,7 @@ private fun Capsule(
                 contentDescription = "${session.title} · ${stateWord(session.state)}"
                 role = Role.Button
                 onClick {
-                    openNow.value(session)
+                    openNow.value(shown.value)
                     true
                 }
             },

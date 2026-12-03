@@ -128,12 +128,14 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
 - Its head is the docket number (`№ 4F2A`: four characters of the session id's own arithmetic, so one
   session always reads the same number), the session's name in serif (two lines at most), then the
   pass's own meta line — `project · needs you · waiting 7:12`, ticking as the rows do — and, under
-  it, one quiet totals line read once when the docket opened (`sessionTotals`: the whole tree's
-  tokens and cost): `412k tokens · $3.20 · with 2 subagents`, each part only when it is known
-  (`850`, `4.2k`, `1.3M`; `<$0.01` for a cost under a cent; the subagent count only at one or more).
-  A tree that couldn't be read falls back to the row's own tokens and cost, and to no subagent
-  count; with neither, the line isn't there. The last answer's line, when there is one, sits
-  between the head and the perforated rule.
+  it, one quiet totals line read once when the docket opened (`sessionTotals`: the root's own
+  tokens and cost plus its direct children's, not the children's subtrees):
+  `412k tokens · $3.20 · with 2 subagents`, each part only when it is known (`850`, `4.2k`, `10k`,
+  `1.3M`; `<$0.01` for a cost under a cent; the subagent count only at one or more, and `subagent`
+  at one). A tree that couldn't be read falls back to the row's own tokens and cost, and to no
+  subagent count; with neither, the line isn't there. Only a running or finished docket reads one;
+  a waiting ticket doesn't. The last answer's line, when there is one, sits between the head and
+  the perforated rule.
 - ASKS comes first when the session needs you: each ask's title and description, its options as
   full-width rows (square marks for a multi-select, round for one choice), a box for free text,
   Yes/No, and a permission's action, resources and message in mono. LAST SAID follows: the newest
@@ -172,8 +174,8 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   sheet's, so the dimmed home never sees it, and once the sheet is leaving all of it is inert.
 - A tap is a tap and a hold is a hold, never both, and a press on the rail is the rail's, never the
   print's taps, swipe or pull underneath.
-- Working is PrintInk with a slow left-to-right sweep, needs you is the print's accent with a gentle
-  pulse, failed is a PrintInk outline with a cross, finished is PrintMute fading with its age; one
-  shared `rememberInfiniteTransition`, none at all when nothing is working or waiting.
+- Working is teal (`PassRun`) with a slow left-to-right sweep, needs you is the print's accent with
+  a gentle pulse, failed is a PrintInk outline with a cross, finished is PrintMute fading with its
+  age; one shared `rememberInfiniteTransition`, none at all when nothing is working or waiting.
 - Empty board, no address or password: the quote exactly as before. While the server isn't
   answering, the last board stays on the rail, aged as of its last read (brief folio-off-2).

@@ -2,6 +2,7 @@ package com.folio.launcher.data
 
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.math.roundToLong
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -554,7 +555,8 @@ data class PeekPart(val type: String = "", val text: String = "")
 
 /**
  * The docket's one totals line (brief ind-2b, spec 5), shaped from values alone:
- * `<tokens> tokens · <cost> · with <n> subagents`. Each part stands only when it is known — no
+ * `<tokens> tokens · <cost> · with <n> subagents` (one `subagent` at one). Each part stands only
+ * when it is known — no
  * tokens, no tokens part; a cost of zero or unknown, no cost; fewer than one subagent, no
  * subagents — and nothing known at all is no line (the empty string).
  */
@@ -564,20 +566,32 @@ object PeekTotalsText {
         val parts = ArrayList<String>(3)
         tokens(totals.tokensTotal)?.let { parts += "$it tokens" }
         cost(totals.costUsd)?.let { parts += it }
-        if (totals.subagents >= 1) parts += "with ${totals.subagents} subagents"
+        if (totals.subagents >= 1) {
+            val one = totals.subagents == 1
+            parts += "with ${totals.subagents} ${if (one) "subagent" else "subagents"}"
+        }
         return parts.joinToString(" · ")
     }
 
     /**
      * `850` under a thousand, one decimal in the thousands (`4.2k`), whole thousands under a
-     * million (`412k`), then one decimal in millions (`1.3M`). Null for an unknown or absurd count.
+     * million (`412k`), then one decimal in millions (`1.3M`). The value is rounded to its band's
+     * precision before the band is chosen (brief ind-2c note 6), so 9 950 is `10k` and never
+     * `10.0k`, and 999 950 is `1.0M` and never `1000k`. Null for an unknown or absurd count.
      */
-    fun tokens(count: Long?): String? = when {
-        count == null || count < 0L -> null
-        count < 1_000L -> count.toString()
-        count < 10_000L -> decimal(count / 1_000.0, 1) + "k"
-        count < 1_000_000L -> "${count / 1_000L}k"
-        else -> decimal(count / 1_000_000.0, 1) + "M"
+    fun tokens(count: Long?): String? {
+        if (count == null || count < 0L) return null
+        if (count < 1_000L) return count.toString()
+        if (count < 1_000_000L) {
+            val thousands = count / 1_000.0
+            // Under 9.95 a tenth still tells the truth; from there the count is whole thousands.
+            if (thousands < 9.95) return decimal(thousands, 1) + "k"
+            val whole = thousands.roundToLong()
+            // 999 500 and up round to 1 000k, which is the millions band, not a four-digit "k".
+            if (whole < 1_000L) return "${whole}k"
+            return decimal(count / 1_000_000.0, 1) + "M"
+        }
+        return decimal(count / 1_000_000.0, 1) + "M"
     }
 
     /** `$3.20`, or `<$0.01` for a cost too small for two decimals. Null at zero or unknown. */

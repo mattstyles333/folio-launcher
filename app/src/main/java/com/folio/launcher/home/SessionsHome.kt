@@ -758,12 +758,16 @@ internal fun RunningRow(
                     // Motion off, or nothing left to do: the fill alone.
                     val live = motion ?: return@drawBehind
                     if (todoDone >= todoTotal) return@drawBehind
-                    // The leading cue: a 12 dp teal segment at the fill's right edge, breathing.
-                    val cue = 12.dp.toPx()
+                    // The leading cue: up to 12 dp at the fill's right edge, but never longer than
+                    // the fill itself; only a fill still at zero puts the whole cue at the left
+                    // edge (brief ind-2c note 5).
+                    val full = 12.dp.toPx()
+                    val cue = if (right > 0f) full.coerceAtMost(right) else full
+                    val cueEnd = if (right > 0f) right else full
                     drawLine(
                         color = PassRun.copy(alpha = cueAlpha(live.cue.value)),
-                        start = Offset((right - cue).coerceAtLeast(0f), y),
-                        end = Offset(right.coerceAtLeast(cue), y),
+                        start = Offset(cueEnd - cue, y),
+                        end = Offset(cueEnd, y),
                         strokeWidth = stroke,
                     )
                     return@drawBehind

@@ -1320,8 +1320,11 @@ class HomeViewModel(
             )
         }
         peekJob = viewModelScope.launch { peekLoop() }
-        // The whole tree's tokens and cost, once, for the docket's totals line (brief ind-2b).
-        peekTotalsJob = viewModelScope.launch { readPeekTotals(token, session) }
+        // The totals line is the running and finished docket's own (brief ind-2c note 1): a waiting
+        // ticket never reads one, and neither does the car board's page, which opens no docket.
+        if (session.state != SessionState.NeedsYou) {
+            peekTotalsJob = viewModelScope.launch { readPeekTotals(token, session) }
+        }
     }
 
     /** The card's drag down, a tap outside it, Back, or Home: the read stops with it. */
@@ -1353,9 +1356,9 @@ class HomeViewModel(
             null
         } else {
             try {
-                peekLock.withLock {
-                    clientFor(prefs.openCodeUrl, prefs.openCodePassword).sessionTotals(session.rootId)
-                }
+                // Not under `peekLock` (brief ind-2c note 3): a slow tree paginating its children
+                // must never hold up the docket's own 5 s read. One extra quiet client, off main.
+                clientFor(prefs.openCodeUrl, prefs.openCodePassword).sessionTotals(session.rootId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1622,6 +1625,9 @@ class HomeViewModel(
         // The cached board has the refused server's rows too: nothing may come back on the next
         // start under the refused-password header (brief fl-1b).
         dropStoredBoard()
+        // The card is gone, so its totals read goes with it (brief ind-2c note 2).
+        peekTotalsJob?.cancel()
+        peekTotalsJob = null
         extra.update {
             it.copy(
                 openCodeLink = OpenCodeLink.Unauthorized,
