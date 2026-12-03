@@ -1742,8 +1742,11 @@ class HomeViewModel(
             groups = groups,
         )
         val last = savedBoard
+        // Brief ind-1b note 6: tokens, cost and todo counts are read live and never persisted, so
+        // compare only what the store writes; otherwise a change to them alone queues a disk write.
         val changed = last == null || last.identity != snapshot.identity || last.style != snapshot.style ||
-            last.rail != snapshot.rail || last.groups != snapshot.groups
+            last.rail.persisted() != snapshot.rail.persisted() ||
+            last.groups.persisted() != snapshot.groups.persisted()
         val moved = last == null || abs(snapshot.readAtMs - last.readAtMs) > BOARD_REWRITE_MS
         if (!changed && !moved) return
         // The store's own serial writer does the disk, off main; the snapshot only counts as saved
@@ -1752,6 +1755,18 @@ class HomeViewModel(
             if (written) savedBoard = snapshot
         }
     }
+
+    /**
+     * A row as [BoardStore] keeps it (brief ind-1b note 6): tokens, cost and todo counts are not
+     * in the stored form, so they must not count as a change when deciding to write.
+     */
+    private fun BoardSession.persisted(): BoardSession =
+        copy(tokensTotal = null, costUsd = null, todoDone = null, todoTotal = null)
+
+    private fun List<BoardSession>.persisted(): List<BoardSession> = map { it.persisted() }
+
+    private fun SessionGroups.persisted(): SessionGroups =
+        copy(waiting = waiting.persisted(), running = running.persisted(), finished = finished.persisted())
 
     /** Forgets the stored board and removes its file: a 401, or a change of server or password. */
     private fun dropStoredBoard() {

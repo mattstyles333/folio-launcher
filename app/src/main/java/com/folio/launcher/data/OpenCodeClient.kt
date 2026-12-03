@@ -329,10 +329,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
     /**
      * The tokens and cost of a whole session tree (brief ind-1, spec 3): the root's own `cost` and
-     * `tokens`, plus its direct children's from `GET /api/session?parentID=<rootId>` — one request
-     * plus the root's own Info, the same fields the board reads. Children's subtrees are not
-     * walked: a session's totals are its own. Null when the root couldn't be read, when the
-     * children list couldn't be read, or when neither tokens nor cost is known; a field only one
+     * `tokens`, plus its direct children's from `GET /api/session?parentID=<rootId>` — the root's
+     * own Info plus the children pages, the same fields the board reads. Children's subtrees are
+     * not walked: a session's totals are its own. The children list pages (the default page is 50);
+     * up to [TOTALS_PAGES_MAX] pages are followed and a list with more pages than that is null, so
+     * a partial total is never reported as complete. Null when the root couldn't be read, when a
+     * children page couldn't be read, or when neither tokens nor cost is known; a field only one
      * side carried is that side's sum. Called by nobody yet: the detail sheet will use it.
      */
     suspend fun sessionTotals(rootId: String): Totals? = withContext(Dispatchers.IO) {
@@ -343,11 +345,26 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 Reply.Unauthorized -> throw AuthFailure()
                 else -> null
             } ?: return@withContext null
-            val children = when (val reply = getQuiet("/api/session?parentID=$rootId", "sessions")) {
-                is Reply.Body -> parseSessions(reply.text)
-                Reply.Unauthorized -> throw AuthFailure()
-                else -> return@withContext null
-            }
+            val children = ArrayList<SessionDto>()
+            var cursor: String? = null
+            var pages = 0
+            do {
+                val query = "/api/session?parentID=$rootId" +
+                    (cursor?.let { "&cursor=${java.net.URLEncoder.encode(it, "UTF-8")}" } ?: "")
+                val page = when (val reply = getQuiet(query, "sessions")) {
+                    is Reply.Body -> runCatching { json.decodeFromString<SessionsPageDto>(reply.text) }.getOrNull()
+                    Reply.Unauthorized -> throw AuthFailure()
+                    else -> null
+                } ?: return@withContext null
+                children += page.data.mapNotNull { row ->
+                    runCatching { json.decodeFromString<SessionDto>(row.toString()) }.getOrNull()
+                        ?.takeIf { it.id.isNotEmpty() }
+                }
+                cursor = page.cursor?.next?.takeIf { it.isNotEmpty() }
+                pages++
+            } while (cursor != null && pages < TOTALS_PAGES_MAX)
+            // More pages than the cap: a partial sum would read as complete, so say unknown.
+            if (cursor != null) return@withContext null
             var tokens = 0L
             var tokensKnown = false
             var cost = 0.0
@@ -386,7 +403,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         try {
             when (val status = conn.responseCode) {
                 401 -> ConnectCheck.Unauthorized
-                200 -> when (val body = readBody(conn, "active", boardTick = false)) {
+                200 -> when (val body = readBody(conn, "active", boardTick = false, MAX_BODY_BYTES)) {
                     is Reply.Body -> if (isActiveMap(body.text)) ConnectCheck.Ok else ConnectCheck.NotOpenCode
                     else -> ConnectCheck.NotOpenCode
                 }
@@ -825,6 +842,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             rows.putAll(fresh)
             rootsDue = false
             rootsReady = true
+            // Brief ind-1b note 5: a todo entry only outlives its session until the next roots
+            // refresh, and the cache stays small.
+            todoCache.keys.retainAll(rootRows.keys)
+            while (todoCache.size > TODO_CACHE_MAX) todoCache.remove(todoCache.keys.first())
         } else {
             if (!rootsReady) {
                 // Contract §3: never a board off a roots list that hasn't been read since the start.
@@ -1084,7 +1105,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         directoryCache[id] = path
     }
 
-    private suspend fun get(path: String, label: String): Reply = request(path, label, boardTick = true)
+    private suspend fun get(path: String, label: String, maxBytes: Int = MAX_BODY_BYTES): Reply =
+        request(path, label, boardTick = true, maxBytes = maxBytes)
 
     /**
      * A peek's GET: the same request, timeouts and auth, but nothing of the board tick's state is
@@ -1095,7 +1117,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      */
     private suspend fun getQuiet(path: String, label: String): Reply = request(path, label, boardTick = false)
 
-    private suspend fun request(path: String, label: String, boardTick: Boolean): Reply {
+    private suspend fun request(
+        path: String,
+        label: String,
+        boardTick: Boolean,
+        maxBytes: Int = MAX_BODY_BYTES,
+    ): Reply {
         // A cancelled read stops at the next request, not after the whole tick.
         currentCoroutineContext().ensureActive()
         return try {
@@ -1103,7 +1130,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 val conn = open(path)
                 try {
                     when (val status = conn.responseCode) {
-                        in 200..299 -> readBody(conn, label, boardTick)
+                        in 200..299 -> readBody(conn, label, boardTick, maxBytes)
                         401 -> Reply.Unauthorized
                         404 -> Reply.Gone
                         else -> {
@@ -1125,8 +1152,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
     }
 
-    /** A body past [MAX_BODY_BYTES] isn't a session list: nothing is parsed from it. */
-    private fun readBody(conn: HttpURLConnection, label: String, boardTick: Boolean): Reply {
+    /** A body past [maxBytes] isn't a session list: nothing is parsed from it. */
+    private fun readBody(conn: HttpURLConnection, label: String, boardTick: Boolean, maxBytes: Int): Reply {
         val out = ByteArrayOutputStream()
         conn.inputStream.use { stream ->
             val buffer = ByteArray(16 * 1024)
@@ -1134,7 +1161,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 val read = stream.read(buffer)
                 if (read < 0) break
                 out.write(buffer, 0, read)
-                if (out.size() > MAX_BODY_BYTES) {
+                if (out.size() > maxBytes) {
                     if (boardTick) lastFail = mapOf("call" to label, "type" to "body_too_large")
                     return Reply.Failed
                 }
@@ -1578,63 +1605,142 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         val from = ((todoCursor % size) + size) % size
         val picks = (0 until minOf(TODO_READS_MAX, size)).map { stale[(from + it) % size] }
         todoCursor = (from + picks.size) % size
-        return coroutineScope {
-            picks.map { id ->
-                async {
-                    val progress = readTodoProgress(id, gate)
-                    id to TodoRead(rows.getValue(id).updatedMs, progress)
+        val results = coroutineScope {
+            picks.map { id -> async { id to readTodoProgress(id, gate) } }.awaitAll()
+        }
+        // Only a landed answer is cached; a cap hit or a read failure stays cold so the next due
+        // probe tick tries again (brief ind-1b note 4).
+        val out = HashMap<String, TodoRead>()
+        for ((id, outcome) in results) {
+            if (outcome is TodoOutcome.Found) out[id] = TodoRead(rows.getValue(id).updatedMs, outcome.progress)
+        }
+        return out
+    }
+
+    /**
+     * One running root's newest completed `todowrite` (brief ind-1, ind-1b notes 2–4). The first
+     * read is a small page, `type=assistant&limit=5&order=desc`; if the newest completed call isn't
+     * in it, the same page at `limit=20` is read once with a 4 MiB cap, so a large tool output
+     * can't make the whole page unreadable. A 401 stops the read as any other does. A body cap hit
+     * or a failed read is [TodoOutcome.Retry] (nothing cached); a page with no completed call is a
+     * landed "no todos" answer. Nothing here throws but cancellation.
+     */
+    private suspend fun readTodoProgress(sessionId: String, gate: Semaphore): TodoOutcome {
+        val first = todoPage(sessionId, TODO_FIRST_LIMIT, MAX_BODY_BYTES, gate)
+        when (first) {
+            is Reply.Unauthorized -> throw AuthFailure()
+            is Reply.Body -> {
+                val part = runCatching { newestTodowrite(first.text) }.getOrNull()
+                if (part != null) {
+                    return TodoOutcome.Found(runCatching { todoProgressOf(part) }.getOrNull())
                 }
-            }.awaitAll().toMap()
+            }
+            else -> return TodoOutcome.Retry
+        }
+        val second = todoPage(sessionId, TODO_LARGE_LIMIT, TODO_BODY_BYTES, gate)
+        return when (second) {
+            is Reply.Unauthorized -> throw AuthFailure()
+            is Reply.Body -> {
+                val parsed = runCatching { newestTodowrite(second.text) }
+                if (parsed.isFailure) return TodoOutcome.Retry
+                val part = parsed.getOrNull() ?: return TodoOutcome.Found(null)
+                TodoOutcome.Found(runCatching { todoProgressOf(part) }.getOrNull())
+            }
+            else -> TodoOutcome.Retry
         }
     }
 
-    /**
-     * One running root's newest completed `todowrite` (brief ind-1): `GET
-     * /api/session/<id>/message?type=assistant&limit=20&order=desc`, under the gate. A 401 stops
-     * the read as any other does; any other failure or unparseable shape is no progress, never a
-     * thrown tick.
-     */
-    private suspend fun readTodoProgress(sessionId: String, gate: Semaphore): TodoProgress? {
-        val reply = gate.withPermit { get("/api/session/$sessionId/message?$TODO_MESSAGES", "message") }
-        return when (reply) {
-            is Reply.Body -> runCatching { parseTodos(reply.text) }.getOrNull()
-            Reply.Unauthorized -> throw AuthFailure()
-            else -> null
-        }
-    }
+    private suspend fun todoPage(sessionId: String, limit: Int, maxBytes: Int, gate: Semaphore): Reply =
+        gate.withPermit { get("/api/session/$sessionId/message?$TODO_MESSAGES&limit=$limit", "message", maxBytes) }
 
     /**
-     * The newest completed `todowrite` call's progress (brief ind-1), from the message list in
-     * newest-first order: the first tool part with `name == "todowrite"` and
-     * `state.status == "completed"`, read from `state.input.todos`. [TodoProgress.done] counts
-     * `completed`; [TodoProgress.total] counts every status but `cancelled`. Null when there is no
-     * such call or no usable `todos` array; nothing here throws.
+     * The newest completed `todowrite` tool part in a newest-first message page (brief ind-1b note
+     * 2): ordering applies between messages, not inside one, where parts run oldest to newest — so
+     * the part is chosen by its own time (`time.completed`, then `ran`, then `created`; the state's
+     * time is the fallback), with its position in the page as the tie-break. Null when the page has
+     * none.
      */
-    private fun parseTodos(body: String): TodoProgress? {
+    private fun newestTodowrite(body: String): JsonObject? {
+        var best: JsonObject? = null
+        var bestTime = Long.MIN_VALUE
+        var bestMessage = Long.MAX_VALUE
+        var bestOrder = -1L
+        var messageAt = 0L
         for (element in rowsOf(body)) {
+            val messageIndex = messageAt++
             val message = element as? JsonObject ?: continue
             if (message.string("type") != "assistant") continue
+            var partAt = 0L
             for (part in (message["content"] as? JsonArray).orEmpty()) {
+                val order = partAt++
                 val tool = part as? JsonObject ?: continue
                 if (tool.string("type") != "tool") continue
                 if (tool.string("name") != "todowrite") continue
                 val state = tool["state"] as? JsonObject ?: continue
                 if (state.string("status") != "completed") continue
-                val input = state["input"] as? JsonObject ?: continue
-                val list = input["todos"] as? JsonArray ?: continue
-                var done = 0
-                var total = 0
-                for (row in list) {
-                    val todo = row as? JsonObject ?: continue
-                    val status = todo.string("status") ?: continue
-                    if (status == "cancelled") continue
+                val time = toolTimeMs(tool, state) ?: Long.MIN_VALUE
+                // Time decides across messages; without one, the newest message (lowest index)
+                // wins, then the later part inside it — parts run oldest to newest (note 2).
+                val better = best == null || time > bestTime ||
+                    (time == bestTime && (messageIndex < bestMessage ||
+                        (messageIndex == bestMessage && order > bestOrder)))
+                if (better) {
+                    best = tool
+                    bestTime = time
+                    bestMessage = messageIndex
+                    bestOrder = order
+                }
+            }
+        }
+        return best
+    }
+
+    /** A tool part's own time: its `time.completed`/`ran`/`created`, else its state's time. */
+    private fun toolTimeMs(tool: JsonObject, state: JsonObject): Long? {
+        val partTime = tool["time"] as? JsonObject
+        val fromPart = listOf("completed", "ran", "created").firstNotNullOfOrNull { key ->
+            (partTime?.get(key) as? JsonPrimitive)?.longOrNull
+        }
+        if (fromPart != null) return fromPart
+        val stateTime = state["time"] as? JsonObject
+        return listOf("end", "completed", "created").firstNotNullOfOrNull { key ->
+            (stateTime?.get(key) as? JsonPrimitive)?.longOrNull
+        }
+    }
+
+    /**
+     * One completed `todowrite`'s progress (brief ind-1, ind-1b note 3): [TodoProgress.done] counts
+     * `completed`, [TodoProgress.total] counts every status but `cancelled`. A malformed newest call
+     * — a `todos` that isn't an array, an element that isn't an object or has no known status — is
+     * null for the session, never an older list; an empty or all-cancelled list (total 0) is null
+     * too. Nothing here throws.
+     */
+    private fun todoProgressOf(tool: JsonObject): TodoProgress? {
+        val state = tool["state"] as? JsonObject ?: return null
+        val input = state["input"] as? JsonObject ?: return null
+        val list = input["todos"] as? JsonArray ?: return null
+        var done = 0
+        var total = 0
+        for (row in list) {
+            val todo = row as? JsonObject ?: return null
+            val status = todo.string("status") ?: return null
+            when (status) {
+                "pending", "in_progress", "completed" -> {
                     total++
                     if (status == "completed") done++
                 }
-                return TodoProgress(done, total)
+                "cancelled" -> Unit
+                else -> return null
             }
         }
-        return null
+        if (total == 0) return null
+        return TodoProgress(done, total)
+    }
+
+    /** What a todo read settled: a landed answer (null = no usable list), or a read to retry. */
+    private sealed interface TodoOutcome {
+        data class Found(val progress: TodoProgress?) : TodoOutcome
+        data object Retry : TodoOutcome
     }
 
     /**
@@ -1696,6 +1802,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val MAX_IN_FLIGHT = 4
         private const val MAX_BODY_BYTES = 1_048_576
 
+        /** One large todo page may carry big tool outputs; still bounded (brief ind-1b note 4). */
+        private const val TODO_BODY_BYTES = 4 * 1_048_576
+
         /** A field carrying any of these is a rule Opagent won't check: read-only, not answered. */
         private val CONSTRAINTS = listOf("format", "pattern", "minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum")
 
@@ -1713,10 +1822,20 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val LAST_ASSISTANT = "type=assistant&limit=1&order=desc"
 
         /** A todo read's page (brief ind-1): the newest assistant messages, newest first. */
-        private const val TODO_MESSAGES = "type=assistant&limit=20&order=desc"
+        private const val TODO_MESSAGES = "type=assistant&order=desc"
 
-        /** At most this many todo reads a pass: one GET each, under the read gate (brief ind-1). */
+        /** The first todo page is small; the fallback is larger and allowed [TODO_BODY_BYTES]. */
+        private const val TODO_FIRST_LIMIT = 5
+        private const val TODO_LARGE_LIMIT = 20
+
+        /** At most this many todo reads a pass, under the read gate (brief ind-1, ind-1b note 4). */
         private const val TODO_READS_MAX = 4
+
+        /** A todo entry is kept per running root, bounded, and only while the root is listed. */
+        private const val TODO_CACHE_MAX = 64
+
+        /** A children list's pages follow this far, then it is null rather than partial (note 1). */
+        private const val TOTALS_PAGES_MAX = 5
 
         /** A card never draws more asks than this; more than a few is a wall, not a peek. */
         private const val MAX_PEEK_ASKS = 4
@@ -1752,6 +1871,16 @@ internal data class SessionResponse(val data: SessionDto? = null)
 /** `{"data":[...]}` with the rows left whole: one row that doesn't fit is dropped later, not here. */
 @Serializable
 internal data class RowsResponse(val data: List<JsonElement> = emptyList())
+
+/** A sessions page with its pagination cursor (brief ind-1b note 1): `cursor.next` is the next page. */
+@Serializable
+internal data class SessionsPageDto(
+    val data: List<JsonElement> = emptyList(),
+    val cursor: SessionsCursorDto? = null,
+)
+
+@Serializable
+internal data class SessionsCursorDto(val next: String? = null)
 
 @Serializable
 internal data class SessionDto(

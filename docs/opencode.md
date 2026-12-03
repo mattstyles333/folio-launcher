@@ -10,7 +10,7 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
 - `data/OpenCodeClient.kt` (the edge: plain-https reads of the user's own server — the active map
   and jobs every tick, the roots list every 6th tick and when the running ids change, then the forms
   and permissions of the working sessions every 3rd, with at most four todo reads on that same 3rd
-  tick (a running root whose update moved, one newest-assistant-messages GET each); Basic auth; 4 s
+  tick (a running root whose update moved, one or two newest-assistant-messages GETs each); Basic auth; 4 s
   connect / 5 s read; plus a peek's three GETs — and exactly four POSTs: `form/<id>/reply` and
   `permission/<id>/reply`, each
   only on the docket's Send / Deny / approve-hold, and `/api/session` (create) +
@@ -75,7 +75,17 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   the running ids change and every 6th, the forms and permissions of the working sessions on the
   first and every 3rd, and on that same first-and-every-3rd cadence at most four todo reads (the
   newest assistant messages of a running root whose `time.updated` moved since its last read, one
-  GET each, cached per session id); nothing at all until both are set.
+  or two GETs each, cached per session id); nothing at all until both are set.
+- GETs per tick, on top of the two every tick already costs:
+
+  | Tick | GETs |
+  |---|---|
+  | Ordinary tick (every 5 s) | active map, jobs — 2 |
+  | Roots refresh (first tick, running ids changed, every 6th) | + roots list — 1 |
+  | Probe tick (first tick, every 3rd, after an answer) | + forms and permissions for up to 8 sessions (2 each), plus up to 4 todo reads (a 5-message page, then a 20-message page under a 4 MiB cap when the newest completed `todowrite` isn't in the first) |
+
+  Parent-edge lookups (at most 8 GETs) and an ask's one timestamp GET ride the same gate; at most
+  four requests are in flight at once.
 - Answers and Ask are the only writes: Send on a question, Deny, or a full hold on approve, each
   sends one POST — the form's `answer` (option values, text, numbers, booleans as the form asks) or
   a permission `decision` of once or reject — and only after re-reading that session's asks to check
