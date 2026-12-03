@@ -57,6 +57,9 @@ internal class UpdateStore(context: Context) {
     private val prefs = (context.applicationContext ?: context)
         .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Serialises whole-snapshot changes: every writer's read, transform and commit as one step. */
+    private val lock = Any()
+
     fun read(): UpdateSnapshot = UpdateSnapshot(
         mode = readMode(),
         automatic = readAutomatic(),
@@ -81,7 +84,7 @@ internal class UpdateStore(context: Context) {
 
     // commit(), not apply(): an install kills this process, so the next start must find these.
     @SuppressLint("ApplySharedPref", "UseKtx")
-    fun write(snapshot: UpdateSnapshot): Boolean = prefs.edit()
+    private fun write(snapshot: UpdateSnapshot): Boolean = prefs.edit()
         .putString(KEY_MODE, snapshot.mode.name)
         .putBoolean(KEY_AUTOMATIC, snapshot.automatic)
         .putInt(KEY_CHECKED_DAY, snapshot.checkedDay)
@@ -102,6 +105,16 @@ internal class UpdateStore(context: Context) {
         .putLong(KEY_AUTO_ASK_FAILED, snapshot.autoAskFailedMs)
         .putInt(KEY_SESSION, snapshot.sessionId)
         .commit()
+
+    /**
+     * One whole snapshot change, atomic: read, transform and commit happen under this store's own
+     * lock, so two writers on different threads can never each commit a snapshot that is missing
+     * the other's key. The lock is the store's, not the engine's job gate: setting the switch
+     * never waits behind a download. False means the storage refused it and the old one stands.
+     */
+    fun update(transform: (UpdateSnapshot) -> UpdateSnapshot): Boolean = synchronized(lock) {
+        write(transform(read()))
+    }
 
     /** The tag ages are a small map; a value that can't be read is no sighting at all. */
     private fun readFirstSeen(): Map<String, Long> = try {

@@ -316,13 +316,15 @@ object UpdateRules {
         now: Long = 0L,
     ): UpdatePanel {
         val busy = busyStep(state)
-        val settled = busy == null && state.phase != UpdatePhase.PendingUserAction &&
-            state.phase != UpdatePhase.Waiting && state.phase != UpdatePhase.Stopping
+        // A session the system holds is not a reason to refuse a check: a panel stuck on a lost
+        // confirmation still has its refresh. A download and the install wait for that session.
+        val committed = state.phase == UpdatePhase.Waiting || state.phase == UpdatePhase.Stopping
         return UpdatePanel(
             automatic = state.automatic,
             status = statusLine(state, note, now),
-            canCheck = settled,
-            canDownload = settled && canDownload(state),
+            canCheck = busy == null && !committed,
+            canDownload = busy == null && !committed && state.phase != UpdatePhase.PendingUserAction &&
+                canDownload(state),
             canInstall = busy == null && state.phase != UpdatePhase.PendingUserAction && canInstall(state),
             busy = busy,
             needsPermission = needsPermission,
@@ -338,11 +340,14 @@ object UpdateRules {
         else -> null
     }
 
-    /** A newer release is known and its file isn't already the verified one on disk. */
+    /**
+     * A newer release is known and its file isn't already the verified one on disk. A candidate
+     * whose file went missing (a cleanup, a wipe) still wants that version: the button takes it again.
+     */
     fun canDownload(state: UpdateState): Boolean =
         state.latestVersion.isNotEmpty() &&
             isNewer(state.latestVersion, state.installedVersionName) &&
-            !(state.candidateReady && state.candidateVersion == state.latestVersion)
+            !(state.candidateReady && state.candidateOnDisk && state.candidateVersion == state.latestVersion)
 
     /** A downloaded, verified, newer file is on disk and ready for the install button. */
     fun canInstall(state: UpdateState): Boolean =
@@ -362,6 +367,9 @@ object UpdateRules {
 
     /** The line a re-confirm says when the candidate is no longer GitHub's latest release. */
     fun pulledNote(version: String): String = "$version was pulled; download deleted"
+
+    /** The line an install says when GitHub couldn't be asked: the verified file is kept. */
+    fun confirmFailedNote(version: String): String = "Couldn't reach GitHub to confirm $version; try again"
 
     /**
      * The panel's one line: the step under way, a pulled download, a failure, a ready file, a known
@@ -384,7 +392,7 @@ object UpdateRules {
                 FailureKind.Install -> "The update didn't install: ${failure.reason}."
             }
         }
-        if (state.candidateReady && state.candidateVersion.isNotEmpty()) {
+        if (state.candidateReady && state.candidateOnDisk && state.candidateVersion.isNotEmpty()) {
             return "${state.candidateVersion} ready to install"
         }
         if (canDownload(state)) return "${state.latestVersion} available"
