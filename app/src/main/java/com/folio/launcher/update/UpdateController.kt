@@ -28,7 +28,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Wires the updater's edges to its values (contract 3-13). Owned by [FolioApp] in normal and bare
- * mode alike, it exposes the row as one [StateFlow] and runs at most one check, download or install
+ * mode alike, it exposes the panel as one [StateFlow] and runs at most one check, download or install
  * at a time on its own scope. Nothing here may take Home down: every entry point is wrapped, the
  * network and the system are only reached from that scope, and a mode of Off makes no request.
  *
@@ -97,11 +97,6 @@ class UpdateController(context: Context) {
     /** Rule 9's judgement and rule 11's cleanup; every other job waits for it before the gate. */
     @Volatile
     private var startup: Job? = null
-
-    private val _row = MutableStateFlow(UpdateRules.row(currentState(), System.currentTimeMillis()))
-
-    /** The Updates row: its words, and what its tap and hold do (contract's "Settings row" list). */
-    val row: StateFlow<UpdateRow> = _row
 
     /** The bare home's status line (rule 10): the same plain words, without tap/hold instructions. */
     private val _status = MutableStateFlow("")
@@ -185,29 +180,11 @@ class UpdateController(context: Context) {
         check(manual = false)
     }
 
-    /** The row's tap (contract: cycles the mode, or asks the system for the one-time allow). */
-    fun onTap(): UpdateTap {
-        val tap = _row.value.tap
-        // A recheck's words are for that one tap; the row now reads as its store says.
-        confirmNotice = null
-        if (tap == UpdateTap.CycleMode) runCatching { cycleMode() } else publish()
-        return tap
-    }
-
-    /** The row's hold: Update now (or try again), else Check now. */
-    fun onHold() {
-        when (_row.value.hold) {
-            UpdateHold.InstallNow -> runCatching { installRequested(UpdateTrigger.Manual) }
-            UpdateHold.CheckNow -> runCatching { check(manual = true) }
-            UpdateHold.None, null -> Unit
-        }
-    }
-
     /**
      * The panel's switch. On is today's Automatic, unchanged (the daily check on resume, the
      * download and verify, the screen-off install after the 6 h wait); off is nothing automatic,
      * with the three buttons still working. The old tri-state key is written alongside so a
-     * downgrade and the row the next brief deletes still read it; the engine reads only this one.
+     * downgrade still reads it; the engine reads only [UpdateState.automatic].
      */
     fun setAutomatic(on: Boolean) {
         statusNote = null
@@ -233,12 +210,13 @@ class UpdateController(context: Context) {
     /**
      * The panel's refresh. Allowed whenever nothing is busy, whatever the switch says: no
      * once-a-day gate, no failed-today gate, and the candidate's first sighting is never reset
-     * (a check keeps, replaces or drops it exactly as the daily one does).
+     * (a check keeps, replaces or drops it exactly as the daily one does). Discover only: one GET
+     * updates the latest version, its first sighting and the status; the download button takes the
+     * APK, and the automatic daily check still downloads by itself.
      */
     fun checkNow() {
         statusNote = null
-        // The panel's refresh may fetch the APK again the same day: the bar is for the daily path.
-        check(manual = true, ignoreDailyBar = true)
+        check(manual = true, ignoreDailyBar = true, discoverOnly = true)
     }
 
     /**
@@ -299,7 +277,9 @@ class UpdateController(context: Context) {
             return
         }
         if (ready == null) {
-            publish()
+            // As the deleted hold did: nothing verified in hand checks for the current release and
+            // downloads it; the next tap installs it.
+            check(manual = true)
             return
         }
         if (!canInstall()) {
@@ -776,7 +756,7 @@ class UpdateController(context: Context) {
      * [manual] is a finger on the panel or the row: it is never gated by the switch, while the
      * daily resume check re-reads the switch under the gate and stops if it was turned off.
      */
-    private fun check(manual: Boolean, ignoreDailyBar: Boolean = false) {
+    private fun check(manual: Boolean, ignoreDailyBar: Boolean = false, discoverOnly: Boolean = false) {
         if (job?.isActive == true) return
         jobAutomatic = !manual
         transient = UpdatePhase.Checking
@@ -785,7 +765,9 @@ class UpdateController(context: Context) {
             val thisJob = coroutineContext[Job]
             try {
                 startup?.join()
-                gate.withLock { checkLocked(manual = manual, ignoreDailyBar = ignoreDailyBar) }
+                gate.withLock {
+                    checkLocked(manual = manual, ignoreDailyBar = ignoreDailyBar, discoverOnly = discoverOnly)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -841,7 +823,11 @@ class UpdateController(context: Context) {
         }
     }
 
-    private suspend fun checkLocked(manual: Boolean, ignoreDailyBar: Boolean = false) {
+    private suspend fun checkLocked(
+        manual: Boolean,
+        ignoreDailyBar: Boolean = false,
+        discoverOnly: Boolean = false,
+    ) {
         // A switch turned off while this waited for the gate stops an automatic check and nothing
         // else; a manual one is the user's own ask (the bare home's tap is an explicit ask too).
         if (!manual && !store.read().automatic) return
@@ -873,7 +859,7 @@ class UpdateController(context: Context) {
                     }
                 }
             }
-            is Latest.Found -> handleRelease(latest, today, ignoreDailyBar, manual)
+            is Latest.Found -> handleRelease(latest, today, ignoreDailyBar, manual, discoverOnly)
         }
     }
 
@@ -885,6 +871,7 @@ class UpdateController(context: Context) {
         today: Int,
         ignoreDailyBar: Boolean = false,
         manual: Boolean = false,
+        discoverOnly: Boolean = false,
     ) {
         // Rules 2 and 4 in one pure decision: the tag's version, whether it is newer, its asset.
         val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)
@@ -903,8 +890,9 @@ class UpdateController(context: Context) {
                         latestVersion = UpdateRules.versionOfTag(latest.tag) ?: it.latestVersion,
                     )
                 }
-                // The verified file went missing (a cleanup, a wipe): take this release's file again.
-                if (!onDisk && decision is ReleaseDecision.Found) {
+                // The verified file went missing (a cleanup, a wipe): take this release's file again,
+                // unless this was a discover-only refresh (its download button does that).
+                if (!discoverOnly && !onDisk && decision is ReleaseDecision.Found) {
                     downloadCandidate(decision.version, decision.asset, today, ignoreDailyBar, manual)
                 }
             }
@@ -919,7 +907,11 @@ class UpdateController(context: Context) {
                         latestVersion = verdict.version,
                     )
                 }
-                downloadCandidate(verdict.version, verdict.asset, today, ignoreDailyBar, manual)
+                if (discoverOnly) {
+                    transient = null
+                } else {
+                    downloadCandidate(verdict.version, verdict.asset, today, ignoreDailyBar, manual)
+                }
             }
             CandidateVerdict.Unconfirmed -> when (decision) {
                 // A tag that isn't v<digits>.<digits>.<digits> is ignored (contract 2).
@@ -1121,56 +1113,6 @@ class UpdateController(context: Context) {
         val apk = File(updatesDir(), UpdateRules.assetName(version))
         if (!apk.isFile) return null
         return ReadyCandidate(version, apk, snapshot.candidateDigest)
-    }
-
-    /** Rule 7: the same verify as the download (rules 4-5), then the session; repeatable. */
-    private fun installRequested(trigger: UpdateTrigger) {
-        if (job?.isActive == true) return
-        val snapshot = try {
-            store.read()
-        } catch (e: Exception) {
-            return
-        }
-        if (!UpdateRules.installAllowed(snapshot.automatic, trigger)) return
-        val ready = readyCandidate(snapshot)
-        if (ready == null) {
-            // A hold with nothing verified asks for a check (rule 7).
-            check(manual = true)
-            return
-        }
-        if (!canInstall()) {
-            publish()
-            return
-        }
-        jobAutomatic = false
-        job = scope.launch {
-            val thisJob = coroutineContext[Job]
-            try {
-                startup?.join()
-                gate.withLock { installLocked(ready.apk, ready.version, ready.digest, trigger) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Telemetry.warn("update.install", null, mapOf("result" to e.javaClass.simpleName))
-                write {
-                    it.copy(
-                        attemptedCode = 0,
-                        attemptedFromCode = 0,
-                        sessionId = -1,
-                        failedKind = "install",
-                        failedText = "the phone wouldn't start the install",
-                    )
-                }
-            } finally {
-                // Only this job clears its own markers: a cancelled job must never clear a newer
-                // job's spinner or its automatic flag (a rapid Off, On, Off).
-                if (job === thisJob) {
-                    clearStep()
-                    jobAutomatic = false
-                }
-                publish()
-            }
-        }
     }
 
     /**
@@ -1506,23 +1448,6 @@ class UpdateController(context: Context) {
         }
     }
 
-    private fun cycleMode() {
-        val next = UpdateRules.nextMode(store.read().mode)
-        // The old row's tri-state, kept working until the next brief deletes it: the switch follows
-        // it, and the old key is written too so a downgrade still reads it.
-        write { it.copy(mode = next, automatic = next == UpdateMode.Automatic) }
-        if (next == UpdateMode.Off) {
-            // Zero automatic requests in Off (contract 1): a check already under way stops here.
-            job?.cancel()
-            job = null
-            transient = null
-            pendingConfirm = null
-            publish()
-        } else {
-            check(manual = true)
-        }
-    }
-
     private sealed interface Verdict {
         /** The facts the one archive read gave: an install uses these, never a second read. */
         class Ok(val archive: ArchiveFacts) : Verdict
@@ -1597,23 +1522,14 @@ class UpdateController(context: Context) {
         val state = currentState()
         val now = System.currentTimeMillis()
         val notice = confirmNotice
-        _row.value = try {
-            if (notice != null) {
-                // A recheck's whole story is its one line; the tap is offered only when it can retry.
-                UpdateRow(notice, if (pendingConfirm != null) UpdateTap.Confirm else UpdateTap.CycleMode, null)
-            } else {
-                UpdateRules.row(state, now)
-            }
-        } catch (e: Exception) {
-            _row.value
-        }
         _status.value = try {
             notice ?: UpdateRules.safeModeStatus(state, now)
         } catch (e: Exception) {
             _status.value
         }
         _panel.value = try {
-            UpdateRules.panel(state, needsPermission, statusNote, now)
+            // A recheck's words win, as on the bare home: a failed confirm or a pull must show.
+            UpdateRules.panel(state, needsPermission, confirmNotice ?: statusNote, now)
         } catch (e: Exception) {
             _panel.value
         }

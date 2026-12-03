@@ -3,8 +3,8 @@ package com.folio.launcher.update
 /**
  * The updater's decisions, as values (contract folio-updater 2026-11-29, rules 1-13): no Android,
  * no network, no clock of its own. The controller turns the stored snapshot and the installed build
- * into an [UpdateState], and this object turns that and `now` into the row's words and the two
- * things a finger on it does. [autoInstall] is the whole Automatic decision (rule 6), one function
+ * into an [UpdateState], and this object turns that and `now` into the panel's words and which of
+ * its three buttons can run. [autoInstall] is the whole Automatic decision (rule 6), one function
  * of the state, `now`, the screen-off trigger and the install permission.
  */
 enum class UpdateMode { Off, Ask, Automatic }
@@ -24,7 +24,7 @@ data class UpdateFailure(val kind: FailureKind, val reason: String = "")
  */
 data class UpdateState(
     val mode: UpdateMode = UpdateMode.Off,
-    /** The engine's one switch (the panel's Automatic toggle); [mode] is only the old row's. */
+    /** The engine's one switch (the panel's Automatic toggle); [mode] is only the downgrade mirror. */
     val automatic: Boolean = false,
     val installedVersionName: String = "",
     val installedVersionCode: Int = 0,
@@ -51,12 +51,6 @@ data class UpdateState(
     /** Wall time of the last check that landed or failed; 0 before any ("not checked yet"). */
     val checkedAtMs: Long = 0L,
 )
-
-/** What a tap does (contract: "Tap cycles the mode"; the two exceptions ask the system). */
-enum class UpdateTap { CycleMode, OpenInstallPermission, Confirm, None }
-
-/** What a hold does (contract: Update now / try again / check now when up to date). */
-enum class UpdateHold { InstallNow, CheckNow, None }
 
 /** The three things the Settings panel's buttons ask for; also the one running, if any. */
 enum class UpdateStep { Check, Download, Install }
@@ -96,8 +90,6 @@ sealed interface CandidateVerdict {
     /** The tag is gone, moved, or its asset changed: the candidate and file go, silently. */
     data object Unconfirmed : CandidateVerdict
 }
-
-data class UpdateRow(val text: String, val tap: UpdateTap, val hold: UpdateHold?)
 
 /** One asset of a release: its name, size, `browser_download_url` and `sha256:<hex>` digest. */
 data class ReleaseAsset(val name: String, val size: Long, val url: String, val digest: String)
@@ -183,13 +175,6 @@ object UpdateRules {
     fun downloadTried(failedTag: String, failedDay: Int, version: String, today: Int): Boolean =
         failedTag == version && failedDay == today
 
-    /** Off -> Ask -> Automatic -> Off (rule 1); a 2.5.4 store's Off or Ask reads unchanged. */
-    fun nextMode(mode: UpdateMode): UpdateMode = when (mode) {
-        UpdateMode.Off -> UpdateMode.Ask
-        UpdateMode.Ask -> UpdateMode.Automatic
-        UpdateMode.Automatic -> UpdateMode.Off
-    }
-
     /**
      * Whether the switch still allows this install at the last moment before the session commits
      * (rule 6, note 3): the panel's install button is its own ask whatever the switch says, an
@@ -230,10 +215,6 @@ object UpdateRules {
 
     /** Rule 6's age condition: the tag has been known for at least [AUTO_AGE_MS]. */
     fun agePassed(firstSeenMs: Long, now: Long): Boolean = ageOf(firstSeenMs, now) >= AUTO_AGE_MS
-
-    /** The wall time the 6 h end at; with no sighting yet, six hours from [now]. */
-    fun waitEnd(firstSeenMs: Long, now: Long): Long =
-        (if (firstSeenMs <= 0L) now else firstSeenMs) + AUTO_AGE_MS
 
     /**
      * Rule 6, the whole Automatic decision, pure: an install happens only when every condition
@@ -325,7 +306,10 @@ object UpdateRules {
             canCheck = busy == null && !committed,
             canDownload = busy == null && !committed && state.phase != UpdatePhase.PendingUserAction &&
                 canDownload(state),
-            canInstall = busy == null && state.phase != UpdatePhase.PendingUserAction && canInstall(state),
+            // Waiting still offers Install: the deleted hold's recovery. With a file, install()
+            // stops the held session first; without one it starts a check and download.
+            canInstall = busy == null && state.phase != UpdatePhase.PendingUserAction &&
+                (canInstall(state) || state.phase == UpdatePhase.Waiting),
             busy = busy,
             needsPermission = needsPermission,
             needsConfirm = state.phase == UpdatePhase.PendingUserAction,
@@ -508,112 +492,5 @@ object UpdateRules {
         // The system's own words (Auto Blocker, Play Protect, unknown sources) are the useful part.
         val detail = message?.trim()?.takeIf { it.isNotEmpty() }?.take(140)
         return if (detail == null) plain else "$plain ($detail)"
-    }
-
-    /**
-     * The row, decided from [state] and [now] (the Automatic mode's 6 h and idle wording read
-     * [now]; the words are the contract's).
-     */
-    fun row(state: UpdateState, now: Long): UpdateRow {
-        if (state.mode == UpdateMode.Off) {
-            return UpdateRow(
-                "Off. Tap to let Opagent check for updates.",
-                UpdateTap.CycleMode,
-                null,
-            )
-        }
-        // Rule 12: without the one-time "install unknown apps" allow, nothing else is worth saying.
-        if (!state.canInstall) {
-            return UpdateRow("Allow Opagent to install updates: tap.", UpdateTap.OpenInstallPermission, null)
-        }
-        if (state.phase == UpdatePhase.PendingUserAction) {
-            return UpdateRow("Tap to finish the update.", UpdateTap.Confirm, null)
-        }
-        // The system has accepted the session and is replacing the APK; Opagent dies at the end of it.
-        if (state.phase == UpdatePhase.Installing) {
-            return UpdateRow("Installing ${state.candidateVersion}…", UpdateTap.CycleMode, null)
-        }
-        // A committed session a later start found again: its confirmation Intent is gone, so a hold
-        // gives that session up and starts a fresh one from the verified file.
-        if (state.phase == UpdatePhase.Waiting) {
-            return UpdateRow(
-                "The update is waiting. Hold to start it again.",
-                UpdateTap.CycleMode,
-                UpdateHold.InstallNow,
-            )
-        }
-        // The one live session could not be given up: this hold, and every one after it, only tries
-        // that again; no second session is ever created beside it.
-        if (state.phase == UpdatePhase.Stopping) {
-            return UpdateRow(
-                "The phone is still finishing the update. Restart the phone if this stays.",
-                UpdateTap.CycleMode,
-                UpdateHold.InstallNow,
-            )
-        }
-        if (state.phase == UpdatePhase.Downloading) {
-            return UpdateRow("Getting ${state.latestVersion}...", UpdateTap.CycleMode, null)
-        }
-        val failure = state.failure
-        if (failure != null) {
-            return when (failure.kind) {
-                FailureKind.Check -> UpdateRow("Couldn't check today.", UpdateTap.CycleMode, null)
-                FailureKind.Download -> UpdateRow("That download didn't check out.", UpdateTap.CycleMode, null)
-                FailureKind.Install -> UpdateRow(
-                    "The update didn't install: ${failure.reason}. Hold to try again.",
-                    UpdateTap.CycleMode,
-                    UpdateHold.InstallNow,
-                )
-            }
-        }
-        if (state.phase == UpdatePhase.Ready) {
-            if (state.mode == UpdateMode.Automatic) {
-                // A hold is still rule 7's Update now: no age, no screen-off.
-                val tail = if (agePassed(state.firstSeenMs, now)) {
-                    "It installs when the phone is idle."
-                } else {
-                    "It installs when the phone is idle, after ${clockText(waitEnd(state.firstSeenMs, now))}."
-                }
-                return UpdateRow(
-                    "${state.candidateVersion} is ready. $tail",
-                    UpdateTap.CycleMode,
-                    UpdateHold.InstallNow,
-                )
-            }
-            return UpdateRow(
-                "${state.candidateVersion} is ready. Hold to install.",
-                UpdateTap.CycleMode,
-                UpdateHold.InstallNow,
-            )
-        }
-        if (state.phase == UpdatePhase.Checking) {
-            return UpdateRow("Checking for updates…", UpdateTap.CycleMode, null)
-        }
-        if (state.checkedToday) {
-            val how = if (state.mode == UpdateMode.Automatic) "Updates itself." else "Ask first."
-            return UpdateRow(
-                "Opagent ${state.installedVersionName} is the newest. $how",
-                UpdateTap.CycleMode,
-                UpdateHold.CheckNow,
-            )
-        }
-        return UpdateRow("Tap to check for updates.", UpdateTap.CycleMode, UpdateHold.CheckNow)
-    }
-
-    /**
-     * The wait's end in the phone's own time, 12-hour like the contract's "after 9pm": "9pm",
-     * "9:30pm", "12am". Digits are ASCII whatever the language, since this is a clock, not prose.
-     */
-    fun clockText(epochMs: Long): String {
-        val time = java.time.Instant.ofEpochMilli(epochMs)
-            .atZone(java.time.ZoneId.systemDefault())
-            .toLocalTime()
-        val hour = if (time.hour % 12 == 0) 12 else time.hour % 12
-        val suffix = if (time.hour < 12) "am" else "pm"
-        return if (time.minute == 0) {
-            "$hour$suffix"
-        } else {
-            String.format(java.util.Locale.US, "%d:%02d%s", hour, time.minute, suffix)
-        }
     }
 }
