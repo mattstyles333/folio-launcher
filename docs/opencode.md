@@ -9,8 +9,10 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
 
 - `data/OpenCodeClient.kt` (the edge: plain-https reads of the user's own server — the active map
   and jobs every tick, the roots list every 6th tick and when the running ids change, then the forms
-  and permissions of the working sessions every 3rd; Basic auth; 4 s connect / 5 s read; plus a
-  peek's three GETs — and exactly four POSTs: `form/<id>/reply` and `permission/<id>/reply`, each
+  and permissions of the working sessions every 3rd, with at most four todo reads on that same 3rd
+  tick (a running root whose update moved, one or two newest-assistant-messages GETs each); Basic auth; 4 s
+  connect / 5 s read; plus a peek's three GETs — and exactly four POSTs: `form/<id>/reply` and
+  `permission/<id>/reply`, each
   only on the docket's Send / Deny / approve-hold, and `/api/session` (create) +
   `/api/session/<id>/prompt`, only on Ask's Send with OpenCode chosen — each sent once, never
   retried; a lost create reply is settled by one `GET /api/session/<id>` and the client-made ids,
@@ -40,6 +42,14 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
 - A board row that starts needing you buzzes once per process while Opagent is showing
   (`HomeViewModel.noteBuzz`), never twice for the same session until it stops needing you and asks
   again.
+- `data/BoardStore.kt` keeps the last good board in `filesDir` (`board.json`: schema, the server's
+  normalised URL, the read's wall clock, the home style, the rail rows and the pass's three groups,
+  never a password). The ViewModel loads it synchronously at init alongside one read of the prefs, so
+  the first frame is this server's board in the current style, and writes it atomically through one
+  serial writer off the main thread after a read that changed the board or moved the clock 5+
+  minutes; a 401, a damaged file, or a change of server or password deletes it (a save older than
+  that change is dropped), and a board under another server, or under a schema this build doesn't
+  know, is ignored (brief fl-1/fl-1b).
 - A tap on the rail opens that session's docket instead: a bottom sheet in the pass's look over the
   dimmed home, LAST SAID holding the newest assistant message (markdown as plain text, about 1,200
   characters) and, when the row needs you, ASKS above it holding the pending question form or
@@ -62,8 +72,20 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   active map and the running jobs every 5 s while Opagent is on screen and the link is healthy — a
   failed read backs off 5 → 10 → 20 → 40 → 60 s, and with no network at all the poll stops until one
   comes back (a return or a network change reads at once) — the roots list on the first tick, when
-  the running ids change and every 6th, and the forms and permissions of the working sessions on the
-  first and every 3rd; nothing at all until both are set.
+  the running ids change and every 6th, the forms and permissions of the working sessions on the
+  first and every 3rd, and on that same first-and-every-3rd cadence at most four todo reads (the
+  newest assistant messages of a running root whose `time.updated` moved since its last read, one
+  or two GETs each, cached per session id); nothing at all until both are set.
+- GETs per tick, on top of the two every tick already costs:
+
+  | Tick | GETs |
+  |---|---|
+  | Ordinary tick (every 5 s) | active map, jobs — 2 |
+  | Roots refresh (first tick, running ids changed, every 6th) | + roots list — 1 |
+  | Probe tick (first tick, every 3rd, after an answer) | + forms and permissions for up to 8 sessions (2 each), plus up to 4 todo reads (a 5-message page, then a 20-message page under a 4 MiB cap when the newest completed `todowrite` isn't in the first) |
+
+  Parent-edge lookups (at most 8 GETs) and an ask's one timestamp GET ride the same gate; at most
+  four requests are in flight at once.
 - Answers and Ask are the only writes: Send on a question, Deny, or a full hold on approve, each
   sends one POST — the form's `answer` (option values, text, numbers, booleans as the form asks) or
   a permission `decision` of once or reject — and only after re-reading that session's asks to check

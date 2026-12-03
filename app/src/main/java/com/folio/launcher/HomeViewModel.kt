@@ -20,6 +20,7 @@ import com.folio.launcher.data.AnswerOutcome
 import com.folio.launcher.data.AskOutcome
 import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.BoardStore
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.CarCall
 import com.folio.launcher.data.ConnectCheck
@@ -27,7 +28,6 @@ import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.FolioBuzz
 import com.folio.launcher.data.GoogleSearch
-import com.folio.launcher.data.HomeLink
 import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
@@ -71,6 +71,7 @@ import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
 import com.folio.launcher.data.SlotPref
 import com.folio.launcher.data.Spotify
+import com.folio.launcher.data.StoredBoard
 import com.folio.launcher.data.UsageData
 import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.telemetry.Telemetry
@@ -79,6 +80,7 @@ import com.folio.launcher.onboarding.AccessScreen
 import com.folio.launcher.onboarding.AccessWalk
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -102,6 +104,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -123,6 +126,29 @@ class HomeViewModel(
         fitQuote = ::fitQuote,
         network = app.connectivity.network,
     )
+
+    /**
+     * The last good board on disk (brief fl-1), read synchronously here so the first frame has the
+     * rows. [savedBoard] is what it holds (or what the last write put there), so a read that changes
+     * nothing and moves no clock writes nothing. The prefs are read once, synchronously, alongside
+     * the file (brief fl-1b): the first frame is this server's board in the current style, and a
+     * board under another server (or none) is rejected before anything is published.
+     */
+    private val boardStore = BoardStore(app)
+
+    private val initialPrefs: Prefs? = runCatching { runBlocking { prefsStore.data.first() } }.getOrNull()
+
+    private val loadedBoard: StoredBoard? = runCatching { boardStore.load() }.getOrNull()
+
+    @Volatile
+    private var storedBoard: StoredBoard? = loadedBoard?.takeIf { board ->
+        val prefs = initialPrefs
+        prefs != null && prefs.openCodeUrl.isNotEmpty() && prefs.openCodePassword.isNotEmpty() &&
+            board.identity == prefs.openCodeUrl
+    }
+
+    @Volatile
+    private var savedBoard: StoredBoard? = storedBoard
 
     private val extra = MutableStateFlow(
         ExtraState(
@@ -197,15 +223,15 @@ class HomeViewModel(
     /**
      * The Sessions home's one decision (brief ip-1), stepped in [buildState] and read by every use of
      * the old style flag in home. [presenceStart] is the foreground-start counter the step applies
-     * once and remembers; [presenceFresh] says this start hasn't had a board read yet, so a board it
-     * was left on can't bring the pass up before this start's own read (brief ip-1f note 1) — except
-     * while the link is down, where the held board is all there is (brief folio-off-2).
+     * once and remembers. [firstReadPending] is true from a start until this start's first Ok read:
+     * it only decides whether an old board's timers stand still (brief fl-1), never whether the pass
+     * is up — the held board is on screen at once in every link state.
      */
     @Volatile
     private var presence = PassPresence()
 
     @Volatile
-    private var presenceFresh = false
+    private var firstReadPending = true
 
     /** Bumped on every activity start: a value the presence state hasn't applied yet is a return. */
     @Volatile
@@ -284,6 +310,14 @@ class HomeViewModel(
         get() = saved.get<Boolean>(KEY_WALKING) ?: false
         set(value) = saved.set(KEY_WALKING, value)
 
+    /**
+     * The first frame (brief fl-1): the board on disk, in its own style, so home opens on the last
+     * sessions rather than the photo. [PassPresence] is stepped here too, with the link still
+     * Checking, so the first frame is already the pass (or the photo when nothing was live). Every
+     * later rebuild replaces all of it once prefs and the first read land.
+     */
+    private val firstFrame: HomeUiState = initialFrame(storedBoard, initialPrefs)
+
     val state: StateFlow<HomeUiState> = combine(
         prefsStore.data,
         usageStore.data,
@@ -300,12 +334,14 @@ class HomeViewModel(
         .stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
-            // The ringer is known now. A Sound placeholder would flash "Vibrate" or "Silent"
-            // under the clock when the real state lands.
-            HomeUiState(versionName = BuildConfig.VERSION_NAME, mode = ringer.visual.value),
+            firstFrame,
         )
 
     init {
+        // A board the first frame refused (another server, or none saved) is not this build's to
+        // show again: it goes through the same invalidation as a 401 (brief fl-1b). An unreadable
+        // prefs file leaves it alone — this start can't tell whose board it is, the next one can.
+        if (initialPrefs != null && loadedBoard != null && storedBoard == null) boardStore.invalidate()
         print.start()
         viewModelScope.launch {
             // Brief folio-off-1: the poll follows the default network, never a dead link.
@@ -857,6 +893,9 @@ class HomeViewModel(
                                 val latest = prefsStore.data.first()
                                 if (latest.openCodeUrl == pair.first && latest.openCodePassword == pair.second) {
                                     stopOpenCodePoll()
+                                    // The cached board is this server's, and it is refused: same
+                                    // invalidation as the poll's own 401 (brief fl-1b).
+                                    dropStoredBoard()
                                     extra.update {
                                         it.copy(
                                             openCodeLink = OpenCodeLink.Unauthorized,
@@ -933,9 +972,11 @@ class HomeViewModel(
         // The OpenCode board is read only while Opagent is up: at once, then every 5 s (contract §3).
         if (isStarted) {
             // Back on screen: the presence applies this start once and drops the hold (brief ip-1f
-            // note 1), and until this start's own read lands the board it was left on is not trusted.
+            // note 1). The board it was left on (from memory or disk) is on screen at once in every
+            // link state (brief fl-1); this start's first read only decides whether that old board's
+            // timers stand still (brief fl-1b).
             presenceStart += 1
-            presenceFresh = true
+            firstReadPending = true
             // Callbacks lag in doze: a return re-reads the network, and the poll starts again with
             // no backoff from the stop (brief folio-off-1/off-1b).
             app.connectivity.refresh()
@@ -1165,9 +1206,11 @@ class HomeViewModel(
                 }
                 if (!written) return OpenCodeConnectResult.SaveFailed
                 if (!OpenCodeAttempt.isCurrent(attempt)) return OpenCodeConnectResult.Cancelled
-                // The new pair is on disk now: only here does the old server's poll go.
+                // The new pair is on disk now: only here does the old server's poll go, and so does
+                // the old server's stored board (brief fl-1: a pair change deletes it).
                 stopOpenCodePoll()
                 openCodeClient = null
+                dropStoredBoard()
                 forgetOpenCode()
                 restartOpenCodePoll()
                 OpenCodeConnectResult.Connected(client.summaryOnce().orEmpty())
@@ -1188,12 +1231,13 @@ class HomeViewModel(
         OpenCodeSaved(it.openCodeUrl, it.openCodePassword.isNotEmpty())
     }
 
-    /** Settings' OpenCode form, Disconnect: both go, and so does the poll. */
+    /** Settings' OpenCode form, Disconnect: both go, and so does the poll and the stored board. */
     fun clearOpenCode() {
         // Any check still in flight is dead: it must not save the pair being disconnected.
         OpenCodeAttempt.abort()
         stopOpenCodePoll()
         openCodeClient = null
+        dropStoredBoard()
         forgetOpenCode()
         viewModelScope.launch { prefsStore.update { it.copy(openCodeUrl = "", openCodePassword = "") } }
     }
@@ -1520,6 +1564,9 @@ class HomeViewModel(
 
     /** A refused password anywhere (a read or an answer): stop, as the poll does, until a new paste. */
     private fun noteUnauthorized() {
+        // The cached board has the refused server's rows too: nothing may come back on the next
+        // start under the refused-password header (brief fl-1b).
+        dropStoredBoard()
         extra.update {
             it.copy(
                 openCodeLink = OpenCodeLink.Unauthorized,
@@ -1672,6 +1719,60 @@ class HomeViewModel(
         if (fresh == null) return
         buzzed[fresh] = now
         FolioBuzz.play(app)
+    }
+
+    /**
+     * Keeps one Ok read on disk for the next cold start (brief fl-1), at most when it changed
+     * something — the rows, the style, the identity — or moved the read clock past
+     * [BOARD_REWRITE_MS]. Off the main thread: the file is a few KB but it is still disk.
+     */
+    private fun persistBoard(board: SessionBoard, prefs: Prefs, readAtMs: Long, generation: Long) {
+        val groups = SessionRules.groups(
+            sessions = board.all,
+            nowMs = readAtMs,
+            seen = prefs.openCodeSeen,
+            baselineMs = prefs.openCodeSeenBaseline,
+            more = board.more,
+        )
+        val snapshot = StoredBoard(
+            identity = prefs.openCodeUrl,
+            readAtMs = readAtMs,
+            style = prefs.resolvedHomeStyle(),
+            rail = board.sessions,
+            groups = groups,
+        )
+        val last = savedBoard
+        // Brief ind-1b note 6: tokens, cost and todo counts are read live and never persisted, so
+        // compare only what the store writes; otherwise a change to them alone queues a disk write.
+        val changed = last == null || last.identity != snapshot.identity || last.style != snapshot.style ||
+            last.rail.persisted() != snapshot.rail.persisted() ||
+            last.groups.persisted() != snapshot.groups.persisted()
+        val moved = last == null || abs(snapshot.readAtMs - last.readAtMs) > BOARD_REWRITE_MS
+        if (!changed && !moved) return
+        // The store's own serial writer does the disk, off main; the snapshot only counts as saved
+        // once the replace actually landed, and only if no invalidation has overtaken this read.
+        boardStore.save(snapshot, generation) { written ->
+            if (written) savedBoard = snapshot
+        }
+    }
+
+    /**
+     * A row as [BoardStore] keeps it (brief ind-1b note 6): tokens, cost and todo counts are not
+     * in the stored form, so they must not count as a change when deciding to write.
+     */
+    private fun BoardSession.persisted(): BoardSession =
+        copy(tokensTotal = null, costUsd = null, todoDone = null, todoTotal = null)
+
+    private fun List<BoardSession>.persisted(): List<BoardSession> = map { it.persisted() }
+
+    private fun SessionGroups.persisted(): SessionGroups =
+        copy(waiting = waiting.persisted(), running = running.persisted(), finished = finished.persisted())
+
+    /** Forgets the stored board and removes its file: a 401, or a change of server or password. */
+    private fun dropStoredBoard() {
+        storedBoard = null
+        savedBoard = null
+        boardStore.invalidate()
     }
 
     /** Leaves the board and its status empty: nothing set up, nothing to show. */
@@ -1865,15 +1966,20 @@ class HomeViewModel(
         if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
             // Contract §3: no request at all until both are set. The next tick looks again.
             forgetOpenCode()
-            // Nothing to trust at a fresh start either: the style is Print until both are saved.
-            presenceFresh = false
+            // Nothing to freeze either: the style is Print until both are saved.
+            firstReadPending = false
             return@withLock false
         }
+        // The epoch this read belongs to (brief fl-1b): a 401 or a pair change while it is in
+        // flight bumps the store's, and the save this read would make is dropped rather than
+        // recreating the file that change removed.
+        val generation = boardStore.generation()
         val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch(prefs.openCodeAskTimes)
         // A paste while the read was on its way has its own first tick: this one's rows are
-        // another server's now.
+        // another server's now, and so the stored board is that server's, not this one's.
         val latest = prefsStore.data.first()
         if (latest.openCodeUrl != prefs.openCodeUrl || latest.openCodePassword != prefs.openCodePassword) {
+            dropStoredBoard()
             return@withLock false
         }
         val now = SystemClock.elapsedRealtime()
@@ -1893,31 +1999,36 @@ class HomeViewModel(
                 // "unchanged", and an empty map is written like any other change.
                 fetch.askTimes?.let { times -> prefsStore.update { it.copy(openCodeAskTimes = times) } }
                 val pair = prefs.openCodeUrl to prefs.openCodePassword
+                val readAtMs = System.currentTimeMillis()
                 extra.update {
                     it.copy(
                         openCodeLink = OpenCodeLink.Ok,
                         openCode = fetch.board,
-                        openCodeReadAtMs = System.currentTimeMillis(),
+                        openCodeReadAtMs = readAtMs,
                         // Ask's chips belong to this pair (brief folio-9b): a new one makes every
                         // chip drawn from the old one refusable.
                         openCodeTicket = if (it.openCodePair == pair) it.openCodeTicket else it.openCodeTicket + 1,
                         openCodePair = pair,
                     )
                 }
-                // The board is this start's own answer: it can be trusted again (brief ip-1). After
-                // the update, so a rebuild racing this read sees the new board and the flag together.
-                presenceFresh = false
+                // This start's read has landed: an old board's timers may move again (brief fl-1b).
+                // After the update, so a rebuild racing this read sees the new board and the flag.
+                firstReadPending = false
                 // Brief folio-7: a row that has just started needing you buzzes, once per update.
                 val board = fetch.board
                 if (board != null) {
                     noteBuzz(board)
                     syncPeekHeader(board)
+                    // Brief fl-1: keep this read on disk, so the next cold start opens on it.
+                    persistBoard(board, prefs, readAtMs, generation)
                 }
             }
             // Contract §3: stop until the address or password changes. Never another server's rows.
             OpenCodeLink.Unauthorized -> {
-                // Refused is an answer: the pass says so, fresh start or not (brief ip-1).
-                presenceFresh = false
+                // Refused is an answer: the pass says so, the stored board is no longer this
+                // server's, and nothing should open on it (brief fl-1).
+                firstReadPending = false
+                dropStoredBoard()
                 extra.update {
                     it.copy(
                         openCodeLink = OpenCodeLink.Unauthorized,
@@ -2033,6 +2144,52 @@ class HomeViewModel(
         }
     }
 
+    /**
+     * The first frame's state, from the board on disk alone (brief fl-1): its rows, its style, its
+     * read clock, and the presence that board decides. The link is Checking — an address and
+     * password were saved when that board was written — and [LinkPolicy] is asked with the network
+     * already seeded, so a cold start with no network says Offline on the first frame and a cold
+     * start with one is Live from the first frame.
+     */
+    private fun initialFrame(stored: StoredBoard?, prefs: Prefs?): HomeUiState {
+        val mode = ringer.visual.value
+        if (stored == null || prefs == null) return HomeUiState(versionName = BuildConfig.VERSION_NAME, mode = mode)
+        val now = System.currentTimeMillis()
+        val link = OpenCodeLink.Checking
+        val homeLink = LinkPolicy.decide(
+            configured = prefs.openCodeUrl.isNotEmpty() && prefs.openCodePassword.isNotEmpty(),
+            net = app.connectivity.network.value,
+            netSinceMs = 0L,
+            link = link,
+            consecutiveFailures = 0,
+            lastOkAtMs = null,
+            now = SystemClock.elapsedRealtime(),
+        ).homeLink
+        val style = prefs.resolvedHomeStyle()
+        val groups = stored.groups
+        val live = groups.waiting.isNotEmpty() || groups.running.isNotEmpty()
+        val stepped = presence.step(
+            style = style,
+            link = link,
+            live = live,
+            nowMs = SystemClock.elapsedRealtime(),
+        )
+        presence = stepped
+        return HomeUiState(
+            versionName = BuildConfig.VERSION_NAME,
+            mode = mode,
+            openCodeLink = link,
+            homeLink = homeLink,
+            openCodeAddressSet = prefs.openCodeUrl.isNotEmpty(),
+            openCodeSessions = stored.rail,
+            sessionGroups = groups,
+            homeStyle = style,
+            showPass = stepped.showPass,
+            openCodeReadAtMs = stored.readAtMs,
+            boardPreRead = now - stored.readAtMs > BOARD_OLD_MS,
+        )
+    }
+
     private fun buildState(
         prefs: Prefs,
         usage: UsageData,
@@ -2076,11 +2233,20 @@ class HomeViewModel(
         }
 
         // Brief sh-1: the same board grouped for the sessions home, and the home style resolved
-        // only as a value. Timers and windows are clamped by SessionRules.
-        val board = extraState.openCode
+        // only as a value. Timers and windows are clamped by SessionRules. Brief fl-1: until this
+        // process has a read the board on disk is the held board, in every link state; a board under
+        // another server (or under no server at all) is never shown and its file goes.
+        val stored = storedBoard
+        val loaded = if (stored != null && stored.identity == prefs.openCodeUrl) {
+            stored
+        } else {
+            if (stored != null) dropStoredBoard()
+            null
+        }
+        val board = extraState.openCode ?: loaded?.board
         // Brief folio-off-2: while the link isn't Ok the held board is judged at the moment it was
         // read, never the wall clock, so no row ages out during an outage. Ok is the wall clock.
-        val readAtMs = extraState.openCodeReadAtMs
+        val readAtMs = if (extraState.openCode != null) extraState.openCodeReadAtMs else loaded?.readAtMs ?: 0L
         val windowsNow = if (openCode != OpenCodeLink.Ok && readAtMs > 0L) readAtMs else System.currentTimeMillis()
         val sessionGroups = if (openCode == OpenCodeLink.NotSet || board == null) {
             SessionGroups()
@@ -2094,20 +2260,12 @@ class HomeViewModel(
             )
         }
         val homeStyle = prefs.resolvedHomeStyle()
-        // Brief ip-1: the one decision the home reads. Live is a session waiting or running, and this
-        // start's own board is trusted only once a read of it lands (brief ip-1f note 1). Brief
-        // folio-off-2: while the link is down that refusal goes — the held board as of its last read
-        // decides pass or photo (a waiting or running row, else the photograph), so a return offline
-        // or to a server that isn't answering keeps what was on screen. A failed read never switches
-        // it, and with no board at all (a process restarted offline) it stays the photograph. Brief
-        // folio-off-2b: "down" is the home's own label — Offline or NotAnswering, or no network at
-        // all — never a stale Unreachable carried onto a working network, where a return keeps the
-        // fresh rule and waits for this start's read.
-        val linkDown = app.connectivity.network.value == Net.None ||
-            homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
-        val heldBoard = linkDown && openCode != OpenCodeLink.Ok && board != null
-        val fresh = presenceFresh && !heldBoard
-        val live = !fresh && (sessionGroups.waiting.isNotEmpty() || sessionGroups.running.isNotEmpty())
+        // Brief fl-1: the one decision the home reads, from the held board as of its last read in
+        // every link state — a waiting or running row is the pass, nothing live the photograph. A
+        // return applies at once and a failed read never switches it. Brief fl-1b: an old board's
+        // rows stand still — timers at the read, no motion — until this start's first read lands
+        // (2 min is young enough to play on); that is styling only, never a reason to hide the pass.
+        val live = sessionGroups.waiting.isNotEmpty() || sessionGroups.running.isNotEmpty()
         val presenceNow = presence.step(
             style = homeStyle,
             link = openCode,
@@ -2116,6 +2274,8 @@ class HomeViewModel(
             startedTag = presenceStart,
         )
         presence = presenceNow
+        val boardAgeMs = if (readAtMs > 0L) System.currentTimeMillis() - readAtMs else 0L
+        val boardPreRead = firstReadPending && board != null && boardAgeMs > BOARD_OLD_MS
 
         return HomeUiState(
             apps = apps,
@@ -2157,11 +2317,12 @@ class HomeViewModel(
             openCodeAddressSet = prefs.openCodeUrl.isNotEmpty(),
             openCodeSummary = if (openCode == OpenCodeLink.Ok) extraState.openCode?.summary.orEmpty() else "",
             // Contract §6: the rail takes the quote's slot only while there is a board to draw.
-            openCodeSessions = if (openCode == OpenCodeLink.NotSet) emptyList() else extraState.openCode?.sessions.orEmpty(),
-            openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else extraState.openCodeReadAtMs,
+            openCodeSessions = if (openCode == OpenCodeLink.NotSet) emptyList() else board?.sessions.orEmpty(),
+            openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else readAtMs,
             sessionGroups = sessionGroups,
             homeStyle = homeStyle,
             showPass = presenceNow.showPass,
+            boardPreRead = boardPreRead,
             // Brief folio-9: only OpenCode chosen, an address and password saved (so a link), and
             // the last board read Ok. Anything else and Ask is exactly as it was.
             askOpenCode = aiKind == AiKind.OpenCode && openCode == OpenCodeLink.Ok,
@@ -2232,6 +2393,12 @@ class HomeViewModel(
 
         /** Contract §3: a tick every 5 s; the last board is held for as long as the link is down. */
         private const val OPENCODE_TICK_MS = 5_000L
+
+        /** Brief fl-1b: a board this old before this start's first read stands still (timers, motion). */
+        private const val BOARD_OLD_MS = 2L * 60 * 1000
+
+        /** Brief fl-1: a read that changes no row is still written once its clock has moved this far. */
+        private const val BOARD_REWRITE_MS = 5L * 60 * 1000
 
         /** Brief folio-7c: a buzzed openId is forgotten only after this long off the NeedsYou rows. */
         private const val BUZZ_GRACE_MS = 60_000L

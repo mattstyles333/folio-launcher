@@ -48,6 +48,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.folio.launcher.FolioApp
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
@@ -66,6 +68,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SafeModeHome() {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val ledger = remember(context) { StartLedger(context) }
     val updates = remember(context) { (context.applicationContext as? FolioApp)?.updates }
     val updateStatus = updateStatus(updates)
@@ -182,13 +185,15 @@ fun SafeModeHome() {
                         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 } else {
-                    val confirm = controller.takeConfirm()
-                    if (confirm != null) {
-                        // The system's one tap left from an earlier attempt: only a finger opens it.
-                        context.startActivity(confirm)
-                    } else {
-                        controller.updateNow()
+                    // The system's one tap left from an earlier attempt: only a finger opens it, and
+                    // only once the controller has rechecked the session's release is still newest.
+                    val confirming = controller.confirm(
+                        canLaunch = { lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
+                    ) { confirm ->
+                        runCatching { context.startActivity(confirm) }.isSuccess
                     }
+                    // Nothing was waiting on the system: check, download and install in one ask.
+                    if (!confirming) controller.updateNow()
                 }
             }
         }

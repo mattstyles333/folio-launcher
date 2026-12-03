@@ -368,9 +368,6 @@ object UpdateRules {
     /** The line a re-confirm says when the candidate is no longer GitHub's latest release. */
     fun pulledNote(version: String): String = "$version was pulled; download deleted"
 
-    /** The line an install says when GitHub couldn't be asked: the verified file is kept. */
-    fun confirmFailedNote(version: String): String = "Couldn't reach GitHub to confirm $version; try again"
-
     /**
      * The panel's one line: the step under way, a pulled download, a failure, a ready file, a known
      * newer release, else the installed build and how long ago it was checked.
@@ -403,6 +400,17 @@ object UpdateRules {
         }
         return "${state.installedVersionName} · up to date · $checked"
     }
+
+    /**
+     * Rule 8's recheck in the row's words: [pulled] when GitHub no longer publishes the candidate
+     * (its session is given up), otherwise an ask that failed and whose tap can be tried again.
+     */
+    fun confirmStatus(version: String, pulled: Boolean): String =
+        if (pulled) "$version was pulled; nothing installed."
+        else "Couldn't reach GitHub to confirm $version; try again."
+
+    /** The system wouldn't give up the old session, so no tap may launch it until one can cancel it. */
+    fun confirmBlockedStatus(): String = "Couldn't cancel the old update; try again."
 
     /** At most one check per calendar day (rule 3); [checkedDay] and [today] are epoch days. */
     fun checkDue(checkedDay: Int, today: Int): Boolean = checkedDay != today

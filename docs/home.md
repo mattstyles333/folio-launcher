@@ -36,7 +36,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 | Print + ringer grades | `home/WallpaperLayer.kt` (full colour / 50% sat / grey) |
 | Rail + pull-up sheet | `home/Rail.kt`, `home/Sheet.kt`, `recents/ExpandingDock.kt` — finger-tracked sheet, LazyGrid of every app |
 | App shortcuts | `data/AppShortcuts.kt` (`AppShortcut`; `AppShortcuts.pick`: enabled only, manifest first, then dynamic, each by the app's rank, four at most). `AppRepository.shortcuts` / `startShortcut`: `LauncherApps.getShortcuts` (MATCH_MANIFEST \| MATCH_DYNAMIC, the held icon's own activity) only while `hasShortcutHostPermission()` (Opagent is Home); every call in `runCatching`, because a role lost mid-call or a locked user throws. Read off the main thread on each long-press (`HomeViewModel.shortcuts`), no cache. Menu UI: `home/AppMenu.kt` (`AppMenuOverlay`, hosted by `HomeScreen` above search; anchored to the held icon through `MenuAnchor`; VoidBlack card; icons at 24 dp in the ringer's grade). |
-| Ringer develop | Long-press print — `GradeReveal` circular clip in `home/WallpaperLayer.kt` |
+| Ringer develop | Long-press print — `GradeReveal` circular clip in `home/WallpaperLayer.kt`; on the pass its wash is drawn over the ground in `home/HomeScreen.kt` |
 | Onboarding | Role → Bing auto-fetch → one Allow walk (DND, usage, then notification access for Spotify). All skippable. The walk is `onboarding/AccessWalk.kt`, driven by `HomeViewModel` (survives process death); the activity only opens the Settings screen it's asked for. Set as Home (onboarding or Settings) opens the system's Home app settings when the role request comes back refused within 500 ms, i.e. without its dialog ("Don't ask again"). |
 | Bing prints | `data/BingClient.kt` (archive, parallel, cached on disk per day; Bing's print-size crop first), `data/PrintController.kt` (first / daily / next / previous / local photo / Your photos), `data/WallpaperRepository.kt` (region-decodes only the portrait crop; a picked photo is stored as its cover window at print size, `CoverCrop.coverSize`; Your photos live in `files/roll/`). Prefs store the Bing identity (`bingId`; the last ten in `recentBingIds`), never a list position. The roll is stored as file names and positions (`rollFiles`; `rollAt` / `rollPrevAt`, swapped by Previous print as `bingId` / `bingPrevId` are; `rollDay`), never a picker URI. |
 | Quotes | `assets/quotes.json` + `data/QuoteBank.kt` — one line per day, salt++ on Bing. With a key, `data/QuoteFit.kt`: Jev picks from a 60-quote shortlist (headed by the plain daily pick) the one that suits the new Bing print's title + credit line; the bank index is stored as `quoteFit` in the same prefs write as `bingId` (and swapped with `quotePrevFit` on Previous print), so print and quote change together. Local photos and Your photos keep the plain daily pick (no Jev fit, no salt++). |
@@ -52,14 +52,15 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   or running, and for 30 s after the last of them finishes (so a run is seen to land in "finished"),
   then home is the photograph, drawn exactly as Print style draws it. Leaving the launcher with
   nothing live drops the 30 s hold: a return starts on the photo. A refused password shows the pass
-  (it carries that line). While the link isn't Ok — offline, a server that isn't answering, a read
-  that failed — the last board the server sent is what is on screen, however long: nothing ages out
-  (its windows are judged at the moment it was read), and every look keeps it — the pass, the
-  Sessions photo's rail, Print style's rail — until a read answers, a 401, or a new server or
-  password. Pass or photograph then follows that held board as of its last read (a waiting or
-  running row; the photograph when there was none), and a return while it is down — Offline or
-  NotAnswering, or no network — keeps whichever it was, where a return with a working link still
-  starts on the photo until this start's own read lands (brief folio-off-2). `data/PassPresence.kt`
+  (it carries that line). The board is the one this process last read, or the one `data/BoardStore.kt`
+  kept on disk from the last good read, and it is on screen at once on every start, unlock and
+  restart (brief fl-1): home opens on the last sessions, then this start's read updates them in
+  place — no photo first, no 300 ms fade to the pass. Its rows are judged at the moment it was read
+  until a read answers (windows never age out during an outage), and every look keeps it — the pass,
+  the Sessions photo's rail, Print style's rail — until a read answers, a 401, or a new server or
+  password, which deletes the file. An old board (more than two minutes, this start's first read not
+  landed) stands still — timers at that read, no motion — without dimming or a cue; the 0.6 dim and
+  the "Offline · last seen" line stay the link's own for Offline and NotAnswering. `data/PassPresence.kt`
   is the rule, pure and taking values;
   `HomeViewModel.buildState` steps it once per rebuild and `HomeUiState.showPass` is the one flag
   home reads. A rebuild lands at least every 5 s while the activity is started (the presence tick),
@@ -254,6 +255,11 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Long-press the print, the quote or the session rail: cycle Sound → Vibrate → Silent (applies the
   real ringer immediately, then the print develops). Vibrate buzzes. Hardware ringer still drives
   the look.
+- On the pass the develop has no print to grade, so it washes the pass's ground instead: a PrintInk
+  circle from the finger (a tenth at its strongest, a hairline ring at its edge) that is gone by the
+  end of the same 580 ms; a hardware or Quick Settings change draws no wash. In both looks the date
+  line under the clock ends " · Vibrate" or " · Silent" in PrintMute until the ringer moves, and
+  nothing extra on Sound.
 - Silent mutes calls and notifications, not media. Silent without DND access shows a hint; a Silent
   the system refused that way keeps its look and hint only until the ringer moves. Long-press the
   clock is Settings, not the ringer.

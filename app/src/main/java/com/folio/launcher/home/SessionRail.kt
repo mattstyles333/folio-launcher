@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -158,17 +159,21 @@ fun SessionRail(
         Row {
             for ((index, session) in sessions.withIndex()) {
                 val age = remember(session, readAtMs) { SessionRules.ageMs(readAtMs, session.sinceMs) }
-                Capsule(
-                    session = session,
-                    index = index,
-                    ageMs = age,
-                    dim = dim,
-                    accent = accent,
-                    motion = motion,
-                    railAt = railAt,
-                    onOpen = onOpen,
-                    onHold = onHold,
-                )
+                // Keyed by the session (brief fl-1): a board that reorders moves a capsule's
+                // remembered position with its row, never onto its neighbour.
+                key(session.openId) {
+                    Capsule(
+                        session = session,
+                        index = index,
+                        ageMs = age,
+                        dim = dim,
+                        accent = accent,
+                        motion = motion,
+                        railAt = railAt,
+                        onOpen = onOpen,
+                        onHold = onHold,
+                    )
+                }
             }
         }
     }

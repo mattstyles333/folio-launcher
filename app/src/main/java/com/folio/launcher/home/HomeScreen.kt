@@ -15,6 +15,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -49,9 +50,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -91,6 +96,8 @@ import com.folio.launcher.search.SearchOverlay
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.VoidBlack
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -181,6 +188,11 @@ fun HomeScreen(
     var revealOrigin by remember { mutableStateOf(Offset.Zero) }
     var revealTarget by remember { mutableStateOf<RingerVisual?>(null) }
     val revealProgress = remember { Animatable(0f) }
+    // Where the screen and the pass's own room sit in the root (brief folio-sil-1): the pass has no
+    // full-screen gesture surface of its own, so its hold's finger is reported in its room's
+    // coordinates and brought back to the screen's for the wash's circle.
+    var screenInRoot by remember { mutableStateOf(Offset.Zero) }
+    var passRoomInRoot by remember { mutableStateOf(Offset.Zero) }
     val appMenu = rememberAppMenuState()
 
     // The Sessions home's one flag (brief ip-1): the pass while something needs you or runs, else the
@@ -223,9 +235,11 @@ fun HomeScreen(
     val rowsLive = state.sessionGroups.waiting.isNotEmpty() || state.sessionGroups.running.isNotEmpty()
     // Brief folio-off-3: a frozen row is no reason to tick a second. While the link is offline or not
     // answering the rows stand still at the last read; the clock keeps a minute for the cue's age.
+    // Brief fl-1b: an old board before this start's first read stands still the same way.
     val linkStale = state.homeLink is HomeLink.Offline || state.homeLink is HomeLink.NotAnswering
-    val passLive = started && rowsLive && passOnScreen && !linkStale
-    val passClock = rememberPassClock(passLive, state.homeLink)
+    val rowsFrozen = linkStale || state.boardPreRead
+    val passLive = started && rowsLive && passOnScreen && !rowsFrozen
+    val passClock = rememberPassClock(passLive, state.homeLink to state.boardPreRead)
     val look = lookOverride ?: state.mode
     val developing = revealTarget != null
     LaunchedEffect(state.mode) {
@@ -262,7 +276,11 @@ fun HomeScreen(
         onClosePeek()
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { screenInRoot = it.positionInRoot() },
+    ) {
         val rowPx = with(density) { DockRowHeight.toPx() }
         val railPkgs = remember(state.rail) { state.rail.mapNotNull { it.app?.packageName }.toSet() }
         val extras = remember(state.apps, railPkgs, launches, state.hiddenPackages) {
@@ -387,7 +405,13 @@ fun HomeScreen(
         // its bounds they were dead). On the pass a touch a child already took — a row, "+N more",
         // the counts line — is not the ground's at all (brief sh-3g note B), so holding a ticket
         // never cycles the ringer and tapping rows never counts toward Ask's triple tap.
-        fun groundGestures(requireUnconsumed: Boolean = false): Modifier = Modifier
+        //
+        // [screenOffset] is where this surface sits on the screen (brief folio-sil-1): the pass's
+        // room is not the screen, and its hold's finger is reported in its own room's coordinates.
+        fun groundGestures(
+            requireUnconsumed: Boolean = false,
+            screenOffset: () -> Offset = { Offset.Zero },
+        ): Modifier = Modifier
             .detectPrintSwipe(
                 enabled = gesturesEnabled,
                 onSwipeLeft = {
@@ -418,7 +442,7 @@ fun HomeScreen(
             )
             .detectPrintHold(
                 enabled = gesturesEnabled,
-                onHold = { origin -> cycleRingerFrom(origin) },
+                onHold = { origin -> cycleRingerFrom(origin + screenOffset()) },
                 requireUnconsumed = requireUnconsumed,
             )
 
@@ -469,6 +493,12 @@ fun HomeScreen(
                         .fillMaxSize()
                         .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack)),
                 )
+                // The ringer's develop has no print to grade here, so it washes the ground instead
+                // (brief folio-sil-1): one circle from the finger, PrintInk at a tenth where it is
+                // strongest, a hairline ring at its edge, both gone by the end of the same 580 ms.
+                Canvas(Modifier.fillMaxSize()) {
+                    drawRingerWash(origin = revealOrigin, progress = revealProgress.value)
+                }
             } else {
                 WallpaperLayer(
                     photo = state.wallpaper,
@@ -604,11 +634,15 @@ fun HomeScreen(
                             sessionsReadAtMs = state.openCodeReadAtMs,
                             homeLink = state.homeLink,
                             linkClock = passClock,
+                            boardPreRead = state.boardPreRead,
                             // The pass draws its own rows below the clock; with the photo the quote's slot
                             // is the Pulse Rail's while the board has rows, exactly as Print style has it.
                             sessionSlot = !pass,
                             accent = state.accent,
                             onOpenSession = onOpenPeek,
+                            // The date's tail while the ringer is off Sound (brief folio-sil-1): the
+                            // develop's label comes and goes, this stays until the ringer moves.
+                            ringerMark = if (state.mode == RingerVisual.Sound) null else state.mode.label(),
                             lookName = if (developing || flashLook) namedLook.label() else null,
                             caption = if (pass) "" else state.wallpaperCaption,
                             captionBusy = if (pass) false else state.wallpaperBusy,
@@ -655,11 +689,19 @@ fun HomeScreen(
                                         WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
                                     ),
                                 )
+                                // The wash's circle is drawn on the screen (brief folio-sil-1), so this
+                                // room's place in it is kept to bring a hold's finger back to it.
+                                .onGloballyPositioned { passRoomInRoot = it.positionInRoot() }
                                 // The pass's ground takes home's gestures itself (brief sh-3f note 2): its
                                 // rows and the sheet pull are inside, so they see a touch first and keep
                                 // their own taps and drags — and the tap and hold detectors skip any
                                 // touch a row has already taken (brief sh-3g note B).
-                                .then(groundGestures(requireUnconsumed = true)),
+                                .then(
+                                    groundGestures(
+                                        requireUnconsumed = true,
+                                        screenOffset = { passRoomInRoot - screenInRoot },
+                                    ),
+                                ),
                         ) {
                             BoxWithConstraints(Modifier.fillMaxSize()) {
                                 val area = (maxHeight - PassMetrics.BOTTOM_RESERVE.dp).coerceAtLeast(0.dp)
@@ -676,6 +718,8 @@ fun HomeScreen(
                                     onOpenSettings = onOpenSettings,
                                     // Still while the sheet is open or an overlay covers the home.
                                     paused = passStill || boardOpen,
+                                    // An old board stands still until this start's read lands (brief fl-1b).
+                                    preRead = state.boardPreRead,
                                     // The counts line opens the whole board: a group with no room is one tap away.
                                     onShowAll = { boardOpen = true },
                                     modifier = Modifier
@@ -901,6 +945,7 @@ fun HomeScreen(
                 readAtMs = state.openCodeReadAtMs,
                 clock = passClock,
                 stale = linkStale,
+                preRead = state.boardPreRead,
                 onOpen = { session ->
                     boardOpen = false
                     onOpenPeek(session)
@@ -994,6 +1039,32 @@ private fun developSpec() = tween<Float>(
     durationMillis = 580,
     easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f),
 )
+
+/**
+ * The ringer's develop across the pass's own ground (brief folio-sil-1): the pass has no print to
+ * grade, so a PrintInk wash spreads from [origin] instead — a tenth at its strongest at p = 0.3,
+ * thinning to nothing by p = 1 — inside a hairline ring at the edge that fades out with it. The
+ * radius follows the same 580 ms develop as the print. At or past p = 1 nothing is left on screen.
+ */
+private fun DrawScope.drawRingerWash(origin: Offset, progress: Float) {
+    if (progress <= 0f || progress >= 1f) return
+    val radius = hypot(
+        max(origin.x, size.width - origin.x),
+        max(origin.y, size.height - origin.y),
+    ) * progress
+    val fill = if (progress <= 0.3f) {
+        0.10f * progress / 0.3f
+    } else {
+        0.10f * (1f - (progress - 0.3f) / 0.7f)
+    }
+    drawCircle(PrintInk.copy(alpha = fill.coerceAtLeast(0f)), radius = radius, center = origin)
+    drawCircle(
+        color = PrintInk.copy(alpha = 0.35f * (1f - progress)),
+        radius = radius,
+        center = origin,
+        style = Stroke(width = 1.5.dp.toPx()),
+    )
+}
 
 /**
  * The one switch between the pass and the print (brief ip-1): one target, one 300 ms fade on each of

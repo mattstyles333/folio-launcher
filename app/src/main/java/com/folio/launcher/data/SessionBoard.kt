@@ -60,7 +60,24 @@ data class BoardSession(
      * somewhere else marks a finished session read. Not a rail or card field.
      */
     val viewedMs: Long? = null,
+    /**
+     * The root's own tokens (brief ind-1): input + output + reasoning + cache read + cache write,
+     * children not included; null when the read didn't carry them.
+     */
+    val tokensTotal: Long? = null,
+    /** The root's own cost in USD, children not included; null when unknown. */
+    val costUsd: Double? = null,
+    /** Its newest completed `todowrite`'s done count (completed statuses); null when none was read. */
+    val todoDone: Int? = null,
+    /** That call's total, cancelled excluded; null when none was read. */
+    val todoTotal: Int? = null,
 )
+
+/** One `todowrite` call's progress: [done] counts completed, [total] excludes cancelled (brief ind-1). */
+data class TodoProgress(val done: Int, val total: Int)
+
+/** A whole session tree's tokens and cost, root and children, for the detail sheet (brief ind-1). */
+data class Totals(val tokensTotal: Long?, val costUsd: Double?)
 
 /** The sessions home's three lists, complete and sorted, and their counts (brief sh-1). */
 data class SessionGroups(
@@ -110,6 +127,10 @@ data class SessionRow(
     val idleMs: Long? = null,
     val viewedMs: Long? = null,
     val archivedMs: Long? = null,
+    /** Input + output + reasoning + cache read + cache write; null when the read didn't carry tokens. */
+    val tokensTotal: Long? = null,
+    /** The session's own cost in USD; null when the read didn't carry one. */
+    val costUsd: Double? = null,
 )
 
 /** A running subagent job: [childId] runs under [parentId], since [startedMs] when the server said. */
@@ -171,8 +192,10 @@ object SessionRules {
      * that id is a root; an id missing from it is unresolved), [activeIds] the ids the server calls
      * running, [jobs] the in-flight subagent jobs, [pending] the asks the probe has found, and
      * [nowMs] the wall clock for the windows. [rootsFull] is true when the roots list was read at
-     * its limit. [SessionBoard.sessions] keeps the rail's own rules; [SessionBoard.all] is the
-     * complete list the sessions home groups.
+     * its limit. [todos] is the newest `todowrite` progress read for a running root this pass
+     * (brief ind-1), keyed by root id; a root missing from it has no todo counts. [SessionBoard
+     * .sessions] keeps the rail's own rules; [SessionBoard.all] is the complete list the sessions
+     * home groups.
      */
     fun board(
         rows: Map<String, SessionRow>,
@@ -183,6 +206,7 @@ object SessionRules {
         nowMs: Long,
         fetchedAtElapsedMs: Long = 0L,
         rootsFull: Boolean = false,
+        todos: Map<String, TodoProgress> = emptyMap(),
     ): SessionBoard {
         // Rule 1: every active id and every running job walks up to its root. A chain with a hop
         // nobody knows, a loop, or more than MAX_HOPS is dropped, never guessed.
@@ -251,6 +275,10 @@ object SessionRules {
                     askCount = asker?.second?.count ?: 0,
                     waitingSinceMs = asker?.second?.sinceMs?.takeIf { it > 0L },
                     startedMs = startedMs,
+                    tokensTotal = row.tokensTotal,
+                    costUsd = row.costUsd,
+                    todoDone = todos[row.id]?.done,
+                    todoTotal = todos[row.id]?.total,
                 )
                 all += base
                 railRows += base
@@ -280,6 +308,8 @@ object SessionRules {
                     project = projectOf(row),
                     finishedMs = idle,
                     viewedMs = row.viewedMs,
+                    tokensTotal = row.tokensTotal,
+                    costUsd = row.costUsd,
                 )
                 all += base
                 val railKeeps = when (state) {
