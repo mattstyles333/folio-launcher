@@ -223,9 +223,11 @@ fun HomeScreen(
     val rowsLive = state.sessionGroups.waiting.isNotEmpty() || state.sessionGroups.running.isNotEmpty()
     // Brief folio-off-3: a frozen row is no reason to tick a second. While the link is offline or not
     // answering the rows stand still at the last read; the clock keeps a minute for the cue's age.
+    // Brief fl-1b: an old board before this start's first read stands still the same way.
     val linkStale = state.homeLink is HomeLink.Offline || state.homeLink is HomeLink.NotAnswering
-    val passLive = started && rowsLive && passOnScreen && !linkStale
-    val passClock = rememberPassClock(passLive, state.homeLink)
+    val rowsFrozen = linkStale || state.boardPreRead
+    val passLive = started && rowsLive && passOnScreen && !rowsFrozen
+    val passClock = rememberPassClock(passLive, state.homeLink to state.boardPreRead)
     val look = lookOverride ?: state.mode
     val developing = revealTarget != null
     LaunchedEffect(state.mode) {
@@ -604,6 +606,7 @@ fun HomeScreen(
                             sessionsReadAtMs = state.openCodeReadAtMs,
                             homeLink = state.homeLink,
                             linkClock = passClock,
+                            boardPreRead = state.boardPreRead,
                             // The pass draws its own rows below the clock; with the photo the quote's slot
                             // is the Pulse Rail's while the board has rows, exactly as Print style has it.
                             sessionSlot = !pass,
@@ -676,6 +679,8 @@ fun HomeScreen(
                                     onOpenSettings = onOpenSettings,
                                     // Still while the sheet is open or an overlay covers the home.
                                     paused = passStill || boardOpen,
+                                    // An old board stands still until this start's read lands (brief fl-1b).
+                                    preRead = state.boardPreRead,
                                     // The counts line opens the whole board: a group with no room is one tap away.
                                     onShowAll = { boardOpen = true },
                                     modifier = Modifier
@@ -901,6 +906,7 @@ fun HomeScreen(
                 readAtMs = state.openCodeReadAtMs,
                 clock = passClock,
                 stale = linkStale,
+                preRead = state.boardPreRead,
                 onOpen = { session ->
                     boardOpen = false
                     onOpenPeek(session)

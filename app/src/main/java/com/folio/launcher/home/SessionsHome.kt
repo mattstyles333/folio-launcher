@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,7 +121,8 @@ fun rememberPassClock(live: Boolean, link: Any? = Unit): State<Long> {
  * the rest). [availableDp] is the whole pass's room; the header's height comes off it first.
  * [paused] is the sheet pulled open or an overlay over the home: the pass holds still (brief sh-2b
  * item 6). [onShowAll] is the counts line's way into the full board (item 7): a group that got no
- * room is one tap away.
+ * room is one tap away. [preRead] is a board older than two minutes with this start's first read
+ * still on its way (brief fl-1b): the rows stand still at [readAtMs], undimmed and with no cue.
  */
 @Composable
 fun SessionsHome(
@@ -136,6 +138,7 @@ fun SessionsHome(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     paused: Boolean = false,
+    preRead: Boolean = false,
     onShowAll: () -> Unit = {},
 ) {
     // Brief folio-off-3: stale is what the link says it is — offline, or a server that should answer
@@ -144,10 +147,12 @@ fun SessionsHome(
     val stale = homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
     val refused = link == OpenCodeLink.Unauthorized
     val hasRows = groups.waiting.isNotEmpty() || groups.running.isNotEmpty() || groups.finished.isNotEmpty()
-    // While stale, every row's timer and age is the one the last read left: the rows get a clock that
-    // stands at that read, so a held RUNNING or NEED YOU row does not count up through the outage.
-    // The header's "last seen" keeps the live clock; the frozen rows are no reason to tick a second.
-    val rowClock: State<Long> = if (stale) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
+    // While stale (or before an old board's first read), every row's timer and age is the one the
+    // last read left: the rows get a clock that stands at that read, so a held RUNNING or NEED YOU
+    // row does not count up through the outage. The header's "last seen" keeps the live clock; the
+    // frozen rows are no reason to tick a second.
+    val frozen = stale || preRead
+    val rowClock: State<Long> = if (frozen && readAtMs > 0L) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
     val showHeader = stale || refused || hasRows
     // The heights the rows are actually drawn at, and the plan made from the same set (note 4).
     val sizes = rememberPassSizes()
@@ -158,8 +163,9 @@ fun SessionsHome(
     val allowed = rememberPassMotionAllowed()
     // Item 8, one gate for every effect, infinite and one-shot alike (brief sh-2f note 8): "Remove
     // animations" off, not power saving, the read fresh, nothing covering the home. Under any of
-    // them nothing starts, and anything in flight jumps to its end state.
-    val motionOn = !allowed.still && !stale && !paused
+    // them nothing starts, and anything in flight jumps to its end state. An old board before its
+    // first read is not fresh either (brief fl-1b).
+    val motionOn = !allowed.still && !frozen && !paused
     val motion = rememberPassMotion(
         live = (plan.waitingShown > 0 || plan.runningShown > 0) && motionOn,
     )
@@ -175,8 +181,9 @@ fun SessionsHome(
     )
 
     // A minute, not the tick (brief sh-2f note 9): the burn-in offset changes, and the pass
-    // invalidates, once a minute however fast the clock is running.
-    val minute by remember(clock) { derivedStateOf { clock.value / 60_000L } }
+    // invalidates, once a minute however fast the clock is running. A frozen pass (brief fl-1b)
+    // takes its minute from the read, not from the live clock, so it does not drift while it waits.
+    val minute by remember(rowClock) { derivedStateOf { rowClock.value / 60_000L } }
 
     Column(
         modifier
@@ -370,12 +377,12 @@ internal fun LinkCue(
 
 /**
  * The cue's words, from values: the link, then the last good read's age in [passSeen]'s shape.
- * Both [readAtMs] and [nowMs] are epoch milliseconds; the link only says whether a read ever
- * landed, never how long ago (that value is uptime-based).
+ * Both [readAtMs] and [nowMs] are epoch milliseconds; a read clock above zero is what says a read
+ * ever landed, whether this process made it or the board on disk did (brief fl-1).
  */
 internal fun linkCueText(homeLink: HomeLink, readAtMs: Long, nowMs: Long): String = when (homeLink) {
-    is HomeLink.Offline -> linkCueWords("Offline", homeLink.lastSeenAtMs?.let { readAtMs }, nowMs)
-    is HomeLink.NotAnswering -> linkCueWords("OpenCode not answering", homeLink.lastSeenAtMs?.let { readAtMs }, nowMs)
+    is HomeLink.Offline -> linkCueWords("Offline", readAtMs.takeIf { it > 0L }, nowMs)
+    is HomeLink.NotAnswering -> linkCueWords("OpenCode not answering", readAtMs.takeIf { it > 0L }, nowMs)
     else -> ""
 }
 
@@ -448,7 +455,11 @@ private fun PlanRows(
             for (session in groups.waiting.take(plan.waitingShown)) {
                 // A rootId this read had not shown stamps in once; the rest sit still.
                 val stampAt = if (session.rootId in tickets.stamps) tickets.stampAt else 0L
-                WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt, sizes)
+                // Keyed by the session (brief fl-1): a reordered board moves each row's remembered
+                // state (its stamp, its motion) with the row, never onto its neighbour.
+                key(session.openId) {
+                    WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt, sizes)
+                }
             }
             if (plan.waitingMore > 0) {
                 MoreRow(
@@ -463,7 +474,9 @@ private fun PlanRows(
         if (plan.runningShown > 0 || plan.runningMore > 0) {
             if (drawn) Spacer(Modifier.height(sizes.gap.dp))
             groups.running.take(plan.runningShown).forEachIndexed { index, session ->
-                RunningRow(session, readAtMs, clock, onOpen, motion, index, sizes)
+                key(session.openId) {
+                    RunningRow(session, readAtMs, clock, onOpen, motion, index, sizes)
+                }
             }
             if (plan.runningMore > 0) {
                 MoreRow(
@@ -478,7 +491,9 @@ private fun PlanRows(
         if (plan.finishedShown > 0 || plan.finishedMore > 0) {
             if (drawn) Spacer(Modifier.height(sizes.gap.dp))
             for (session in groups.finished.take(plan.finishedShown)) {
-                FinishedRow(session, readAtMs, clock, onOpen, sizes)
+                key(session.openId) {
+                    FinishedRow(session, readAtMs, clock, onOpen, sizes)
+                }
             }
             if (plan.finishedMore > 0) {
                 MoreRow(

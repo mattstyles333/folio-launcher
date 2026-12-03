@@ -52,14 +52,15 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   or running, and for 30 s after the last of them finishes (so a run is seen to land in "finished"),
   then home is the photograph, drawn exactly as Print style draws it. Leaving the launcher with
   nothing live drops the 30 s hold: a return starts on the photo. A refused password shows the pass
-  (it carries that line). While the link isn't Ok — offline, a server that isn't answering, a read
-  that failed — the last board the server sent is what is on screen, however long: nothing ages out
-  (its windows are judged at the moment it was read), and every look keeps it — the pass, the
-  Sessions photo's rail, Print style's rail — until a read answers, a 401, or a new server or
-  password. Pass or photograph then follows that held board as of its last read (a waiting or
-  running row; the photograph when there was none), and a return while it is down — Offline or
-  NotAnswering, or no network — keeps whichever it was, where a return with a working link still
-  starts on the photo until this start's own read lands (brief folio-off-2). `data/PassPresence.kt`
+  (it carries that line). The board is the one this process last read, or the one `data/BoardStore.kt`
+  kept on disk from the last good read, and it is on screen at once on every start, unlock and
+  restart (brief fl-1): home opens on the last sessions, then this start's read updates them in
+  place — no photo first, no 300 ms fade to the pass. Its rows are judged at the moment it was read
+  until a read answers (windows never age out during an outage), and every look keeps it — the pass,
+  the Sessions photo's rail, Print style's rail — until a read answers, a 401, or a new server or
+  password, which deletes the file. An old board (more than two minutes, this start's first read not
+  landed) stands still — timers at that read, no motion — without dimming or a cue; the 0.6 dim and
+  the "Offline · last seen" line stay the link's own for Offline and NotAnswering. `data/PassPresence.kt`
   is the rule, pure and taking values;
   `HomeViewModel.buildState` steps it once per rebuild and `HomeUiState.showPass` is the one flag
   home reads. A rebuild lands at least every 5 s while the activity is started (the presence tick),

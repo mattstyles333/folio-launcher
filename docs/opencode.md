@@ -40,6 +40,14 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
 - A board row that starts needing you buzzes once per process while Opagent is showing
   (`HomeViewModel.noteBuzz`), never twice for the same session until it stops needing you and asks
   again.
+- `data/BoardStore.kt` keeps the last good board in `filesDir` (`board.json`: schema, the server's
+  normalised URL, the read's wall clock, the home style, the rail rows and the pass's three groups,
+  never a password). The ViewModel loads it synchronously at init alongside one read of the prefs, so
+  the first frame is this server's board in the current style, and writes it atomically through one
+  serial writer off the main thread after a read that changed the board or moved the clock 5+
+  minutes; a 401, a damaged file, or a change of server or password deletes it (a save older than
+  that change is dropped), and a board under another server, or under a schema this build doesn't
+  know, is ignored (brief fl-1/fl-1b).
 - A tap on the rail opens that session's docket instead: a bottom sheet in the pass's look over the
   dimmed home, LAST SAID holding the newest assistant message (markdown as plain text, about 1,200
   characters) and, when the row needs you, ASKS above it holding the pending question form or
