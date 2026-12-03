@@ -2,6 +2,8 @@ package com.folio.launcher.home
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -76,6 +78,7 @@ import com.folio.launcher.ui.PassCapsStyle
 import com.folio.launcher.ui.PassCountStyle
 import com.folio.launcher.ui.PassFail
 import com.folio.launcher.ui.PassOrange
+import com.folio.launcher.ui.PassRun
 import com.folio.launcher.ui.PassTimerStyle
 import com.folio.launcher.ui.PassTitleStyle
 import com.folio.launcher.ui.PrintInk
@@ -88,6 +91,9 @@ internal val PassGroundTop = Color(0xFF0B0C0E)
 
 /** How long a read may be old before the pass is drawn as yesterday's news. */
 internal const val PASS_STALE_MS = 15_000L
+
+/** A known to-do's fill growing to its new share: 400 ms, eased out (brief ind-2). */
+private const val FILL_RISE_MS = 400
 
 /**
  * The ticket's perforation. Made once: a two-line ticket's face is redrawn every frame while the
@@ -680,9 +686,12 @@ private fun GhostTicket(ghost: PassDeparture, readAtMs: Long, clock: State<Long>
 }
 
 /**
- * A running row: title, project, a dot per running subagent, the run's timer, a quiet track with a
- * bright band running along it (brief sh-2b item 1). [index] puts each row's band a beat behind the
- * one above, so a run of rows does not march in step; [motion] read in draw never recomposes a row.
+ * A running row: title, project, a dot per running subagent, a to-do count when the read carried
+ * one, the run's timer, and a quiet track under them all (brief sh-2b item 1, brief ind-2). Along
+ * the track: a known to-do's determinate fill in [PassRun], whose leading edge breathes while
+ * there is more to do, or — when the to-do list isn't known — the band lapping slower in the same
+ * teal. [index] puts each row's band a beat behind the one above, so a run of rows does not march
+ * in step; [motion] read in draw never recomposes a row.
  *
  * The timer is measured first and keeps its width; the title gives way before the project label,
  * and the dots last, clipped by their own line (brief sh-2f note 4). The tap uses the row on screen
@@ -700,6 +709,21 @@ internal fun RunningRow(
 ) {
     val open = rememberUpdatedState(onOpen)
     val shown = rememberUpdatedState(session)
+    // The to-do progress this read carried; null when none did, so no fill and no count are drawn.
+    val todoTotal = session.todoTotal?.takeIf { it > 0 }
+    val todoDone = (session.todoDone ?: 0).coerceIn(0, todoTotal ?: 0)
+    val todoShare = todoTotal?.let { todoDone.toFloat() / it }
+    val moving = motion != null
+    // The fill's width, 0..1: a rise eases over 400 ms, a fall snaps, and a still pass snaps at once.
+    val fill = remember { Animatable(todoShare ?: 0f) }
+    LaunchedEffect(todoShare, moving) {
+        val target = todoShare ?: 0f
+        if (!moving || target <= fill.value) {
+            fill.snapTo(target)
+        } else {
+            fill.animateTo(target, tween(durationMillis = FILL_RISE_MS, easing = FastOutSlowInEasing))
+        }
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -715,22 +739,45 @@ internal fun RunningRow(
             }
             .drawBehind {
                 val y = size.height - 0.5.dp.toPx()
-                val stroke = 1.dp.toPx()
                 drawLine(
                     color = PrintMute.copy(alpha = 0.3f),
                     start = Offset(0f, y),
                     end = Offset(size.width, y),
-                    strokeWidth = stroke,
+                    strokeWidth = 1.dp.toPx(),
                 )
+                val stroke = 1.6.dp.toPx()
+                if (todoTotal != null) {
+                    // A known to-do: a determinate fill from the left, teal while it moves.
+                    val right = size.width * fill.value
+                    drawLine(
+                        color = PassRun.copy(alpha = if (moving) 0.9f else 0.5f),
+                        start = Offset(0f, y),
+                        end = Offset(right, y),
+                        strokeWidth = stroke,
+                    )
+                    // Motion off, or nothing left to do: the fill alone.
+                    val live = motion ?: return@drawBehind
+                    if (todoDone >= todoTotal) return@drawBehind
+                    // The leading cue: a 12 dp teal segment at the fill's right edge, breathing.
+                    val cue = 12.dp.toPx()
+                    drawLine(
+                        color = PassRun.copy(alpha = cueAlpha(live.cue.value)),
+                        start = Offset((right - cue).coerceAtLeast(0f), y),
+                        end = Offset(right.coerceAtLeast(cue), y),
+                        strokeWidth = stroke,
+                    )
+                    return@drawBehind
+                }
                 val lap = motion?.band?.value ?: return@drawBehind
-                // The band, longer than the gap between laps, so no lap starts with a hole.
+                // No to-do known: the band, slower than before and in teal, longer than the gap
+                // between laps so no lap starts with a hole.
                 val length = size.width * BAND_SHARE
                 val x = bandPhase(lap, index) * (size.width + length) - length
                 drawLine(
-                    color = PrintInk.copy(alpha = 0.9f),
+                    color = PassRun.copy(alpha = 0.55f),
                     start = Offset(x.coerceAtLeast(0f), y),
                     end = Offset((x + length).coerceAtMost(size.width), y),
-                    strokeWidth = 1.6.dp.toPx(),
+                    strokeWidth = stroke,
                 )
             }
             .padding(horizontal = 4.dp),
@@ -766,6 +813,16 @@ internal fun RunningRow(
             }
         }
         Spacer(Modifier.width(10.dp))
+        // "3/7" before the timer, a little smaller than it, so the count reads as a detail.
+        if (todoTotal != null) {
+            Text(
+                text = "$todoDone/$todoTotal",
+                style = PassTimerStyle.copy(fontSize = 11.sp),
+                color = PrintMute,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         PassTimerText(clock, readAtMs, session.startedMs ?: session.sinceMs, PrintInk)
     }
 }
@@ -779,7 +836,7 @@ private fun AgentDots(count: Int) {
                 Modifier
                     .size(4.dp)
                     .clip(CircleShape)
-                    .background(PrintInk.copy(alpha = 0.8f)),
+                    .background(PassRun.copy(alpha = 0.9f)),
             )
         }
         if (count > 6) {
@@ -1003,6 +1060,11 @@ private fun runningDescription(session: BoardSession, readAtMs: Long): String {
         session.project,
         "running ${minutesWords(age)}",
         if (agents > 0) "$agents ${if (agents == 1) "agent" else "agents"}" else null,
+        // The same progress the row draws, so a row read only by TalkBack says it too (brief ind-2).
+        session.todoTotal?.takeIf { it > 0 }?.let { total ->
+            val done = (session.todoDone ?: 0).coerceIn(0, total)
+            "$done of $total done"
+        },
     )
 }
 

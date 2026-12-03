@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
+import com.folio.launcher.ui.PassRun
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.QuoteStyle
@@ -288,10 +289,10 @@ private fun rememberRailMotion(live: Boolean): RailMotion? {
     return remember(sweep, pulse) { RailMotion(sweep, pulse) }
 }
 
-/** Contract §6's colours: the wallpaper accent for a question, PrintInk, PrintMute for done. */
+/** The rail's colours: the wallpaper accent for a question, teal for working, PrintInk failed, PrintMute done. */
 private fun stateColor(state: SessionState, accent: Color): Color = when (state) {
     SessionState.NeedsYou -> accent
-    SessionState.Working -> PrintInk
+    SessionState.Working -> PassRun
     SessionState.Failed -> PrintInk
     SessionState.Done -> PrintMute
 }
