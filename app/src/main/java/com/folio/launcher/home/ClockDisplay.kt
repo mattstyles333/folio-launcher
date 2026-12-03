@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -119,6 +120,11 @@ fun ClockDisplay(
             },
             style = ClockDateStyle.copy(shadow = shadow),
             color = PrintInk.copy(alpha = dateAlpha),
+            // One line always (brief folio-sil-1b): a wrapped mark made the clock taller and could
+            // push a session row into "+N more". The date comes first, so the mark is what is cut.
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
