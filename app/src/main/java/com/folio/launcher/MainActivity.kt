@@ -61,7 +61,6 @@ import com.folio.launcher.ui.FolioTheme
 import com.folio.launcher.ui.VoidBlack
 import com.folio.launcher.update.AfterUpdateReceiver
 import com.folio.launcher.update.HomeInFront
-import com.folio.launcher.update.UpdateTap
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.Dispatchers
@@ -175,7 +174,7 @@ class MainActivity : ComponentActivity() {
             FolioTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val searchHint by viewModel.searchHint.collectAsStateWithLifecycle()
-                val updateRow by app.updates.row.collectAsStateWithLifecycle()
+                val updatePanel by app.updates.panel.collectAsStateWithLifecycle()
                 val nav = rememberNavController()
                 var idleEpoch by remember { mutableIntStateOf(0) }
 
@@ -485,24 +484,27 @@ class MainActivity : ComponentActivity() {
                             onCallAction = { setupOpenCodeCall() },
                             onCallPress = { viewModel.pressCall() },
                             onCallForget = { viewModel.forgetCallWidget() },
-                            updateText = updateRow.text,
-                            onUpdateTap = {
-                                when (app.updates.onTap()) {
-                                    UpdateTap.OpenInstallPermission -> openUnknownSources()
-                                    // Rule 8: only a finger here ever opens the system's sheet, and
-                                    // only once the controller has rechecked the session's release is
-                                    // still newest; a dead activity keeps the tap for later.
-                                    UpdateTap.Confirm -> app.updates.confirm(
+                            updatePanel = updatePanel,
+                            onUpdateAutomatic = { app.updates.setAutomatic(it) },
+                            onUpdateCheck = { app.updates.checkNow() },
+                            onUpdateDownload = { app.updates.download() },
+                            // Rule 8: only a finger here ever opens the system's sheet, and only once
+                            // the controller has rechecked the session's release is still newest; a
+                            // dead activity keeps the tap for later.
+                            onUpdateInstall = {
+                                if (updatePanel.needsConfirm) {
+                                    app.updates.confirm(
                                         canLaunch = {
                                             settingsLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                                         },
                                     ) { confirm ->
                                         runCatching { startActivity(confirm) }.isSuccess
                                     }
-                                    else -> Unit
+                                } else {
+                                    app.updates.install()
                                 }
                             },
-                            onUpdateHold = { app.updates.onHold() },
+                            onUpdatePermission = { openUnknownSources() },
                         )
                     }
                     // The car board (brief cb-1): the settings row's landscape, large-type board of the

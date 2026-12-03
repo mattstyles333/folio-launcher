@@ -12,15 +12,22 @@ guard, and the diagnostics that carry names and codes only.
 
 ### Updates
 
-- `update/` — Settings › Updates (Off / Ask / Automatic): `UpdateRules` (pure: the row's words,
-  tag/version rules, the Automatic decision, candidate and verify decisions), `ReleasesClient`
-  (GitHub `releases/latest` and the release's `folio-X.Y.Z.apk`, https only, 60 MB cap),
-  `ApkVerifier` (sha256, archive versions, signer), `ApkInstaller` (a PackageInstaller session for
-  Opagent itself), `UpdateStore` (its own `folio_update` SharedPreferences, `commit()`), and one
-  `UpdateController` (the row's `StateFlow`) created in normal **and** bare mode.
-- Checks once a calendar day on resume; a check downloads and verifies; a hold installs (Ask and
-  Automatic alike).
-- Automatic also installs by itself when every rule-6 condition holds: mode Automatic, the verified
+- `update/` — Settings › Updates (one "Automatic updates" switch, one status line and three icon
+  buttons: check, download, install): `UpdateRules` (pure: the panel's status line and which button
+  can run, tag/version rules, the Automatic decision, candidate and verify decisions),
+  `ReleasesClient` (GitHub `releases/latest` and the release's `folio-X.Y.Z.apk`, https only, 60 MB
+  cap), `ApkVerifier` (sha256, archive versions, signer), `ApkInstaller` (a PackageInstaller session
+  for Opagent itself), `UpdateStore` (its own `folio_update` SharedPreferences, `commit()`), and one
+  `UpdateController` (the panel's `StateFlow`) created in normal **and** bare mode.
+- The switch is the whole automatic policy. On, Opagent checks once a calendar day on resume,
+  downloads and verifies a newer release, and installs it by itself when every rule-6 condition
+  holds. Off, nothing runs by itself and the three buttons are the only way in.
+- The check button asks GitHub at any time, whatever the switch says, with no once-a-day bar; the
+  download button fetches and verifies the newer release it already knows; the install button
+  installs the verified file (rule 8's recheck first), and the one-time "install unknown apps" allow
+  is the only step it opens the system for. While a step runs, its button shows a spinner and none
+  of the three responds.
+- Automatic installs by itself when every rule-6 condition holds: the switch on, the verified
   candidate's tag first seen at least 6 h ago, `ACTION_SCREEN_OFF` received by the controller's
   runtime receiver (re-checked with `PowerManager.isInteractive` right before the commit), no
   automatic attempt ever made for that versionCode, no live session, and the install permission —
@@ -30,7 +37,7 @@ guard, and the diagnostics that carry names and codes only.
   pulled, changed or older release drops it silently without spending an attempt.
 - The automatic trigger asks GitHub once more immediately before it installs (a failed ask waits 60
   minutes, stored).
-- "Tap to finish the update" rechecks too: one `releases/latest` ask before the system's sheet opens,
+- The system's "Tap to finish the update" sheet rechecks too: one `releases/latest` ask before it opens,
   and the tap launches it only while GitHub still names the tag and digest the session was built from
   (not whatever candidate is current), and only from a caller still at least started. A pulled or
   replaced release (a different tag or digest, or a 404) abandons the session, deletes the file and

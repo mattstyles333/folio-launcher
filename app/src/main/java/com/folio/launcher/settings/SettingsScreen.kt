@@ -21,9 +21,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -37,13 +40,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BrainStatus
@@ -60,6 +71,8 @@ import com.folio.launcher.ui.PassCapsStyle
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.VoidBlack
+import com.folio.launcher.update.UpdatePanel
+import com.folio.launcher.update.UpdateStep
 
 /** The three pages of Settings: the main list, and the two sub-pages it opens. */
 private enum class SettingsPage { Main, Car, Advanced }
@@ -103,10 +116,13 @@ fun SettingsScreen(
     onCallPress: () -> Unit = {},
     /** Settings › Car: release the widget Opagent holds and forget the last result. */
     onCallForget: () -> Unit = {},
-    /** The Updates row's status text (the update package's UpdateRules.row). */
-    updateText: String = "",
-    onUpdateTap: () -> Unit = {},
-    onUpdateHold: () -> Unit = {},
+    /** Settings › Updates: the switch, the status line and the three buttons (the updater's panel). */
+    updatePanel: UpdatePanel = UpdatePanel(),
+    onUpdateAutomatic: (Boolean) -> Unit = {},
+    onUpdateCheck: () -> Unit = {},
+    onUpdateDownload: () -> Unit = {},
+    onUpdateInstall: () -> Unit = {},
+    onUpdatePermission: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var hiddenOpen by remember { mutableStateOf(false) }
@@ -279,13 +295,24 @@ fun SettingsScreen(
                     ) { openCodeForm = true }
 
                     SectionLabel("PHONE")
-                    // Off / Ask, a check, a ready download or a failure: all of it is the update package's
-                    // row (tap cycles the mode; hold installs, retries or checks now).
-                    SettingsRow(
-                        "Updates",
-                        updateText,
-                        onLongClick = onUpdateHold,
-                        onClick = onUpdateTap,
+                    // One switch for the automatic updater, then one line of status with the three
+                    // things a finger can do by hand: check, download, install.
+                    SwitchRow(
+                        "Automatic updates",
+                        "Checks daily, installs when the phone is idle",
+                        updatePanel.automatic,
+                        state.accent,
+                        enabled = true,
+                        tag = "updatesAutomatic",
+                        onChange = onUpdateAutomatic,
+                    )
+                    UpdateActionsRow(
+                        panel = updatePanel,
+                        onCheck = onUpdateCheck,
+                        onDownload = onUpdateDownload,
+                        onInstall = {
+                            if (updatePanel.needsPermission) onUpdatePermission() else onUpdateInstall()
+                        },
                     )
                     SettingsRow(
                         "Now playing",
@@ -489,4 +516,142 @@ internal fun SettingsRow(
             fontSize = 12.sp,
         )
     }
+}
+
+/**
+ * The updater's status line and its three buttons: check, download, install. The line is the
+ * panel's one sentence; each button is live only while the panel says its step can run, and the
+ * step under way shows its own spinner instead of an icon.
+ */
+@Composable
+private fun UpdateActionsRow(
+    panel: UpdatePanel,
+    onCheck: () -> Unit,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            panel.status,
+            color = PrintInk.copy(alpha = 0.4f),
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            UpdateIconButton(
+                icon = UpdateCheckIcon,
+                contentDescription = "Check for updates",
+                enabled = panel.canCheck,
+                busy = panel.busy == UpdateStep.Check,
+                onClick = onCheck,
+            )
+            UpdateIconButton(
+                icon = UpdateDownloadIcon,
+                contentDescription = "Download update",
+                enabled = panel.canDownload,
+                busy = panel.busy == UpdateStep.Download,
+                onClick = onDownload,
+            )
+            UpdateIconButton(
+                icon = UpdateInstallIcon,
+                contentDescription = "Install update",
+                enabled = panel.canInstall || panel.needsPermission || panel.needsConfirm,
+                busy = panel.busy == UpdateStep.Install,
+                onClick = onInstall,
+            )
+        }
+    }
+}
+
+/** One 40 dp touch target with a 22 dp stroke icon; its step's spinner replaces the icon. */
+@Composable
+private fun UpdateIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    busy: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(40.dp)
+            .clickable(enabled = enabled && !busy, role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = PrintInk,
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) PrintInk else PrintMute.copy(alpha = 0.4f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+/** A stroked 24-unit icon at 2-unit strokes with round caps and joins. */
+private fun updateIcon(name: String, block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit): ImageVector =
+    ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            pathBuilder = block,
+        )
+    }.build()
+
+/** Check: a circular arrow, one gap, with the arrowhead at its top right. */
+private val UpdateCheckIcon: ImageVector = updateIcon("UpdateCheck") {
+    moveTo(20.49f, 15f)
+    arcTo(9f, 9f, 0f, isMoreThanHalf = true, isPositiveArc = true, x1 = 18.37f, y1 = 5.64f)
+    lineTo(23f, 10f)
+    moveTo(23f, 4f)
+    lineTo(23f, 10f)
+    lineTo(17f, 10f)
+}
+
+/** Download: an arrow down onto a short tray line. */
+private val UpdateDownloadIcon: ImageVector = updateIcon("UpdateDownload") {
+    moveTo(12f, 4f)
+    lineTo(12f, 15f)
+    moveTo(7.5f, 10.5f)
+    lineTo(12f, 15f)
+    lineTo(16.5f, 10.5f)
+    moveTo(6f, 19.5f)
+    lineTo(18f, 19.5f)
+}
+
+/** Install: an arrow up out of an open-topped box. */
+private val UpdateInstallIcon: ImageVector = updateIcon("UpdateInstall") {
+    moveTo(6f, 13f)
+    lineTo(6f, 19f)
+    lineTo(18f, 19f)
+    lineTo(18f, 13f)
+    moveTo(12f, 15f)
+    lineTo(12f, 4f)
+    moveTo(8f, 8f)
+    lineTo(12f, 4f)
+    lineTo(16f, 8f)
 }

@@ -23,10 +23,11 @@ that way — a reflective `serializer(KType)` lookup needs new keep rules. `prof
 ## Ship
 
 The S23 is installed from **GitHub Releases**, not from a local `adb` on this machine. Do not `gh
-release create` by hand. Settings › Updates can also take a release once on the phone: with the row
-set to Ask, Opagent checks GitHub once a day, downloads and verifies the release APK, and installs it
-when the row is held; with Automatic it also installs by itself at the first screen-off after the
-release has been known 6 hours (the bare home's Update Opagent button covers a crash loop).
+release create` by hand. Settings › Updates can also take a release once on the phone: with
+"Automatic updates" on, Opagent checks GitHub once a day, downloads and verifies the release APK,
+and installs it by itself at the first screen-off after the release has been known 6 hours; with the
+switch off, the check, download and install buttons do each step by hand (the bare home's Update
+Opagent button covers a crash loop). A phone that stored Ask before this release reads it as off.
 `releases/latest` never lists a prerelease, so a bad release is pulled by marking it prerelease on
 GitHub (or deleting it); it leaves `/latest`, and a phone that already downloaded it drops it at its
 next daily check or at the automatic trigger's ask just before installing, whichever comes first. It
