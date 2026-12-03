@@ -36,7 +36,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 | Print + ringer grades | `home/WallpaperLayer.kt` (full colour / 50% sat / grey) |
 | Rail + pull-up sheet | `home/Rail.kt`, `home/Sheet.kt`, `recents/ExpandingDock.kt` — finger-tracked sheet, LazyGrid of every app |
 | App shortcuts | `data/AppShortcuts.kt` (`AppShortcut`; `AppShortcuts.pick`: enabled only, manifest first, then dynamic, each by the app's rank, four at most). `AppRepository.shortcuts` / `startShortcut`: `LauncherApps.getShortcuts` (MATCH_MANIFEST \| MATCH_DYNAMIC, the held icon's own activity) only while `hasShortcutHostPermission()` (Opagent is Home); every call in `runCatching`, because a role lost mid-call or a locked user throws. Read off the main thread on each long-press (`HomeViewModel.shortcuts`), no cache. Menu UI: `home/AppMenu.kt` (`AppMenuOverlay`, hosted by `HomeScreen` above search; anchored to the held icon through `MenuAnchor`; VoidBlack card; icons at 24 dp in the ringer's grade). |
-| Ringer develop | Long-press print — `GradeReveal` circular clip in `home/WallpaperLayer.kt` |
+| Ringer develop | Long-press print — `GradeReveal` circular clip in `home/WallpaperLayer.kt`; on the pass its wash is drawn over the ground in `home/HomeScreen.kt` |
 | Onboarding | Role → Bing auto-fetch → one Allow walk (DND, usage, then notification access for Spotify). All skippable. The walk is `onboarding/AccessWalk.kt`, driven by `HomeViewModel` (survives process death); the activity only opens the Settings screen it's asked for. Set as Home (onboarding or Settings) opens the system's Home app settings when the role request comes back refused within 500 ms, i.e. without its dialog ("Don't ask again"). |
 | Bing prints | `data/BingClient.kt` (archive, parallel, cached on disk per day; Bing's print-size crop first), `data/PrintController.kt` (first / daily / next / previous / local photo / Your photos), `data/WallpaperRepository.kt` (region-decodes only the portrait crop; a picked photo is stored as its cover window at print size, `CoverCrop.coverSize`; Your photos live in `files/roll/`). Prefs store the Bing identity (`bingId`; the last ten in `recentBingIds`), never a list position. The roll is stored as file names and positions (`rollFiles`; `rollAt` / `rollPrevAt`, swapped by Previous print as `bingId` / `bingPrevId` are; `rollDay`), never a picker URI. |
 | Quotes | `assets/quotes.json` + `data/QuoteBank.kt` — one line per day, salt++ on Bing. With a key, `data/QuoteFit.kt`: Jev picks from a 60-quote shortlist (headed by the plain daily pick) the one that suits the new Bing print's title + credit line; the bank index is stored as `quoteFit` in the same prefs write as `bingId` (and swapped with `quotePrevFit` on Previous print), so print and quote change together. Local photos and Your photos keep the plain daily pick (no Jev fit, no salt++). |
@@ -255,6 +255,11 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Long-press the print, the quote or the session rail: cycle Sound → Vibrate → Silent (applies the
   real ringer immediately, then the print develops). Vibrate buzzes. Hardware ringer still drives
   the look.
+- On the pass the develop has no print to grade, so it washes the pass's ground instead: a PrintInk
+  circle from the finger (a tenth at its strongest, a hairline ring at its edge) that is gone by the
+  end of the same 580 ms; a hardware or Quick Settings change draws no wash. In both looks the date
+  line under the clock ends " · Vibrate" or " · Silent" in PrintMute until the ringer moves, and
+  nothing extra on Sound.
 - Silent mutes calls and notifications, not media. Silent without DND access shows a hint; a Silent
   the system refused that way keeps its look and hint only until the ringer moves. Long-press the
   clock is Settings, not the ringer.

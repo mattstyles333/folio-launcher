@@ -92,6 +92,8 @@ fun ClockCluster(
      * quote and no rail above the clock — its own header and rows sit below it instead.
      */
     sessionSlot: Boolean = true,
+    /** "Vibrate" or "Silent" while the ringer is off Sound (brief folio-sil-1): the date's tail. */
+    ringerMark: String? = null,
     lookName: String?,
     caption: String,
     captionBusy: Boolean,
@@ -183,6 +185,7 @@ fun ClockCluster(
             // TalkBack doesn't read the hidden time, but still finds Settings there.
             ClockDisplay(
                 dim = dimClock,
+                ringerMark = ringerMark,
                 onTap = onClockTap,
                 onLongPress = onClockLongPress,
                 modifier = Modifier
