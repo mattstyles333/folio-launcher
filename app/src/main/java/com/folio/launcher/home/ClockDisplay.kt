@@ -18,6 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -26,6 +30,7 @@ import com.folio.launcher.ui.ClockAmPmStyle
 import com.folio.launcher.ui.ClockDateStyle
 import com.folio.launcher.ui.ClockTimeStyle
 import com.folio.launcher.ui.PrintInk
+import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.printShadow
 import java.time.Instant
 import java.time.ZoneId
@@ -40,6 +45,11 @@ fun ClockDisplay(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * "Vibrate" or "Silent" while the ringer is off Sound (brief folio-sil-1): the date's tail, in
+     * PrintMute at the date's own size. Null on Sound, where the date stands alone.
+     */
+    ringerMark: String? = null,
     clock: () -> Long = System::currentTimeMillis,
 ) {
     val context = LocalContext.current
@@ -98,9 +108,23 @@ fun ClockDisplay(
         }
         Spacer(Modifier.height(2.dp))
         Text(
-            text = copy.date,
+            text = buildAnnotatedString {
+                append(copy.date)
+                // The ringer's mark rides the date (brief folio-sil-1): muted ink, same type, and
+                // the date keeps its own colour and brightness.
+                if (ringerMark != null) {
+                    withStyle(SpanStyle(color = PrintMute.copy(alpha = dateAlpha))) {
+                        append(" · $ringerMark")
+                    }
+                }
+            },
             style = ClockDateStyle.copy(shadow = shadow),
             color = PrintInk.copy(alpha = dateAlpha),
+            // One line always (brief folio-sil-1b): a wrapped mark made the clock taller and could
+            // push a session row into "+N more". The date comes first, so the mark is what is cut.
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
