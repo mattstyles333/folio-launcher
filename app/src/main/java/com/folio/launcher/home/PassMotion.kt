@@ -55,8 +55,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  * brief's targets, and every value is read in layout or draw, never in composition.
  */
 
-/** A running row's band, one 2.6 s lap left to right. */
-private const val BAND_MS = 2_600
+/**
+ * A running row's band, one 4 s lap left to right, for a row whose read carried no to-do list
+ * (brief ind-2; it was 2.6 s before the to-do fill took the known case).
+ */
+private const val BAND_MS = 4_000
+
+/** Half of the known to-do fill's 1.6 s leading-edge breath: down in one, back in the other. */
+private const val CUE_HALF_MS = 800
 
 /** The orange edge's breath, 1.5 s each way. */
 private const val BREATHE_MS = 1_500
@@ -99,11 +105,13 @@ internal val stampSpec = keyframes<Float> {
 /** The tear-off's curve: it leaves, gathering speed. */
 private val tearSpec = tween<Float>(durationMillis = TEAR_MS, easing = CubicBezierEasing(0.3f, 0f, 0.7f, 1f))
 
-/** The pass's one transition: the running band's lap and the waiting edge's breath. */
+/** The pass's one transition: the running band, the known to-do's cue and the waiting edge's breath. */
 @Stable
 internal class PassMotion(
-    /** 0..1 once per [BAND_MS]: where the bright band is on every running row's track. */
+    /** 0..1 once per [BAND_MS]: where the band is on a running row's track whose to-do isn't known. */
     val band: State<Float>,
+    /** 0..1 and back every 1.6 s: the known to-do fill's leading cue ([cueAlpha]). */
+    val cue: State<Float>,
     /** 0..1 and back every [BREATHE_MS]: the orange edge's breath. */
     val breathe: State<Float>,
 )
@@ -126,6 +134,16 @@ internal fun rememberPassMotion(live: Boolean): PassMotion? {
         ),
         label = "pass-band",
     )
+    // The known to-do fill's leading cue: 1.0 → 0.4 → 1.0, 1.6 s a turn, easing in and out.
+    val cue = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = CUE_HALF_MS, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pass-cue",
+    )
     val breathe = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -135,12 +153,15 @@ internal fun rememberPassMotion(live: Boolean): PassMotion? {
         ),
         label = "pass-breathe",
     )
-    return remember(band, breathe) { PassMotion(band, breathe) }
+    return remember(band, cue, breathe) { PassMotion(band, cue, breathe) }
 }
 
 /** [index]'s place in the band's lap, a beat behind the row above it. Read in draw only. */
 internal fun bandPhase(progress: Float, index: Int): Float =
     ((progress - index * BAND_STAGGER) % 1f + 1f) % 1f
+
+/** The known to-do fill's leading cue at [progress]: 1.0 at the breath's top, 0.4 at its bottom. */
+internal fun cueAlpha(progress: Float): Float = 1f - 0.6f * progress
 
 /** The orange edge's alpha for the shared [PassMotion.breathe] value. Read in draw only. */
 internal fun breatheAlpha(progress: Float): Float = BREATHE_MIN + (1f - BREATHE_MIN) * progress
