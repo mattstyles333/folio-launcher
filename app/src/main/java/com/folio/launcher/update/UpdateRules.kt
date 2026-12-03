@@ -285,6 +285,9 @@ object UpdateRules {
         if (pulled) "$version was pulled; nothing installed."
         else "Couldn't reach GitHub to confirm $version; try again."
 
+    /** The system wouldn't give up the old session, so no tap may launch it until one can cancel it. */
+    fun confirmBlockedStatus(): String = "Couldn't cancel the old update; try again."
+
     /** At most one check per calendar day (rule 3); [checkedDay] and [today] are epoch days. */
     fun checkDue(checkedDay: Int, today: Int): Boolean = checkedDay != today
 
