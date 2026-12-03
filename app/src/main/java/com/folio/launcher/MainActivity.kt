@@ -488,8 +488,9 @@ class MainActivity : ComponentActivity() {
                             onUpdateTap = {
                                 when (app.updates.onTap()) {
                                     UpdateTap.OpenInstallPermission -> openUnknownSources()
-                                    // Rule 8: only a finger here ever opens the system's sheet.
-                                    UpdateTap.Confirm -> app.updates.takeConfirm()?.let { confirm ->
+                                    // Rule 8: only a finger here ever opens the system's sheet, and
+                                    // only once the controller has rechecked the release is still newest.
+                                    UpdateTap.Confirm -> app.updates.confirm { confirm ->
                                         runCatching { startActivity(confirm) }
                                     }
                                     else -> Unit

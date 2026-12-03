@@ -182,13 +182,13 @@ fun SafeModeHome() {
                         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 } else {
-                    val confirm = controller.takeConfirm()
-                    if (confirm != null) {
-                        // The system's one tap left from an earlier attempt: only a finger opens it.
-                        context.startActivity(confirm)
-                    } else {
-                        controller.updateNow()
+                    // The system's one tap left from an earlier attempt: only a finger opens it,
+                    // and only once the controller has rechecked the release is still newest.
+                    val confirming = controller.confirm { confirm ->
+                        runCatching { context.startActivity(confirm) }
                     }
+                    // Nothing was waiting on the system: check, download and install in one ask.
+                    if (!confirming) controller.updateNow()
                 }
             }
         }
