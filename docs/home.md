@@ -72,13 +72,19 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Sessions shapes the whole home in `home/SessionsHome.kt` (`home/PassLayout.kt` the fit and fixed
   row heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
   under the clock one counts line, then waiting (orange-edged tickets, oldest first), running (rows
-  with a travelling fill), finished (compact rows), and home never scrolls.
+  with a teal progress line), finished (compact rows), and home never scrolls.
+- A running row's line under it is its progress, in one teal (`PassRun`, `ui/Theme.kt`) and only
+  that: with a to-do list it is a determinate fill from the left (`done/total` before the timer,
+  11 sp PrintMute), growing over 400 ms and snapping back when it shrinks, its leading edge a 12 dp
+  cue that breathes while there is more to do; without one, the band laps as before but slower
+  (4 s) and in the same teal. Its subagent dots are teal too. Remove animations (or power saving)
+  draws the fill flat at half alpha, or the bare track.
 - When crowded, finished gives way first, then running, waiting last; a "+N more" row opens that
-  board, the only part that scrolls. One fixed orange (`PassOrange`, `ui/Theme.kt`) means only
-  "answer me".
-- Motion: nothing moves on first load or with nothing live; a ticket drops in, a band laps a running
-  row, a count splits its flap, an answered ticket tears off, a link down freezes the pass; all of
-  it in draw, no composition reads.
+  board, the only part that scrolls. Colours are one meaning each: orange (`PassOrange`) = answer me,
+  teal (`PassRun`) = running, red (`PassFail`) = failed.
+- Motion: nothing moves on first load or with nothing live; a ticket drops in, a fill grows or a band
+  laps a running row, a count splits its flap, an answered ticket tears off, a link down freezes the
+  pass; all of it in draw, no composition reads.
 - A link down says so quietly (brief folio-off-3): while the home's link is Offline or NotAnswering,
   the counts line's slot becomes one quiet line — "Offline · last seen 4m ago" or "OpenCode not
   answering · last seen 4m ago" (just the state when no read ever landed) — the rows dim, their

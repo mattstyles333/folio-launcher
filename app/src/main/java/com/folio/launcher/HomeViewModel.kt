@@ -50,6 +50,7 @@ import com.folio.launcher.data.PeekAskKind
 import com.folio.launcher.data.PeekFetch
 import com.folio.launcher.data.PeekNotice
 import com.folio.launcher.data.PeekServer
+import com.folio.launcher.data.PeekTotals
 import com.folio.launcher.data.Prefs
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.PrintState
@@ -254,6 +255,12 @@ class HomeViewModel(
 
     /** The peek card's own read: cancelled when the card closes and when Opagent stops. */
     private var peekJob: Job? = null
+
+    /**
+     * The open card's one whole-tree totals read (brief ind-2b, spec 5): started with the card and
+     * cancelled with it, so a slow tree never outlives the sheet it was read for.
+     */
+    private var peekTotalsJob: Job? = null
 
     /**
      * The answer on its way, if any (brief folio-8-fix note 3): one in flight for the whole app,
@@ -1289,6 +1296,8 @@ class HomeViewModel(
     fun openPeek(session: BoardSession) {
         peekJob?.cancel()
         peekJob = null
+        peekTotalsJob?.cancel()
+        peekTotalsJob = null
         val installed = runCatching {
             OpenCodeApp.installed(app.packageManager) != null
         }.getOrDefault(false)
@@ -1311,14 +1320,63 @@ class HomeViewModel(
             )
         }
         peekJob = viewModelScope.launch { peekLoop() }
+        // The totals line is the running and finished docket's own (brief ind-2c note 1): a waiting
+        // ticket never reads one, and neither does the car board's page, which opens no docket.
+        if (session.state != SessionState.NeedsYou) {
+            peekTotalsJob = viewModelScope.launch { readPeekTotals(token, session) }
+        }
     }
 
     /** The card's drag down, a tap outside it, Back, or Home: the read stops with it. */
     fun closePeek() {
         peekJob?.cancel()
         peekJob = null
+        peekTotalsJob?.cancel()
+        peekTotalsJob = null
         peekSeen = null
         extra.update { if (it.peek == null) it else it.copy(peek = null) }
+    }
+
+    /**
+     * The docket's one totals read (brief ind-2b, spec 5): the whole tree's tokens and cost from
+     * [OpenCodeClient.sessionTotals], off the main thread and under the peek's own lock, written to
+     * the card it was started for and no other. A null tree — no pair, a refused or lost read, a
+     * list too long to sum — falls back to the row's own tokens and cost, and to no subagent count;
+     * with neither, no line at all. Nothing here throws into Home.
+     */
+    private suspend fun readPeekTotals(token: Long, session: BoardSession) {
+        val prefs = try {
+            prefsStore.data.first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+        val tree = if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) {
+            null
+        } else {
+            try {
+                // Not under `peekLock` (brief ind-2c note 3): a slow tree paginating its children
+                // must never hold up the docket's own 5 s read. One extra quiet client, off main.
+                clientFor(prefs.openCodeUrl, prefs.openCodePassword).sessionTotals(session.rootId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        }
+        // The fallback: the row's own pair, and no subagents part (only the tree read knows a tree).
+        val totals = if (tree != null) {
+            PeekTotals(session.rootId, tree.tokensTotal, tree.costUsd, session.runningChildren)
+        } else {
+            PeekTotals(session.rootId, session.tokensTotal, session.costUsd)
+        }
+        // All null: nothing to say, and the line stays away rather than reading "0 tokens".
+        if (totals.tokensTotal == null && totals.costUsd == null) return
+        extra.update {
+            val peek = it.peek
+            if (peek == null || peek.token != token) it else it.copy(peek = peek.copy(totals = totals))
+        }
     }
 
     /**
@@ -1567,6 +1625,9 @@ class HomeViewModel(
         // The cached board has the refused server's rows too: nothing may come back on the next
         // start under the refused-password header (brief fl-1b).
         dropStoredBoard()
+        // The card is gone, so its totals read goes with it (brief ind-2c note 2).
+        peekTotalsJob?.cancel()
+        peekTotalsJob = null
         extra.update {
             it.copy(
                 openCodeLink = OpenCodeLink.Unauthorized,
@@ -1779,6 +1840,8 @@ class HomeViewModel(
     private fun forgetOpenCode() {
         peekJob?.cancel()
         peekJob = null
+        peekTotalsJob?.cancel()
+        peekTotalsJob = null
         extra.update {
             it.copy(
                 openCodeLink = null,

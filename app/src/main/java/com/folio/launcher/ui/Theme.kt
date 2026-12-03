@@ -29,6 +29,12 @@ val PassOrange = Color(0xFFFF8A3B)
 val PassFail = Color(0xFFE2564E)
 
 /**
+ * A run in progress, and only that (brief ind-2): a running row's line and its subagent dots, and
+ * the rail's working capsules. Never a question, never a failure.
+ */
+val PassRun = Color(0xFF4FD1C5)
+
+/**
  * PrintInk's hard drop, no blur: 1.2 dp down, like the playback glyphs'. A text shadow's offset is
  * drawn in pixels, so it is set from the density; a fixed 1.6 px was about half a dp on the S23.
  */
