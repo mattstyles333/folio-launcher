@@ -81,6 +81,8 @@ fun ClockCluster(
     homeLink: HomeLink = HomeLink.NotSet,
     /** The home's ticker: the cue's "last seen" counts on it, as the pass header's does. */
     linkClock: State<Long>,
+    /** An old board before this start's read (brief fl-1b): the rail holds still, never dims. */
+    boardPreRead: Boolean = false,
     /** The print's wallpaper accent, for a session that needs you. */
     accent: Color = PrintInk,
     /** A tap on the rail: the peek card for that row (the card's button opens the app). */
@@ -101,6 +103,9 @@ fun ClockCluster(
     var originInParent by remember { mutableStateOf(Offset.Zero) }
     val shadow = printShadow()
     val linkStale = homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
+    // Still and dim are different things (brief fl-1b): an old board before its first read holds
+    // the rail's motion, while only the link's Offline/NotAnswering dims it and adds the cue.
+    val railStill = linkStale || boardPreRead
     Column(
         modifier.onGloballyPositioned { originInParent = it.positionInParent() },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -114,7 +119,7 @@ fun ClockCluster(
                 sessions = sessions,
                 readAtMs = sessionsReadAtMs,
                 dim = dimClock,
-                still = linkStale,
+                still = railStill,
                 accent = accent,
                 onOpen = onOpenSession,
                 onHold = { local -> onPrintLongPress(originInParent + local) },

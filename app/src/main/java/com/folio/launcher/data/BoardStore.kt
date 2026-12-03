@@ -2,6 +2,10 @@ package com.folio.launcher.data
 
 import android.content.Context
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,10 +18,11 @@ import org.json.JSONObject
  * grouped into at the read, the read's wall clock, the resolved home style and the server's
  * normalised base URL. No credential is ever written; the password is not part of an identity.
  *
- * The ViewModel loads it synchronously at init, before the first state is published, and ignores
- * it when [StoredBoard.identity] isn't the configured server. [save] is atomic (a temp file renamed
- * over the old one) and is called off the main thread; [delete] removes it on a parse failure, a
- * 401, or a change of server or password.
+ * The ViewModel loads it synchronously at init, alongside one read of the prefs, and ignores it when
+ * [StoredBoard.identity] isn't the configured server. All writes and deletes go through one serial
+ * writer off the main thread (brief fl-1b): each replace is atomic (a temp file moved over the old
+ * one, which survives a failed write), and every invalidation bumps a generation so a save queued
+ * before a 401 or a password change can't recreate the file that change removed.
  */
 class BoardStore(context: Context) {
 
@@ -25,70 +30,114 @@ class BoardStore(context: Context) {
     private val file = File(dir, FILE_NAME)
     private val temp = File(dir, "$FILE_NAME.tmp")
 
+    /** The one writer: saves and deletes apply in the order they were asked for, never on main. */
+    private val writer = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "board-store").apply { isDaemon = true }
+    }
+
+    /** Bumped by every invalidation; a save carrying an older epoch is dropped, not written. */
+    @Volatile
+    private var epoch = 0L
+
+    /** The epoch a read belongs to: taken before its fetch, so a 401 during it drops its save. */
+    fun generation(): Long = epoch
+
     /**
-     * The board last written, or null when there is none, it can't be read, or this build doesn't
-     * know its schema. A file that doesn't parse is deleted: it can only be damage, and the next
-     * good read replaces it. A newer build's file (a higher schema) is only ignored, never deleted.
+     * The board last written, or null when there is none, it can't be read, or its schema isn't this
+     * build's. A file declaring another schema (an older or a newer build's) is left alone. A file
+     * claiming this schema and then missing a required field, or holding a bad one, is damage: it is
+     * removed, never drawn as a partial board.
      */
     fun load(): StoredBoard? {
         val raw = runCatching { if (file.exists()) file.readText() else null }.getOrNull() ?: return null
-        val schema = runCatching { JSONObject(raw).optInt("schema", 0) }.getOrDefault(0)
-        if (schema > SCHEMA) return null
-        if (schema != SCHEMA) {
-            delete()
+        val root = runCatching { JSONObject(raw) }.getOrElse {
+            dropCorrupt()
             return null
         }
-        return runCatching { parse(raw) }.getOrElse {
-            delete()
+        if (root.optInt("schema", 0) != SCHEMA) return null
+        return runCatching { parse(root) }.getOrElse {
+            dropCorrupt()
             null
         }
     }
 
-    /** Replaces the stored board in one atomic rename. A failed write leaves the old file intact. */
-    fun save(board: StoredBoard) {
-        val raw = runCatching { write(board).toString() }.getOrNull() ?: return
-        runCatching {
-            temp.writeText(raw)
-            if (!temp.renameTo(file)) {
-                file.delete()
-                temp.renameTo(file)
-            }
+    /**
+     * Queues a replace. [onSaved] hears whether the file really changed, so the caller records "last
+     * saved" only after the fact; a failed write leaves the previous snapshot in place.
+     */
+    fun save(board: StoredBoard, at: Long, onSaved: (Boolean) -> Unit = {}) {
+        writer.execute {
+            val raw = runCatching { toJson(board).toString() }.getOrNull()
+            val written = raw != null && at == epoch && write(raw)
+            onSaved(written)
         }
     }
 
-    /** Removes the file; nothing to show for a server or a password that is no longer this one. */
-    fun delete() {
+    /** Forgets the stored board and removes its file, off main, ahead of any later save. */
+    fun invalidate() {
+        epoch += 1
+        writer.execute { deleteFiles() }
+    }
+
+    private fun write(raw: String): Boolean {
+        val moved = runCatching {
+            temp.writeText(raw)
+            replace()
+        }.getOrDefault(false)
+        if (!moved) runCatching { temp.delete() }
+        return moved
+    }
+
+    /** One replace, atomically where the filesystem allows it: the old file survives a failure. */
+    private fun replace(): Boolean = try {
+        Files.move(
+            temp.toPath(),
+            file.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE,
+        )
+        true
+    } catch (e: AtomicMoveNotSupportedException) {
+        runCatching {
+            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }.isSuccess
+    }
+
+    /** A damaged file, off main like every other removal. */
+    private fun dropCorrupt() {
+        epoch += 1
+        writer.execute { deleteFiles() }
+    }
+
+    private fun deleteFiles() {
         runCatching { file.delete() }
         runCatching { temp.delete() }
     }
 
     /** Every field this build needs, or a throw: a file that reads only in part is damage, not data. */
-    private fun parse(raw: String): StoredBoard {
-        val root = JSONObject(raw)
-        val identity = root.optString("identity").takeIf { it.isNotEmpty() } ?: error("no identity")
-        val readAtMs = root.optLong("readAtMs", 0L)
+    private fun parse(root: JSONObject): StoredBoard {
+        val identity = root.getString("identity")
+        if (identity.isEmpty()) error("no identity")
+        val readAtMs = root.getLong("readAtMs")
         if (readAtMs <= 0L) error("no read clock")
-        val style = HomeStyle.entries.firstOrNull { it.name == root.optString("style") } ?: HomeStyle.Print
-        val waiting = root.optJSONArray("waiting").rows()
-        val running = root.optJSONArray("running").rows()
-        val finished = root.optJSONArray("finished").rows()
-        val rail = root.optJSONArray("rail").rows()
+        val style = HomeStyle.entries.firstOrNull { it.name == root.getString("style") }
+            ?: error("unknown style")
         return StoredBoard(
             identity = identity,
             readAtMs = readAtMs,
             style = style,
-            rail = rail,
+            rail = root.getJSONArray("rail").rows(),
             groups = SessionGroups(
-                waiting = waiting,
-                running = running,
-                finished = finished,
-                unreadCount = root.optInt("unreadCount", 0),
-                more = root.optBoolean("more", false),
+                waiting = root.getJSONArray("waiting").rows(),
+                running = root.getJSONArray("running").rows(),
+                finished = root.getJSONArray("finished").rows(),
+                unreadCount = root.getInt("unreadCount"),
+                more = root.getBoolean("more"),
             ),
         )
     }
 
-    private fun write(board: StoredBoard): JSONObject = JSONObject().apply {
+    private fun toJson(board: StoredBoard): JSONObject = JSONObject().apply {
         put("schema", SCHEMA)
         put("identity", board.identity)
         put("readAtMs", board.readAtMs)
@@ -102,13 +151,10 @@ class BoardStore(context: Context) {
     }
 
     /** Every row, or a throw: one row that doesn't read makes the whole file damage, not a short board. */
-    private fun JSONArray?.rows(): List<BoardSession> {
-        val array = this ?: return emptyList()
-        return List(array.length()) { array.getJSONObject(it).toSession() }
-    }
+    private fun JSONArray.rows(): List<BoardSession> = List(length()) { getJSONObject(it).toSession() }
 
     companion object {
-        /** A write this build can't read (a downgrade, say) is ignored, not deleted: a newer build can. */
+        /** The only layout this build writes and reads; any other value is another build's file. */
         private const val SCHEMA = 1
         private const val FILE_NAME = "board.json"
 
@@ -138,22 +184,22 @@ class BoardStore(context: Context) {
                 state = SessionState.valueOf(getString("state")),
                 sinceMs = getLong("sinceMs"),
                 project = stringOrNull("project"),
-                runningChildren = optInt("runningChildren", 0),
+                runningChildren = getInt("runningChildren"),
                 askKind = stringOrNull("askKind")?.let { AskKind.valueOf(it) },
                 askHeadline = stringOrNull("askHeadline"),
-                askCount = optInt("askCount", 0),
+                askCount = getInt("askCount"),
                 waitingSinceMs = longOrNull("waitingSinceMs"),
                 startedMs = longOrNull("startedMs"),
                 finishedMs = longOrNull("finishedMs"),
-                unread = optBoolean("unread", false),
+                unread = getBoolean("unread"),
                 viewedMs = longOrNull("viewedMs"),
             )
 
         private fun JSONObject.stringOrNull(name: String): String? =
-            if (isNull(name)) null else optString(name).ifEmpty { null }
+            if (isNull(name)) null else getString(name).ifEmpty { null }
 
         private fun JSONObject.longOrNull(name: String): Long? =
-            if (isNull(name)) null else optLong(name)
+            if (isNull(name)) null else getLong(name)
     }
 }
 

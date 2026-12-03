@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -180,8 +181,9 @@ fun SessionsHome(
     )
 
     // A minute, not the tick (brief sh-2f note 9): the burn-in offset changes, and the pass
-    // invalidates, once a minute however fast the clock is running.
-    val minute by remember(clock) { derivedStateOf { clock.value / 60_000L } }
+    // invalidates, once a minute however fast the clock is running. A frozen pass (brief fl-1b)
+    // takes its minute from the read, not from the live clock, so it does not drift while it waits.
+    val minute by remember(rowClock) { derivedStateOf { rowClock.value / 60_000L } }
 
     Column(
         modifier
@@ -453,7 +455,11 @@ private fun PlanRows(
             for (session in groups.waiting.take(plan.waitingShown)) {
                 // A rootId this read had not shown stamps in once; the rest sit still.
                 val stampAt = if (session.rootId in tickets.stamps) tickets.stampAt else 0L
-                WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt, sizes)
+                // Keyed by the session (brief fl-1): a reordered board moves each row's remembered
+                // state (its stamp, its motion) with the row, never onto its neighbour.
+                key(session.openId) {
+                    WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt, sizes)
+                }
             }
             if (plan.waitingMore > 0) {
                 MoreRow(
@@ -468,7 +474,9 @@ private fun PlanRows(
         if (plan.runningShown > 0 || plan.runningMore > 0) {
             if (drawn) Spacer(Modifier.height(sizes.gap.dp))
             groups.running.take(plan.runningShown).forEachIndexed { index, session ->
-                RunningRow(session, readAtMs, clock, onOpen, motion, index, sizes)
+                key(session.openId) {
+                    RunningRow(session, readAtMs, clock, onOpen, motion, index, sizes)
+                }
             }
             if (plan.runningMore > 0) {
                 MoreRow(
@@ -483,7 +491,9 @@ private fun PlanRows(
         if (plan.finishedShown > 0 || plan.finishedMore > 0) {
             if (drawn) Spacer(Modifier.height(sizes.gap.dp))
             for (session in groups.finished.take(plan.finishedShown)) {
-                FinishedRow(session, readAtMs, clock, onOpen, sizes)
+                key(session.openId) {
+                    FinishedRow(session, readAtMs, clock, onOpen, sizes)
+                }
             }
             if (plan.finishedMore > 0) {
                 MoreRow(

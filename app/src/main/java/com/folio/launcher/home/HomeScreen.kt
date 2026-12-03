@@ -606,6 +606,7 @@ fun HomeScreen(
                             sessionsReadAtMs = state.openCodeReadAtMs,
                             homeLink = state.homeLink,
                             linkClock = passClock,
+                            boardPreRead = state.boardPreRead,
                             // The pass draws its own rows below the clock; with the photo the quote's slot
                             // is the Pulse Rail's while the board has rows, exactly as Print style has it.
                             sessionSlot = !pass,
