@@ -220,6 +220,17 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** The same round-robin over the sessions already known pending (brief sh-1, behaviour 6). */
     private var pendingProbeCursor = 0
 
+    /**
+     * The newest `todowrite` progress read for each running root, with the session `time.updated`
+     * it was read at (brief ind-1): a root is only re-read when that time moved. A null progress is
+     * a read that found no completed `todowrite` (or couldn't parse one), kept so it isn't re-read
+     * until the session changes. Bounded by the sessions a board ever shows.
+     */
+    private val todoCache = HashMap<String, TodoRead>()
+
+    /** Where the last todo pass stopped in the sorted stale roots, the same round robin (brief ind-1). */
+    private var todoCursor = 0
+
     /** True while the roots list last read was at its limit: there may be older sessions. */
     private var rootsFull = false
 
@@ -314,6 +325,45 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         noteLink(outcome.link)
         outcome
+    }
+
+    /**
+     * The tokens and cost of a whole session tree (brief ind-1, spec 3): the root's own `cost` and
+     * `tokens`, plus its direct children's from `GET /api/session?parentID=<rootId>` — one request
+     * plus the root's own Info, the same fields the board reads. Children's subtrees are not
+     * walked: a session's totals are its own. Null when the root couldn't be read, when the
+     * children list couldn't be read, or when neither tokens nor cost is known; a field only one
+     * side carried is that side's sum. Called by nobody yet: the detail sheet will use it.
+     */
+    suspend fun sessionTotals(rootId: String): Totals? = withContext(Dispatchers.IO) {
+        if (base.isEmpty() || password.isEmpty() || rootId.isEmpty()) return@withContext null
+        try {
+            val root = when (val reply = getQuiet("/api/session/$rootId", "session")) {
+                is Reply.Body -> parseSession(reply.text)
+                Reply.Unauthorized -> throw AuthFailure()
+                else -> null
+            } ?: return@withContext null
+            val children = when (val reply = getQuiet("/api/session?parentID=$rootId", "sessions")) {
+                is Reply.Body -> parseSessions(reply.text)
+                Reply.Unauthorized -> throw AuthFailure()
+                else -> return@withContext null
+            }
+            var tokens = 0L
+            var tokensKnown = false
+            var cost = 0.0
+            var costKnown = false
+            for (dto in listOf(root) + children) {
+                val row = dto.toRow() ?: continue
+                row.tokensTotal?.let { tokens += it; tokensKnown = true }
+                row.costUsd?.let { cost += it; costKnown = true }
+            }
+            if (!tokensKnown && !costKnown) return@withContext null
+            Totals(tokensTotal = tokens.takeIf { tokensKnown }, costUsd = cost.takeIf { costKnown })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /**
@@ -794,6 +844,16 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         resolveParents(seeds.toList(), rows, parents, gate)
 
+        // Brief ind-1: a running root's todo progress, read only on the probes' cadence and only
+        // when its own `time.updated` moved since the last todo read, at most TODO_READS_MAX a pass,
+        // under the same gate. The probes consume the reprobe flag below; the shared pass flag is
+        // taken first so the two can't disagree.
+        val probePass = probesDue || reprobe.get() || index % PROBES_EVERY == 0
+        val runningRoots = seeds.mapNotNull { SessionRules.rootOf(it, parents) }.distinct().sorted()
+        if (probePass) readTodos(runningRoots, rows, gate).forEach { (id, read) -> todoCache[id] = read }
+        val todos = HashMap<String, TodoProgress>()
+        for (id in runningRoots) todoCache[id]?.progress?.let { todos[id] = it }
+
         // Brief folio-7c: a known-pending id that is no longer running is gone — answered and
         // stopped, deleted, or its job ended — so it is forgotten before the probe list is built.
         // Every other known-pending id stays pending until a probe OF THAT ID finds no ask.
@@ -819,7 +879,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         candidateSet.removeAll(pendingAsks.keys)
         val candidates = candidateSet.sorted()
 
-        if (probesDue || reprobe.get() || index % PROBES_EVERY == 0) {
+        if (probePass) {
             // Consumed here, at the start of the pass: any request made during the probe stays
             // set for the next tick, so an answer's re-probe can't be lost by this one.
             reprobe.set(false)
@@ -949,6 +1009,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 nowMs = nowMs,
                 fetchedAtElapsedMs = SystemClock.elapsedRealtime(),
                 rootsFull = rootsFull,
+                todos = todos,
             ),
             askTimes = if (stored == knownAskTimes) null else stored,
         )
@@ -1497,6 +1558,86 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /**
+     * The todo reads one pass owes (brief ind-1): the running [roots] whose `time.updated` moved
+     * since their last todo read, from [rows] this tick, at most [TODO_READS_MAX], starting where
+     * the last pass stopped so a busy tree can't starve a quiet one. Runs beside the probes, under
+     * the same [gate]. Each id maps to what to keep for it; a root with no row or no time is left
+     * for a later pass.
+     */
+    private suspend fun readTodos(
+        roots: List<String>,
+        rows: Map<String, SessionRow>,
+        gate: Semaphore,
+    ): Map<String, TodoRead> {
+        val stale = roots.filter { id ->
+            val updated = rows[id]?.updatedMs ?: return@filter false
+            updated > 0L && todoCache[id]?.updatedMs != updated
+        }
+        if (stale.isEmpty()) return emptyMap()
+        val size = stale.size
+        val from = ((todoCursor % size) + size) % size
+        val picks = (0 until minOf(TODO_READS_MAX, size)).map { stale[(from + it) % size] }
+        todoCursor = (from + picks.size) % size
+        return coroutineScope {
+            picks.map { id ->
+                async {
+                    val progress = readTodoProgress(id, gate)
+                    id to TodoRead(rows.getValue(id).updatedMs, progress)
+                }
+            }.awaitAll().toMap()
+        }
+    }
+
+    /**
+     * One running root's newest completed `todowrite` (brief ind-1): `GET
+     * /api/session/<id>/message?type=assistant&limit=20&order=desc`, under the gate. A 401 stops
+     * the read as any other does; any other failure or unparseable shape is no progress, never a
+     * thrown tick.
+     */
+    private suspend fun readTodoProgress(sessionId: String, gate: Semaphore): TodoProgress? {
+        val reply = gate.withPermit { get("/api/session/$sessionId/message?$TODO_MESSAGES", "message") }
+        return when (reply) {
+            is Reply.Body -> runCatching { parseTodos(reply.text) }.getOrNull()
+            Reply.Unauthorized -> throw AuthFailure()
+            else -> null
+        }
+    }
+
+    /**
+     * The newest completed `todowrite` call's progress (brief ind-1), from the message list in
+     * newest-first order: the first tool part with `name == "todowrite"` and
+     * `state.status == "completed"`, read from `state.input.todos`. [TodoProgress.done] counts
+     * `completed`; [TodoProgress.total] counts every status but `cancelled`. Null when there is no
+     * such call or no usable `todos` array; nothing here throws.
+     */
+    private fun parseTodos(body: String): TodoProgress? {
+        for (element in rowsOf(body)) {
+            val message = element as? JsonObject ?: continue
+            if (message.string("type") != "assistant") continue
+            for (part in (message["content"] as? JsonArray).orEmpty()) {
+                val tool = part as? JsonObject ?: continue
+                if (tool.string("type") != "tool") continue
+                if (tool.string("name") != "todowrite") continue
+                val state = tool["state"] as? JsonObject ?: continue
+                if (state.string("status") != "completed") continue
+                val input = state["input"] as? JsonObject ?: continue
+                val list = input["todos"] as? JsonArray ?: continue
+                var done = 0
+                var total = 0
+                for (row in list) {
+                    val todo = row as? JsonObject ?: continue
+                    val status = todo.string("status") ?: continue
+                    if (status == "cancelled") continue
+                    total++
+                    if (status == "completed") done++
+                }
+                return TodoProgress(done, total)
+            }
+        }
+        return null
+    }
+
+    /**
      * The asking session's own updatedMs as this read saw it (brief sh-1f note 2): the id the ask
      * sits on, never the root's — the root's is only the ask's when the ask is on the root. 0 when
      * that row isn't in this read, and then [sessionUpdated] may still find it.
@@ -1542,6 +1683,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** An ask whose better timestamp a later tick still owes (brief sh-1f note 1). */
     private data class AskLookup(val askId: String, val tool: ToolRef)
 
+    /** A todo read's result and the session `time.updated` it was read at (brief ind-1). */
+    private data class TodoRead(val updatedMs: Long, val progress: TodoProgress?)
+
     companion object {
         private const val AUTH_USER = "opencode"
         private const val RUNNING = "running"
@@ -1567,6 +1711,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
         /** Verified live 2026-11-30: the newest assistant message, reasoning and tool parts included. */
         private const val LAST_ASSISTANT = "type=assistant&limit=1&order=desc"
+
+        /** A todo read's page (brief ind-1): the newest assistant messages, newest first. */
+        private const val TODO_MESSAGES = "type=assistant&limit=20&order=desc"
+
+        /** At most this many todo reads a pass: one GET each, under the read gate (brief ind-1). */
+        private const val TODO_READS_MAX = 4
 
         /** A card never draws more asks than this; more than a few is a wall, not a peek. */
         private const val MAX_PEEK_ASKS = 4
@@ -1611,6 +1761,10 @@ internal data class SessionDto(
     val outcome: String? = null,
     val time: SessionTimeDto? = null,
     val location: SessionLocationDto? = null,
+    /** The session's own cost in USD (brief ind-1); null when the read didn't carry it. */
+    val cost: Double? = null,
+    /** The session's own token counts (brief ind-1); null when the read didn't carry them. */
+    val tokens: SessionTokensDto? = null,
 ) {
     fun toRow(): SessionRow? {
         if (id.isEmpty()) return null
@@ -1626,9 +1780,33 @@ internal data class SessionDto(
             idleMs = time?.idle,
             viewedMs = time?.viewed,
             archivedMs = time?.archived,
+            tokensTotal = tokens?.total(),
+            costUsd = cost,
         )
     }
 }
+
+/**
+ * `Session.Info.tokens` (live OpenAPI): input, output, reasoning and cache read/write. Numbers are
+ * read as doubles so an integer or a decimal both decode; the board sums them to a Long.
+ */
+@Serializable
+internal data class SessionTokensDto(
+    val input: Double? = null,
+    val output: Double? = null,
+    val reasoning: Double? = null,
+    val cache: SessionCacheDto? = null,
+) {
+    /** Input + output + reasoning + cache read + cache write, or null when none of them is known. */
+    fun total(): Long? {
+        val parts = listOfNotNull(input, output, reasoning, cache?.read, cache?.write)
+        if (parts.isEmpty()) return null
+        return parts.sum().toLong()
+    }
+}
+
+@Serializable
+internal data class SessionCacheDto(val read: Double? = null, val write: Double? = null)
 
 @Serializable
 internal data class SessionTimeDto(
