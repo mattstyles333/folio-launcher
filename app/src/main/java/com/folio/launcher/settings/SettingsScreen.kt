@@ -311,7 +311,12 @@ fun SettingsScreen(
                         onCheck = onUpdateCheck,
                         onDownload = onUpdateDownload,
                         onInstall = {
-                            if (updatePanel.needsPermission) onUpdatePermission() else onUpdateInstall()
+                            // The live system permission, not the last install ask's latch: the
+                            // first tap with the allow missing opens the Settings screen.
+                            val allowed = runCatching {
+                                context.packageManager.canRequestPackageInstalls()
+                            }.getOrDefault(false)
+                            if (!allowed) onUpdatePermission() else onUpdateInstall()
                         },
                     )
                     SettingsRow(
@@ -545,25 +550,27 @@ private fun UpdateActionsRow(
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(12.dp))
+        // While any step runs, none of the three answers a tap; the busy one shows its spinner.
+        val idle = panel.busy == null
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             UpdateIconButton(
                 icon = UpdateCheckIcon,
                 contentDescription = "Check for updates",
-                enabled = panel.canCheck,
+                enabled = idle && panel.canCheck,
                 busy = panel.busy == UpdateStep.Check,
                 onClick = onCheck,
             )
             UpdateIconButton(
                 icon = UpdateDownloadIcon,
                 contentDescription = "Download update",
-                enabled = panel.canDownload,
+                enabled = idle && panel.canDownload,
                 busy = panel.busy == UpdateStep.Download,
                 onClick = onDownload,
             )
             UpdateIconButton(
                 icon = UpdateInstallIcon,
                 contentDescription = "Install update",
-                enabled = panel.canInstall || panel.needsPermission || panel.needsConfirm,
+                enabled = idle && (panel.canInstall || panel.needsPermission || panel.needsConfirm),
                 busy = panel.busy == UpdateStep.Install,
                 onClick = onInstall,
             )

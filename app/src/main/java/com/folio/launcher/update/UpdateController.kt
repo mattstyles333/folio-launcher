@@ -210,12 +210,13 @@ class UpdateController(context: Context) {
     /**
      * The panel's refresh. Allowed whenever nothing is busy, whatever the switch says: no
      * once-a-day gate, no failed-today gate, and the candidate's first sighting is never reset
-     * (a check keeps, replaces or drops it exactly as the daily one does).
+     * (a check keeps, replaces or drops it exactly as the daily one does). Discover only: one GET
+     * updates the latest version, its first sighting and the status; the download button takes the
+     * APK, and the automatic daily check still downloads by itself.
      */
     fun checkNow() {
         statusNote = null
-        // The panel's refresh may fetch the APK again the same day: the bar is for the daily path.
-        check(manual = true, ignoreDailyBar = true)
+        check(manual = true, ignoreDailyBar = true, discoverOnly = true)
     }
 
     /**
@@ -276,7 +277,9 @@ class UpdateController(context: Context) {
             return
         }
         if (ready == null) {
-            publish()
+            // As the deleted hold did: nothing verified in hand checks for the current release and
+            // downloads it; the next tap installs it.
+            check(manual = true)
             return
         }
         if (!canInstall()) {
@@ -753,7 +756,7 @@ class UpdateController(context: Context) {
      * [manual] is a finger on the panel or the row: it is never gated by the switch, while the
      * daily resume check re-reads the switch under the gate and stops if it was turned off.
      */
-    private fun check(manual: Boolean, ignoreDailyBar: Boolean = false) {
+    private fun check(manual: Boolean, ignoreDailyBar: Boolean = false, discoverOnly: Boolean = false) {
         if (job?.isActive == true) return
         jobAutomatic = !manual
         transient = UpdatePhase.Checking
@@ -762,7 +765,9 @@ class UpdateController(context: Context) {
             val thisJob = coroutineContext[Job]
             try {
                 startup?.join()
-                gate.withLock { checkLocked(manual = manual, ignoreDailyBar = ignoreDailyBar) }
+                gate.withLock {
+                    checkLocked(manual = manual, ignoreDailyBar = ignoreDailyBar, discoverOnly = discoverOnly)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -818,7 +823,11 @@ class UpdateController(context: Context) {
         }
     }
 
-    private suspend fun checkLocked(manual: Boolean, ignoreDailyBar: Boolean = false) {
+    private suspend fun checkLocked(
+        manual: Boolean,
+        ignoreDailyBar: Boolean = false,
+        discoverOnly: Boolean = false,
+    ) {
         // A switch turned off while this waited for the gate stops an automatic check and nothing
         // else; a manual one is the user's own ask (the bare home's tap is an explicit ask too).
         if (!manual && !store.read().automatic) return
@@ -850,7 +859,7 @@ class UpdateController(context: Context) {
                     }
                 }
             }
-            is Latest.Found -> handleRelease(latest, today, ignoreDailyBar, manual)
+            is Latest.Found -> handleRelease(latest, today, ignoreDailyBar, manual, discoverOnly)
         }
     }
 
@@ -862,6 +871,7 @@ class UpdateController(context: Context) {
         today: Int,
         ignoreDailyBar: Boolean = false,
         manual: Boolean = false,
+        discoverOnly: Boolean = false,
     ) {
         // Rules 2 and 4 in one pure decision: the tag's version, whether it is newer, its asset.
         val decision = UpdateRules.release(latest.tag, latest.assets, BuildConfig.VERSION_NAME)
@@ -880,8 +890,9 @@ class UpdateController(context: Context) {
                         latestVersion = UpdateRules.versionOfTag(latest.tag) ?: it.latestVersion,
                     )
                 }
-                // The verified file went missing (a cleanup, a wipe): take this release's file again.
-                if (!onDisk && decision is ReleaseDecision.Found) {
+                // The verified file went missing (a cleanup, a wipe): take this release's file again,
+                // unless this was a discover-only refresh (its download button does that).
+                if (!discoverOnly && !onDisk && decision is ReleaseDecision.Found) {
                     downloadCandidate(decision.version, decision.asset, today, ignoreDailyBar, manual)
                 }
             }
@@ -896,7 +907,11 @@ class UpdateController(context: Context) {
                         latestVersion = verdict.version,
                     )
                 }
-                downloadCandidate(verdict.version, verdict.asset, today, ignoreDailyBar, manual)
+                if (discoverOnly) {
+                    transient = null
+                } else {
+                    downloadCandidate(verdict.version, verdict.asset, today, ignoreDailyBar, manual)
+                }
             }
             CandidateVerdict.Unconfirmed -> when (decision) {
                 // A tag that isn't v<digits>.<digits>.<digits> is ignored (contract 2).
@@ -1513,7 +1528,8 @@ class UpdateController(context: Context) {
             _status.value
         }
         _panel.value = try {
-            UpdateRules.panel(state, needsPermission, statusNote, now)
+            // A recheck's words win, as on the bare home: a failed confirm or a pull must show.
+            UpdateRules.panel(state, needsPermission, confirmNotice ?: statusNote, now)
         } catch (e: Exception) {
             _panel.value
         }

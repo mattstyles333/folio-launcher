@@ -306,7 +306,10 @@ object UpdateRules {
             canCheck = busy == null && !committed,
             canDownload = busy == null && !committed && state.phase != UpdatePhase.PendingUserAction &&
                 canDownload(state),
-            canInstall = busy == null && state.phase != UpdatePhase.PendingUserAction && canInstall(state),
+            // Waiting still offers Install: the deleted hold's recovery. With a file, install()
+            // stops the held session first; without one it starts a check and download.
+            canInstall = busy == null && state.phase != UpdatePhase.PendingUserAction &&
+                (canInstall(state) || state.phase == UpdatePhase.Waiting),
             busy = busy,
             needsPermission = needsPermission,
             needsConfirm = state.phase == UpdatePhase.PendingUserAction,
