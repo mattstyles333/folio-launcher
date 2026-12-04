@@ -78,7 +78,7 @@ jobs:
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
           echo "mapping=$MAPPING" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: folio-${{ steps.ver.outputs.version }}
           path: |
