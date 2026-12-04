@@ -83,6 +83,7 @@ import com.folio.launcher.data.PeekAskKind
 import com.folio.launcher.data.PeekFingerprint
 import com.folio.launcher.data.PeekNeeds
 import com.folio.launcher.data.PeekText
+import com.folio.launcher.data.SessionSignal
 import com.folio.launcher.data.PeekTotalsText
 import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.SessionRules
@@ -505,18 +506,30 @@ fun SessionPeekCard(
                         Spacer(Modifier.height(18.dp))
                     }
 
-                    SectionLabel("LAST SAID")
-                    Spacer(Modifier.height(6.dp))
-                    // The three GETs are judged on their own: the asks above can be here while this
-                    // line says the message couldn't be read, and the other way round.
-                    if (peek.saidFailed) {
-                        Text("Couldn't read what it last said.", style = DocketSmallStyle, color = PrintMute)
-                    } else {
-                        Text(
-                            text = peek.said.ifEmpty { PeekText.NOTHING_SAID },
-                            style = DocketReadStyle,
-                            color = PrintInk,
-                        )
+                    val signal = peek.saidSignal.takeUnless { peek.loading || peek.failed || peek.saidFailed }
+                    when {
+                        signal is SessionSignal.Final -> PeekReport(signal)
+                        signal is SessionSignal.NeedsOwner && asks.isEmpty() && signal.questions.isNotEmpty() -> {
+                            SectionLabel("ASKS YOU")
+                            Spacer(Modifier.height(6.dp))
+                            signal.questions.forEachIndexed { index, question ->
+                                Text("${index + 1}. ${PeekText.plain(question)}", style = DocketReadStyle, color = PrintInk)
+                            }
+                        }
+                        else -> {
+                            SectionLabel("LAST SAID")
+                            Spacer(Modifier.height(6.dp))
+                            // A failed message read doesn't hide the asks above it.
+                            if (peek.saidFailed) {
+                                Text("Couldn't read what it last said.", style = DocketSmallStyle, color = PrintMute)
+                            } else {
+                                Text(
+                                    text = peek.said.ifEmpty { PeekText.NOTHING_SAID },
+                                    style = DocketReadStyle,
+                                    color = PrintInk,
+                                )
+                            }
+                        }
                     }
                     if (peek.loading) {
                         Spacer(Modifier.height(10.dp))

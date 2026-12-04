@@ -532,6 +532,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 said = messages?.let { PeekText.lastSaid(it) }.orEmpty(),
                 // Brief cb-1b: the same text before plain(), for the car board's "[code]" blocks.
                 saidMarkdown = messages?.let { PeekText.lastSaidMarkdown(it) }.orEmpty(),
+                saidSignal = messages?.let(PeekText::lastSaidSignal) ?: SessionSignal.None,
                 saidFailed = messages == null,
                 asks = (forms.orEmpty() + permissions.orEmpty()).take(MAX_PEEK_ASKS),
                 asksFailed = forms == null || permissions == null,
@@ -1110,12 +1111,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             val attempted = read.copy(lastAttempt = tickIndex)
             saveFrontTask(attempted)
             val messages = readTaskRows("/api/session/${task.id}/message?$LAST_ASSISTANT") ?: continue
-            val text = parseMessageRows(messages).firstOrNull { it.type.equals("assistant", ignoreCase = true) }
-                ?.parts.orEmpty().filter { it.type.equals("text", ignoreCase = true) }
-                .joinToString("\n") { it.text }
             saveFrontTask(attempted.copy(
                 readStamp = read.stamp,
-                task = task.copy(signal = SessionProtocol.parse(text)),
+                task = task.copy(signal = PeekText.lastSaidSignal(parseMessageRows(messages))),
                 lastGoodTask = null,
             ))
         }

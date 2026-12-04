@@ -79,6 +79,8 @@ import com.folio.launcher.data.PeekFingerprint
 import com.folio.launcher.data.PeekNeeds
 import com.folio.launcher.data.PeekText
 import com.folio.launcher.data.PeekTextChunk
+import com.folio.launcher.data.ReportDone
+import com.folio.launcher.data.SessionSignal
 import com.folio.launcher.data.peekFieldIdentity
 import com.folio.launcher.ui.DocketAskTitleStyle
 import com.folio.launcher.ui.DocketButtonStyle
@@ -86,6 +88,7 @@ import com.folio.launcher.ui.DocketLabelStyle
 import com.folio.launcher.ui.DocketMetaStyle
 import com.folio.launcher.ui.DocketMonoStyle
 import com.folio.launcher.ui.DocketOptionStyle
+import com.folio.launcher.ui.DocketReadStyle
 import com.folio.launcher.ui.DocketSmallStyle
 import com.folio.launcher.ui.PassOrange
 import com.folio.launcher.ui.PrintInk
@@ -1166,6 +1169,28 @@ internal fun DocketTicked(
 }
 
 /** One ask's block, capped by the pure shaping: a whole diff can't fill the sheet. */
+@Composable
+internal fun PeekReport(report: SessionSignal.Final) {
+    val done = when (val outcome = report.done) {
+        ReportDone.Yes -> "yes"
+        is ReportDone.No -> if (outcome.reason.isBlank()) "no" else "no, ${outcome.reason}"
+        ReportDone.Unknown -> null
+    }
+    SectionLabel("REPORT")
+    for ((label, value) in listOf(
+        "Your step" to report.yourStep,
+        "Done" to done,
+        "Reach it" to report.reachIt,
+        "Deployed" to report.deployed,
+    )) {
+        if (value.isNullOrBlank()) continue
+        val plain = PeekText.plain(PeekText.clip(value, PeekText.MAX_SAID_MARKDOWN_CHARS)).replace("**", "")
+        if (plain.isBlank()) continue
+        Spacer(Modifier.height(6.dp))
+        Text("$label: ${PeekText.clip(plain, 300)}", style = DocketReadStyle, color = PrintInk)
+    }
+}
+
 @Composable
 private fun CappedBlock(chunk: PeekTextChunk, style: TextStyle, color: Color) {
     Text(chunk.text, style = style, color = color)

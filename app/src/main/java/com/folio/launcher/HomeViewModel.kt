@@ -1716,6 +1716,7 @@ class HomeViewModel(
                                 project = data.project,
                                 said = data.said,
                                 saidMarkdown = data.saidMarkdown,
+                                saidSignal = data.saidSignal,
                                 saidFailed = data.saidFailed,
                                 asks = if (relayedAsk == null) data.asks else data.asks.filter { it.id == relayedAsk },
                                 asksFailed = data.asksFailed,

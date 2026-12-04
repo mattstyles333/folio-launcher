@@ -289,7 +289,7 @@ object SessionRules {
                 val ask = pending[row.id]
                 val owner = tasks.asSequence()
                     .filter { (task, entry) ->
-                        task.signal is SessionSignal.NeedsOwner && entry.state == SessionState.NeedsYou &&
+                        !task.awaitingSignal && task.signal is SessionSignal.NeedsOwner && entry.state == SessionState.NeedsYou &&
                             entry.openId == task.id && pending[task.id] == null
                     }
                     .minWithOrNull(compareBy({ it.first.idleMs ?: Long.MAX_VALUE }, { it.first.id }))
