@@ -288,6 +288,7 @@ class HomeViewModel(
      * finish it never showed can never be marked read through it.
      */
     private var peekSeen: PeekSeen? = null
+    private var peekRelayedAskId: String? = null
 
     /** One card's finished run: which card, and the pair [markSeen] takes. */
     private data class PeekSeen(val token: Long, val rootId: String, val finishedMs: Long)
@@ -301,11 +302,11 @@ class HomeViewModel(
     )
 
     /**
-     * The row ids that have already buzzed in this process, and when each was last on a board as
+     * The row and destination pairs that have buzzed, and when each was last on a board as
      * NeedsYou (elapsedRealtime). One that stops needing you is forgotten only after [BUZZ_GRACE_MS]
      * without a NeedsYou board (brief folio-7c): a flicker to Working and back must not buzz again.
      */
-    private val buzzed = HashMap<String, Long>()
+    private val buzzed = HashMap<Pair<String, String>, Long>()
 
     private var started = false
 
@@ -1305,6 +1306,7 @@ class HomeViewModel(
         // The run this card is about (brief sh-1f note 8): the finish the board showed at the tap,
         // never whatever finishes while the card is open.
         peekSeen = session.finishedMs?.let { PeekSeen(token, session.rootId, it) }
+        peekRelayedAskId = session.relayedAskId
         if (session.stepLine != null) markPeekSeen(token)
         extra.update {
             it.copy(
@@ -1335,6 +1337,7 @@ class HomeViewModel(
         peekTotalsJob?.cancel()
         peekTotalsJob = null
         peekSeen = null
+        peekRelayedAskId = null
         extra.update { if (it.peek == null) it else it.copy(peek = null) }
     }
 
@@ -1656,6 +1659,8 @@ class HomeViewModel(
     /** One peek read, applied only if the card is still the one it was for. Nothing throws into Home. */
     private suspend fun refreshPeek() {
         val opened = extra.value.peek ?: return
+        // A restored cross-session card has no live ask binding yet.
+        if (opened.rootId != opened.openId && extra.value.openCode == null) return
         val prefs = try {
             prefsStore.data.first()
         } catch (e: CancellationException) {
@@ -1696,6 +1701,11 @@ class HomeViewModel(
         when (fetch.link) {
             OpenCodeLink.Ok -> {
                 val data = fetch.data ?: return
+                val relayedAsk = peekRelayedAskId
+                if (relayedAsk != null && !data.asksFailed && data.asks.none { it.id == relayedAsk }) {
+                    closePeek()
+                    return
+                }
                 extra.update {
                     val peek = it.peek
                     if (peek == null || peek.token != opened.token) {
@@ -1707,7 +1717,7 @@ class HomeViewModel(
                                 said = data.said,
                                 saidMarkdown = data.saidMarkdown,
                                 saidFailed = data.saidFailed,
-                                asks = data.asks,
+                                asks = if (relayedAsk == null) data.asks else data.asks.filter { it.id == relayedAsk },
                                 asksFailed = data.asksFailed,
                                 readAtMs = System.currentTimeMillis(),
                                 loading = false,
@@ -1739,11 +1749,16 @@ class HomeViewModel(
 
     /**
      * The card's header follows the board while it is open (a row answered at the desk moves on, and
-     * its asks are no longer drawn). A row that left the board keeps its last header.
+     * its asks are no longer drawn). Close a card if its row or ask destination has moved.
      */
     private fun syncPeekHeader(board: SessionBoard) {
         val current = extra.value.peek ?: return
-        val row = board.all.firstOrNull { it.rootId == current.rootId && it.openId == current.openId } ?: return
+        val row = board.all.firstOrNull { it.rootId == current.rootId && it.openId == current.openId }
+        if (row == null || (peekRelayedAskId != null && peekRelayedAskId != row.relayedAskId)) {
+            closePeek()
+            return
+        }
+        peekRelayedAskId = row.relayedAskId
         extra.update {
             val peek = it.peek
             if (peek == null || peek.token != current.token) {
@@ -1762,7 +1777,7 @@ class HomeViewModel(
     }
 
     /**
-     * Brief folio-7, behaviour 1, with folio-7c's grace: a board row that needs you, whose row id
+     * Brief folio-7, behaviour 1, with folio-7c's grace: a board row whose (row id, open id) pair
      * hasn't buzzed in this process, buzzes once. One buzz per board update at most, never for
      * Working/Failed/Done, never while Opagent is stopped. A row that stops needing you is
      * forgotten only after [BUZZ_GRACE_MS] of board updates without a NeedsYou row for it, so a
@@ -1772,7 +1787,7 @@ class HomeViewModel(
     private fun noteBuzz(board: SessionBoard) {
         if (!started) return
         val now = SystemClock.elapsedRealtime()
-        val needing = board.all.filter { it.state == SessionState.NeedsYou }.map { it.rootId }
+        val needing = board.sessions.filter { it.state == SessionState.NeedsYou }.map { it.rootId to it.openId }
         val fresh = needing.firstOrNull { it !in buzzed }
         // Still waiting: its memory is kept fresh, so the grace counts from its last NeedsYou board.
         for (id in needing) if (id in buzzed) buzzed[id] = now

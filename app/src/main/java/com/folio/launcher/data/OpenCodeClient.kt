@@ -1061,8 +1061,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             rootsFull = rootsFull,
             todos = todos,
             frontTasks = frontTasks.filterKeys { it !in retryFrontRoots }.values
-                .filterNot { reads -> reads.any { it.readStamp != it.stamp && it.lastAttempt != null } }
-                .flatten().map { it.task },
+                .flatten().map { read ->
+                    if (read.readStamp == read.stamp) read.task
+                    else (read.lastGoodTask ?: read.task).copy(awaitingSignal = true)
+                },
             seen = seen,
             baselineMs = baselineMs,
         )
@@ -1087,18 +1089,23 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     private suspend fun readFrontTasks(tickIndex: Int) {
-        var remaining = FRONT_TASK_GETS_MAX
+        var remaining = FRONT_TASK_GETS_MAX - readFrontText(tickIndex, FRONT_TASK_GETS_MAX)
         val retries = retryFrontRoots.toList()
         for (rootId in pendingFrontRoots.toList().take(remaining)) {
             remaining--
             readFrontChildren(rootId)
         }
 
-        val unread = frontTasks.filterKeys { it !in retryFrontRoots }.values.flatten()
-            .filter { it.readStamp != it.stamp }
+        remaining -= readFrontText(tickIndex, remaining)
+        for (rootId in retries.take(remaining)) readFrontChildren(rootId)
+    }
+
+    private suspend fun readFrontText(tickIndex: Int, budget: Int): Int {
+        val unread = frontTasks.values.flatten()
+            .filter { it.readStamp != it.stamp && it.lastAttempt != tickIndex }
             .sortedWith(compareBy<FrontTaskRead> { it.lastAttempt }.thenBy { it.stamp })
-        for (read in unread.take(remaining)) {
-            remaining--
+            .take(budget)
+        for (read in unread) {
             val task = read.task
             val attempted = read.copy(lastAttempt = tickIndex)
             saveFrontTask(attempted)
@@ -1106,9 +1113,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             val text = parseMessageRows(messages).firstOrNull { it.type.equals("assistant", ignoreCase = true) }
                 ?.parts.orEmpty().filter { it.type.equals("text", ignoreCase = true) }
                 .joinToString("\n") { it.text }
-            saveFrontTask(attempted.copy(readStamp = read.stamp, task = task.copy(signal = SessionProtocol.parse(text))))
+            saveFrontTask(attempted.copy(
+                readStamp = read.stamp,
+                task = task.copy(signal = SessionProtocol.parse(text)),
+                lastGoodTask = null,
+            ))
         }
-        for (rootId in retries.take(remaining)) readFrontChildren(rootId)
+        return unread.size
     }
 
     private suspend fun readFrontChildren(rootId: String) {
@@ -1141,6 +1152,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             stamp = stamp,
             readStamp = previous?.readStamp,
             lastAttempt = previous?.takeIf { it.stamp == stamp }?.lastAttempt,
+            lastGoodTask = previous?.let { if (it.readStamp == it.stamp) it.task else it.lastGoodTask },
             task = FrontTask(
                 id = child.id,
                 rootId = rootId,
@@ -1151,7 +1163,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 updatedMs = updated,
                 costUsd = child.cost,
                 tokensTotal = child.tokens?.total(),
-                signal = previous?.takeIf { it.readStamp == stamp }?.task?.signal ?: SessionSignal.None,
+                signal = if (previous?.readStamp == stamp) previous.task.signal else SessionSignal.None,
                 viewedMs = child.time?.viewed,
             ),
         )
@@ -1955,6 +1967,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         val readStamp: Long?,
         val lastAttempt: Int?,
         val task: FrontTask,
+        val lastGoodTask: FrontTask?,
     )
 
     companion object {

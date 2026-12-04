@@ -74,6 +74,8 @@ data class BoardSession(
     /** Short protocol lines shown in place of the project or ask text. */
     val nowLine: String? = null,
     val stepLine: String? = null,
+    /** The specific front ask this task's card is allowed to show. Live boards only. */
+    val relayedAskId: String? = null,
 )
 
 /** One `todowrite` call's progress: [done] counts completed, [total] excludes cancelled (brief ind-1). */
@@ -106,6 +108,7 @@ data class FrontTask(
     val tokensTotal: Long?,
     val signal: SessionSignal,
     val viewedMs: Long? = null,
+    val awaitingSignal: Boolean = false,
 )
 
 /** Rows in board order, and when they were read (elapsedRealtime). */
@@ -267,6 +270,7 @@ object SessionRules {
         }
 
         val tasksByRoot = frontTasks.distinctBy { it.id }.groupBy { it.rootId }
+            .filterValues { tasks -> tasks.none { it.awaitingSignal && it.signal == SessionSignal.None } }
         val taskParents = parents + jobs.associate { it.childId to it.parentId } +
             frontTasks.associate { it.id to it.rootId }
         val all = ArrayList<BoardSession>()
@@ -276,17 +280,23 @@ object SessionRules {
             if ((row.archivedMs ?: 0L) > 0L) continue // Rule 6: archived roots are never on the board.
             val tasks = tasksByRoot[row.id].orEmpty().mapNotNull { task ->
                 val descendants = actuallyRunning.count { it != task.id && underTask(it, task.id, taskParents) }
-                val taskRow = taskRow(task, projectOf(row), task.id in seeds, descendants, nowMs)
+                val localAsk = asker(task.id, pending.keys.filter { underTask(it, task.id, taskParents) }, pending)
+                val taskRow = taskRow(task, projectOf(row), task.id in seeds, descendants, localAsk, nowMs)
                     ?: return@mapNotNull null
                 visibleRow(taskRow, nowMs, seen, baselineMs)?.let { task to it }
             }
             if (tasks.isNotEmpty()) {
                 val ask = pending[row.id]
                 val owner = tasks.asSequence()
-                    .filter { (task, entry) -> task.signal is SessionSignal.NeedsOwner && entry.state == SessionState.NeedsYou }
+                    .filter { (task, entry) ->
+                        task.signal is SessionSignal.NeedsOwner && entry.state == SessionState.NeedsYou &&
+                            entry.openId == task.id && pending[task.id] == null
+                    }
                     .minWithOrNull(compareBy({ it.first.idleMs ?: Long.MAX_VALUE }, { it.first.id }))
                 for ((task, entry) in tasks) {
-                    val shown = if (ask != null && task.id == owner?.first?.id) entry.copy(openId = row.id) else entry
+                    val shown = if (ask != null && task.id == owner?.first?.id) {
+                        entry.copy(openId = row.id, relayedAskId = ask.askId)
+                    } else entry
                     all += shown
                     val age = ageMs(nowMs, shown.sinceMs)
                     if (when (shown.state) {
@@ -405,11 +415,21 @@ object SessionRules {
         project: String?,
         active: Boolean,
         descendants: Int,
+        localAsk: Pair<String, PendingAsk>?,
         nowMs: Long,
     ): BoardSession? {
         val signal = task.signal
         val idle = task.idleMs
         val started = task.busyMs ?: task.updatedMs
+        if (localAsk != null) {
+            val (id, ask) = localAsk
+            return BoardSession(
+                rootId = task.id, openId = id, title = rowLine(task.title) ?: UNTITLED,
+                state = SessionState.NeedsYou, project = project, sinceMs = started,
+                runningChildren = descendants, askKind = ask.kind, askHeadline = ask.headline,
+                askCount = ask.count, waitingSinceMs = ask.sinceMs.takeIf { it > 0L },
+            )
+        }
         val working = active || descendants > 0 ||
             (signal is SessionSignal.Running && idle != null && ageMs(nowMs, idle) < RUNNING_SIGNAL_MS)
         val step = (signal as? SessionSignal.Final)?.let { report ->
