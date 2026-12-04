@@ -88,7 +88,6 @@ import com.folio.launcher.ui.DocketLabelStyle
 import com.folio.launcher.ui.DocketMetaStyle
 import com.folio.launcher.ui.DocketMonoStyle
 import com.folio.launcher.ui.DocketOptionStyle
-import com.folio.launcher.ui.DocketReadStyle
 import com.folio.launcher.ui.DocketSmallStyle
 import com.folio.launcher.ui.PassOrange
 import com.folio.launcher.ui.PrintInk
@@ -1168,29 +1167,26 @@ internal fun DocketTicked(
     )
 }
 
-/** One ask's block, capped by the pure shaping: a whole diff can't fill the sheet. */
-@Composable
-internal fun PeekReport(report: SessionSignal.Final) {
+/** Shape the rows first so the docket can use LAST SAID when none are displayable. */
+internal fun peekReportLines(report: SessionSignal.Final): List<String> {
     val done = when (val outcome = report.done) {
         ReportDone.Yes -> "yes"
         is ReportDone.No -> if (outcome.reason.isBlank()) "no" else "no, ${outcome.reason}"
         ReportDone.Unknown -> null
     }
-    SectionLabel("REPORT")
-    for ((label, value) in listOf(
+    return listOf(
         "Your step" to report.yourStep,
         "Done" to done,
         "Reach it" to report.reachIt,
         "Deployed" to report.deployed,
-    )) {
-        if (value.isNullOrBlank()) continue
+    ).mapNotNull { (label, value) ->
+        if (value.isNullOrBlank()) return@mapNotNull null
         val plain = PeekText.plain(PeekText.clip(value, PeekText.MAX_SAID_MARKDOWN_CHARS)).replace("**", "")
-        if (plain.isBlank()) continue
-        Spacer(Modifier.height(6.dp))
-        Text("$label: ${PeekText.clip(plain, 300)}", style = DocketReadStyle, color = PrintInk)
+        if (plain.isBlank()) null else "$label: ${PeekText.clip(plain, 300)}"
     }
 }
 
+/** One ask's block, capped by the pure shaping: a whole diff can't fill the sheet. */
 @Composable
 private fun CappedBlock(chunk: PeekTextChunk, style: TextStyle, color: Color) {
     Text(chunk.text, style = style, color = color)

@@ -507,8 +507,15 @@ fun SessionPeekCard(
                     }
 
                     val signal = peek.saidSignal.takeUnless { peek.loading || peek.failed || peek.saidFailed }
+                    val reportLines = (signal as? SessionSignal.Final)?.let(::peekReportLines).orEmpty()
                     when {
-                        signal is SessionSignal.Final -> PeekReport(signal)
+                        reportLines.isNotEmpty() -> {
+                            SectionLabel("REPORT")
+                            reportLines.forEach { line ->
+                                Spacer(Modifier.height(6.dp))
+                                Text(line, style = DocketReadStyle, color = PrintInk)
+                            }
+                        }
                         signal is SessionSignal.NeedsOwner && asks.isEmpty() && signal.questions.isNotEmpty() -> {
                             SectionLabel("ASKS YOU")
                             Spacer(Modifier.height(6.dp))
