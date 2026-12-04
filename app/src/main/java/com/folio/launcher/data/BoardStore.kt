@@ -174,6 +174,8 @@ class BoardStore(context: Context) {
             put("finishedMs", finishedMs ?: JSONObject.NULL)
             put("unread", unread)
             put("viewedMs", viewedMs ?: JSONObject.NULL)
+            nowLine?.let { put("nowLine", it) }
+            stepLine?.let { put("stepLine", it) }
         }
 
         private fun JSONObject.toSession(): BoardSession =
@@ -193,6 +195,8 @@ class BoardStore(context: Context) {
                 finishedMs = longOrNull("finishedMs"),
                 unread = getBoolean("unread"),
                 viewedMs = longOrNull("viewedMs"),
+                nowLine = stringOrNull("nowLine"),
+                stepLine = stringOrNull("stepLine"),
             )
 
         private fun JSONObject.stringOrNull(name: String): String? =

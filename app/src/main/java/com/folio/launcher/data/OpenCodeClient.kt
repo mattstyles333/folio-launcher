@@ -240,6 +240,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** Only the selected front roots and their selected children from the last roots pass. */
     private val frontTasks = mutableMapOf<String, List<FrontTaskRead>>()
     private val pendingFrontRoots = linkedSetOf<String>()
+    private val retryFrontRoots = linkedSetOf<String>()
     private val taskHttp by lazy {
         OkHttpClient.Builder()
             .followRedirects(false)
@@ -326,13 +327,18 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * settlement comes back in [SessionFetch.askTimes]. Every outcome is a value; nothing throws
      * out of here but cancellation, and an address or password not set makes no request at all.
      */
-    suspend fun fetch(knownAskTimes: Map<String, Long> = emptyMap()): SessionFetch = withContext(Dispatchers.IO) {
+    suspend fun fetch(
+        knownAskTimes: Map<String, Long> = emptyMap(),
+        seen: Map<String, Long> = emptyMap(),
+        // Without the phone's baseline, retain potentially unread finishes for the caller's groups.
+        baselineMs: Long = 1L,
+    ): SessionFetch = withContext(Dispatchers.IO) {
         if (base.isEmpty() || password.isEmpty()) {
             lastLink = OpenCodeLink.NotSet
             return@withContext SessionFetch(OpenCodeLink.NotSet, null)
         }
         val outcome = try {
-            tick(knownAskTimes)
+            tick(knownAskTimes, seen, baselineMs)
         } catch (e: CancellationException) {
             // Opagent stopped, or a new poll replaced this one: not a failure, and nothing to report.
             throw e
@@ -446,7 +452,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     suspend fun summaryOnce(): String? = withContext(Dispatchers.IO) {
         if (base.isEmpty() || password.isEmpty()) return@withContext null
         try {
-            tick(emptyMap()).board?.summary
+            tick(emptyMap(), emptyMap(), baselineMs = 0L).board?.summary
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -800,7 +806,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
     }
 
-    private suspend fun tick(knownAskTimes: Map<String, Long>): SessionFetch {
+    private suspend fun tick(knownAskTimes: Map<String, Long>, seen: Map<String, Long>, baselineMs: Long): SessionFetch {
         val index = reads
         reads++
         lastFail = null
@@ -1040,6 +1046,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             askId.isNotEmpty() && ms > 0L &&
                 (askId in pendingAskIds || SessionRules.ageMs(nowMs, ms) < SessionRules.SEEN_KEEP_MS)
         }
+        if (refreshRoots) queueFrontRoots(nowMs)
+        if (pendingFrontRoots.isNotEmpty() || retryFrontRoots.isNotEmpty() || frontTasks.isNotEmpty()) {
+            withTimeoutOrNull(FRONT_TASK_DEADLINE_MS) { readFrontTasks(index) }
+        }
         val board = SessionRules.board(
             rows = rows,
             activeIds = activeIds,
@@ -1050,14 +1060,15 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             fetchedAtElapsedMs = SystemClock.elapsedRealtime(),
             rootsFull = rootsFull,
             todos = todos,
+            frontTasks = frontTasks.filterKeys { it !in retryFrontRoots }.values
+                .filterNot { reads -> reads.any { it.readStamp != it.stamp && it.lastAttempt != null } }
+                .flatten().map { it.task },
+            seen = seen,
+            baselineMs = baselineMs,
         )
-        if (refreshRoots) queueFrontRoots(nowMs)
-        if (pendingFrontRoots.isNotEmpty() || frontTasks.isNotEmpty()) {
-            withTimeoutOrNull(FRONT_TASK_DEADLINE_MS) { readFrontTasks(index) }
-        }
         return SessionFetch(
             OpenCodeLink.Ok,
-            board.copy(frontTasks = frontTasks.values.flatten().map { it.task }),
+            board,
             askTimes = if (stored == knownAskTimes) null else stored,
         )
     }
@@ -1070,34 +1081,24 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             .take(FRONT_ROOTS_MAX)
             .map { it.id }.toSet()
         frontTasks.keys.retainAll(selected)
+        retryFrontRoots.retainAll(selected)
         pendingFrontRoots.retainAll(selected)
-        pendingFrontRoots.addAll(selected)
+        pendingFrontRoots.addAll(selected - retryFrontRoots)
     }
 
     private suspend fun readFrontTasks(tickIndex: Int) {
         var remaining = FRONT_TASK_GETS_MAX
-        for (rootId in pendingFrontRoots.toList()) {
-            if (remaining == 0) return
+        val retries = retryFrontRoots.toList()
+        for (rootId in pendingFrontRoots.toList().take(remaining)) {
             remaining--
-            // Move an attempted root to the back so a deadline can't starve the next root.
-            pendingFrontRoots.remove(rootId)
-            pendingFrontRoots.add(rootId)
-            val children = readTaskRows("/api/session?parentID=$rootId&order=desc") ?: continue
-            val byId = frontTasks[rootId].orEmpty().associateBy { it.task.id }
-            frontTasks[rootId] = parseSessionRows(children).asSequence()
-                .filter { it.parentID == rootId &&
-                    (it.agent == "ultra" || it.title.orEmpty().endsWith(ULTRA_TITLE_SUFFIX)) }
-                .distinctBy { it.id }
-                .sortedByDescending { it.time?.updated ?: 0L }
-                .take(FRONT_TASKS_MAX)
-                .map { child -> frontTask(rootId, child, byId[child.id]) }
-                .toList()
-            pendingFrontRoots.remove(rootId)
+            readFrontChildren(rootId)
         }
 
-        val unread = frontTasks.values.flatten().filter { it.readStamp != it.stamp }
+        val unread = frontTasks.filterKeys { it !in retryFrontRoots }.values.flatten()
+            .filter { it.readStamp != it.stamp }
             .sortedWith(compareBy<FrontTaskRead> { it.lastAttempt }.thenBy { it.stamp })
         for (read in unread.take(remaining)) {
+            remaining--
             val task = read.task
             val attempted = read.copy(lastAttempt = tickIndex)
             saveFrontTask(attempted)
@@ -1107,6 +1108,25 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 .joinToString("\n") { it.text }
             saveFrontTask(attempted.copy(readStamp = read.stamp, task = task.copy(signal = SessionProtocol.parse(text))))
         }
+        for (rootId in retries.take(remaining)) readFrontChildren(rootId)
+    }
+
+    private suspend fun readFrontChildren(rootId: String) {
+        pendingFrontRoots.remove(rootId)
+        // Queue behind pending text even if cancellation interrupts the GET.
+        retryFrontRoots.remove(rootId)
+        retryFrontRoots.add(rootId)
+        val children = readTaskRows("/api/session?parentID=$rootId&order=desc") ?: return
+        val byId = frontTasks[rootId].orEmpty().associateBy { it.task.id }
+        frontTasks[rootId] = parseSessionRows(children).asSequence()
+            .filter { it.parentID == rootId && (it.time?.archived ?: 0L) <= 0L &&
+                (it.agent == "ultra" || it.title.orEmpty().endsWith(ULTRA_TITLE_SUFFIX)) }
+            .distinctBy { it.id }
+            .sortedByDescending { it.time?.updated ?: 0L }
+            .take(FRONT_TASKS_MAX)
+            .map { child -> frontTask(rootId, child, byId[child.id]) }
+            .toList()
+        retryFrontRoots.remove(rootId)
     }
 
     private fun saveFrontTask(read: FrontTaskRead) {
@@ -1131,7 +1151,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 updatedMs = updated,
                 costUsd = child.cost,
                 tokensTotal = child.tokens?.total(),
-                signal = previous?.task?.signal ?: SessionSignal.None,
+                signal = previous?.takeIf { it.readStamp == stamp }?.task?.signal ?: SessionSignal.None,
+                viewedMs = child.time?.viewed,
             ),
         )
     }

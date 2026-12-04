@@ -73,6 +73,10 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   row heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
   under the clock one counts line, then waiting (orange-edged tickets, oldest first), running (rows
   with a teal progress line), finished (compact rows), and home never scrolls.
+- Front shows each Ultra task as its own row. A running task's short status replaces the project
+  label when present; a report that leaves an owner step or says it is not done gets an orange
+  ticket until opened or 24 hours old. A front question opens from the oldest waiting task, or
+  from a separate front ticket when no task is asking.
 - A running row's line under it is its progress, in one teal (`PassRun`, `ui/Theme.kt`) and only
   that: with a to-do list it is a determinate fill from the left (`done/total` before the timer,
   11 sp PrintMute), growing over 400 ms and snapping back when it shrinks, its leading edge a 12 dp

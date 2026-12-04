@@ -40,11 +40,17 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   Settings form saves a pair OpenCode accepts; any other failure keeps the last board, however long,
   until a read answers, a 401, or a change of server or password (brief folio-off-2).
 - A board row that starts needing you buzzes once per process while Opagent is showing
-  (`HomeViewModel.noteBuzz`), never twice for the same session until it stops needing you and asks
+  (`HomeViewModel.noteBuzz`), never twice for the same row until it stops needing you and asks
   again.
+- The board uses each front root's direct Ultra tasks when available, rolling running descendants
+  up to the task. A `running:` line can keep an idle task working for up to an hour. A pending
+  front ask opens from only the first task to go idle among those asking; other tasks open their
+  own sessions. Failed task reads fall back to the normal root row. These reads share a bounded
+  budget, with failed children reads retried after pending text reads.
 - `data/BoardStore.kt` keeps the last good board in `filesDir` (`board.json`: schema, the server's
   normalised URL, the read's wall clock, the home style, the rail rows and the pass's three groups,
-  never a password). The ViewModel loads it synchronously at init alongside one read of the prefs, so
+  including optional task status and owner-step lines, never a password). The ViewModel loads it
+  synchronously at init alongside one read of the prefs, so
   the first frame is this server's board in the current style, and writes it atomically through one
   serial writer off the main thread after a read that changed the board or moved the clock 5+
   minutes; a 401, a damaged file, or a change of server or password deletes it (a save older than
