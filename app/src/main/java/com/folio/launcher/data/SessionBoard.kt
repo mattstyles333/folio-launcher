@@ -90,6 +90,20 @@ data class SessionGroups(
     val more: Boolean = false,
 )
 
+/** A direct Ultra child of a front root, independent of the currently emitted rows. */
+data class FrontTask(
+    val id: String,
+    val rootId: String,
+    val title: String,
+    val outcome: String?,
+    val busyMs: Long?,
+    val idleMs: Long?,
+    val updatedMs: Long,
+    val costUsd: Double?,
+    val tokensTotal: Long?,
+    val signal: SessionSignal,
+)
+
 /** Rows in board order, and when they were read (elapsedRealtime). */
 data class SessionBoard(
     val sessions: List<BoardSession>,
@@ -103,6 +117,8 @@ data class SessionBoard(
     val all: List<BoardSession> = emptyList(),
     /** The roots read came back full: there may be older sessions (brief sh-1). */
     val more: Boolean = false,
+    /** Front task data for a later board slice; not currently used to make rows. */
+    val frontTasks: List<FrontTask> = emptyList(),
 ) {
     /** "1 needs you · 3 working · 1 finished", or "Nothing running". */
     val summary: String get() = summaryOf(sessions)
@@ -131,6 +147,7 @@ data class SessionRow(
     val tokensTotal: Long? = null,
     /** The session's own cost in USD; null when the read didn't carry one. */
     val costUsd: Double? = null,
+    val agent: String? = null,
 )
 
 /** A running subagent job: [childId] runs under [parentId], since [startedMs] when the server said. */

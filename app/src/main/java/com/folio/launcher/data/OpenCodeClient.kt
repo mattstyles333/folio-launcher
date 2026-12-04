@@ -228,6 +228,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      */
     private val todoCache = HashMap<String, TodoRead>()
 
+    /** Only the selected front roots and their selected children from the last roots pass. */
+    private var frontTasks = emptyMap<String, List<FrontTaskRead>>()
+
     /** Where the last todo pass stopped in the sorted stale roots, the same round robin (brief ind-1). */
     private var todoCursor = 0
 
@@ -826,7 +829,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         // and again on the tick after one that didn't land, so a failed first read costs one GET
         // rather than a 30 s blind spell. The other ticks use the roots read before this one.
         val rows = LinkedHashMap<String, SessionRow>()
-        if (rootsDue || index % ROOTS_EVERY == 0) {
+        val refreshRoots = rootsDue || index % ROOTS_EVERY == 0
+        if (refreshRoots) {
             val fresh = LinkedHashMap<String, SessionRow>()
             val landed = fetchRoots()
             // A list that came back at the limit may have older sessions behind it (brief sh-1).
@@ -1019,22 +1023,96 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             askId.isNotEmpty() && ms > 0L &&
                 (askId in pendingAskIds || SessionRules.ageMs(nowMs, ms) < SessionRules.SEEN_KEEP_MS)
         }
+        val board = SessionRules.board(
+            rows = rows,
+            activeIds = activeIds,
+            jobs = jobs,
+            parents = parents,
+            pending = pending,
+            nowMs = nowMs,
+            fetchedAtElapsedMs = SystemClock.elapsedRealtime(),
+            rootsFull = rootsFull,
+            todos = todos,
+        )
+        if (refreshRoots) frontTasks = readFrontTasks(nowMs, gate)
         return SessionFetch(
             OpenCodeLink.Ok,
-            SessionRules.board(
-                rows = rows,
-                activeIds = activeIds,
-                jobs = jobs,
-                parents = parents,
-                pending = pending,
-                nowMs = nowMs,
-                fetchedAtElapsedMs = SystemClock.elapsedRealtime(),
-                rootsFull = rootsFull,
-                todos = todos,
-            ),
+            board.copy(frontTasks = frontTasks.values.flatten().map { it.task }),
             askTimes = if (stored == knownAskTimes) null else stored,
         )
     }
+
+    private suspend fun readFrontTasks(nowMs: Long, gate: Semaphore): Map<String, List<FrontTaskRead>> =
+        coroutineScope {
+            rootRows.values.asSequence()
+                .filter { it.agent == "front" && it.parentId == null && it.updatedMs > 0 &&
+                    nowMs - it.updatedMs < FRONT_ROOT_WINDOW_MS }
+                .sortedByDescending { it.updatedMs }
+                .take(FRONT_ROOTS_MAX)
+                .map { root ->
+                    async {
+                        val previous = frontTasks[root.id].orEmpty()
+                        val children = readOptionalRows("/api/session?parentID=${root.id}&order=desc", "sessions", gate)
+                        root.id to if (children == null) previous else {
+                            val byId = previous.associateBy { it.task.id }
+                            parseSessionRows(children).asSequence()
+                                .filter { it.parentID == root.id &&
+                                    (it.agent == "ultra" || it.title.orEmpty().endsWith(ULTRA_TITLE_SUFFIX)) }
+                                .distinctBy { it.id }
+                                .sortedByDescending { it.time?.updated ?: 0L }
+                                .take(FRONT_TASKS_MAX)
+                                .map { child -> async { readFrontTask(root.id, child, byId[child.id], gate) } }
+                                .toList().awaitAll()
+                        }
+                    }
+                }
+                .toList().awaitAll().toMap()
+        }
+
+    private suspend fun readFrontTask(
+        rootId: String,
+        child: SessionDto,
+        previous: FrontTaskRead?,
+        gate: Semaphore,
+    ): FrontTaskRead {
+        val updated = child.time?.updated ?: 0L
+        val stamp = child.time?.idle ?: updated
+        val fresh = if (previous?.stamp == stamp) null else {
+            readOptionalRows("/api/session/${child.id}/message?$LAST_ASSISTANT", "message", gate)?.let { rows ->
+                val text = parseMessageRows(rows).firstOrNull { it.type.equals("assistant", ignoreCase = true) }
+                    ?.parts.orEmpty().filter { it.type.equals("text", ignoreCase = true) }
+                    .joinToString("\n") { it.text }
+                SessionProtocol.parse(text)
+            }
+        }
+        return FrontTaskRead(
+            stamp = if (fresh != null) stamp else previous?.stamp,
+            task = FrontTask(
+                id = child.id,
+                rootId = rootId,
+                title = child.title.orEmpty().removeSuffix(ULTRA_TITLE_SUFFIX),
+                outcome = child.outcome,
+                busyMs = child.time?.busy,
+                idleMs = child.time?.idle,
+                updatedMs = updated,
+                costUsd = child.cost,
+                tokensTotal = child.tokens?.total(),
+                signal = fresh ?: previous?.task?.signal ?: SessionSignal.None,
+            ),
+        )
+    }
+
+    /** Optional reads don't alter the board's failure state, except for the usual auth refusal. */
+    private suspend fun readOptionalRows(path: String, label: String, gate: Semaphore): JsonArray? =
+        when (val reply = gate.withPermit { getQuiet(path, label) }) {
+            is Reply.Body -> try {
+                (json.parseToJsonElement(reply.text) as? JsonObject)?.get("data") as? JsonArray
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+            Reply.Unauthorized -> throw AuthFailure()
+            else -> null
+        }
 
     /**
      * Rule 1's fallback: the job map knows some parents, this client's cache the ones it looked up
@@ -1216,8 +1294,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /** One bad row (an explicit null, a wrong type) is dropped; the rest of the list is kept. */
-    private fun parseSessions(body: String): List<SessionDto> =
-        rowsOf(body).mapNotNull { row ->
+    private fun parseSessions(body: String): List<SessionDto> = parseSessionRows(rowsOf(body))
+
+    private fun parseSessionRows(rows: List<JsonElement>): List<SessionDto> =
+        rows.mapNotNull { row ->
             runCatching { json.decodeFromString<SessionDto>(row.toString()) }
                 .getOrNull()
                 ?.takeIf { it.id.isNotEmpty() }
@@ -1233,8 +1313,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * row. A value that isn't a string is read by `path`/`label`/`value`/`text` when it has one,
      * else that element is skipped and the rest of the row is kept. Nothing here throws.
      */
-    private fun parseMessages(body: String): List<PeekMessage> =
-        rowsOf(body).mapNotNull { row ->
+    private fun parseMessages(body: String): List<PeekMessage> = parseMessageRows(rowsOf(body))
+
+    private fun parseMessageRows(rows: List<JsonElement>): List<PeekMessage> =
+        rows.mapNotNull { row ->
             val message = row as? JsonObject ?: return@mapNotNull null
             val parts = (message["content"] as? JsonArray).orEmpty().mapNotNull { element ->
                 val part = element as? JsonObject ?: return@mapNotNull null
@@ -1792,6 +1874,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** A todo read's result and the session `time.updated` it was read at (brief ind-1). */
     private data class TodoRead(val updatedMs: Long, val progress: TodoProgress?)
 
+    /** A null stamp means there is no successful read to reuse. */
+    private data class FrontTaskRead(val stamp: Long?, val task: FrontTask)
+
     companion object {
         private const val AUTH_USER = "opencode"
         private const val RUNNING = "running"
@@ -1814,6 +1899,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
         private const val ROOTS = "/api/session?parentID=null&archived=false&order=desc&limit=40"
         private const val ROOTS_LIMIT = 40
+        private const val FRONT_ROOTS_MAX = 4
+        private const val FRONT_TASKS_MAX = 12
+        private const val FRONT_ROOT_WINDOW_MS = 24L * 60 * 60 * 1000
+        private const val ULTRA_TITLE_SUFFIX = " · ultra"
         private const val SESSION = "/api/session"
         private const val ACTIVE = "/api/session/active"
         private const val JOBS = "/api/experimental/job"
@@ -1894,6 +1983,7 @@ internal data class SessionDto(
     val cost: Double? = null,
     /** The session's own token counts (brief ind-1); null when the read didn't carry them. */
     val tokens: SessionTokensDto? = null,
+    val agent: String? = null,
 ) {
     fun toRow(): SessionRow? {
         if (id.isEmpty()) return null
@@ -1911,6 +2001,7 @@ internal data class SessionDto(
             archivedMs = time?.archived,
             tokensTotal = tokens?.total(),
             costUsd = cost,
+            agent = agent,
         )
     }
 }
@@ -1971,4 +2062,3 @@ internal data class JobTimeDto(val started: Long? = null)
 
 /** The card draws a few fields, whole; a form with more is cut here rather than at the layout. */
 private const val MAX_PEEK_FIELDS = 12
-
