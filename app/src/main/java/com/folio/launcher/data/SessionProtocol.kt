@@ -20,7 +20,7 @@ sealed interface ReportDone {
 
 /** Reads protocol lines only; fences are transparent, and ordinary Markdown is not interpreted. */
 object SessionProtocol {
-    private val questionPrefix = Regex("""^(?:\d+[.)]\s+|[-*]\s+)""")
+    private val questionPrefix = Regex("""^\d+[.)]\s+""")
     private val doneValue = Regex("""^(yes|no)\b(.*)$""", RegexOption.IGNORE_CASE)
     private val reportKeys = setOf("switches", "deployed", "reach it", "your step", "assumed", "slowest")
 
@@ -36,9 +36,15 @@ object SessionProtocol {
                     return SessionSignal.Running(value)
                 }
                 "needs-owner" -> {
-                    val questions = (listOf(value) + lines.drop(index + 1))
-                        .map { it.replaceFirst(questionPrefix, "").trim() }
-                        .filter(String::isNotEmpty)
+                    val questions = mutableListOf<String>()
+                    for (part in (listOf(value) + lines.drop(index + 1)).filter(String::isNotEmpty)) {
+                        val number = questionPrefix.find(part)
+                        if (number != null || questions.isEmpty()) {
+                            questions += part.substring(number?.value?.length ?: 0)
+                        } else {
+                            questions[questions.lastIndex] += " $part"
+                        }
+                    }
                     return SessionSignal.NeedsOwner(questions)
                 }
                 "done" -> report(value, lines, index + 1)?.let { return it }
