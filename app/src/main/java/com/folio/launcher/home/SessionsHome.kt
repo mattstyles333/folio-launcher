@@ -800,7 +800,7 @@ internal fun RunningRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            session.project?.let {
+            (session.nowLine ?: session.project)?.let {
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = it,
@@ -1035,6 +1035,7 @@ private fun TickedText(
 
 /** "2 questions · <headline>", "permission · <headline>", or "asking…" while it is not known. */
 private fun askLine(session: BoardSession): String {
+    session.stepLine?.let { return it }
     val headline = session.askHeadline
     val asked = when {
         headline.isNullOrBlank() -> "asking…"
@@ -1052,6 +1053,7 @@ private fun waitingDescription(session: BoardSession, readAtMs: Long): String {
         session.title,
         session.project,
         "needs you",
+        session.stepLine,
         waiting,
     )
 }
@@ -1061,7 +1063,7 @@ private fun runningDescription(session: BoardSession, readAtMs: Long): String {
     val agents = session.runningChildren
     return parts(
         session.title,
-        session.project,
+        session.nowLine ?: session.project,
         "running ${minutesWords(age)}",
         if (agents > 0) "$agents ${if (agents == 1) "agent" else "agents"}" else null,
         // The same progress the row draws, so a row read only by TalkBack says it too (brief ind-2).

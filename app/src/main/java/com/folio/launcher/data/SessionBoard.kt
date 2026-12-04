@@ -71,6 +71,11 @@ data class BoardSession(
     val todoDone: Int? = null,
     /** That call's total, cancelled excluded; null when none was read. */
     val todoTotal: Int? = null,
+    /** Short protocol lines shown in place of the project or ask text. */
+    val nowLine: String? = null,
+    val stepLine: String? = null,
+    /** The specific front ask this task's card is allowed to show. Live boards only. */
+    val relayedAskId: String? = null,
 )
 
 /** One `todowrite` call's progress: [done] counts completed, [total] excludes cancelled (brief ind-1). */
@@ -102,6 +107,8 @@ data class FrontTask(
     val costUsd: Double?,
     val tokensTotal: Long?,
     val signal: SessionSignal,
+    val viewedMs: Long? = null,
+    val awaitingSignal: Boolean = false,
 )
 
 /** Rows in board order, and when they were read (elapsedRealtime). */
@@ -117,8 +124,6 @@ data class SessionBoard(
     val all: List<BoardSession> = emptyList(),
     /** The roots read came back full: there may be older sessions (brief sh-1). */
     val more: Boolean = false,
-    /** Front task data for a later board slice; not currently used to make rows. */
-    val frontTasks: List<FrontTask> = emptyList(),
 ) {
     /** "1 needs you · 3 working · 1 finished", or "Nothing running". */
     val summary: String get() = summaryOf(sessions)
@@ -200,6 +205,7 @@ object SessionRules {
     private const val OUTCOME_SUCCEEDED = "succeeded"
     private const val OUTCOME_INTERRUPTED = "interrupted"
     private const val UNTITLED = "Untitled"
+    private const val RUNNING_SIGNAL_MS = 60L * 60 * 1000
 
     /** The rail's and the board's shared order: state first, then the newest. */
     private val BOARD_ORDER = compareBy<BoardSession> { it.state.ordinal }.thenByDescending { it.sinceMs }
@@ -224,6 +230,9 @@ object SessionRules {
         fetchedAtElapsedMs: Long = 0L,
         rootsFull: Boolean = false,
         todos: Map<String, TodoProgress> = emptyMap(),
+        frontTasks: List<FrontTask> = emptyList(),
+        seen: Map<String, Long> = emptyMap(),
+        baselineMs: Long = 0L,
     ): SessionBoard {
         // Rule 1: every active id and every running job walks up to its root. A chain with a hop
         // nobody knows, a loop, or more than MAX_HOPS is dropped, never guessed.
@@ -260,11 +269,55 @@ object SessionRules {
             runningUnder[root] = (runningUnder[root] ?: 0) + 1
         }
 
+        val tasksByRoot = frontTasks.distinctBy { it.id }.groupBy { it.rootId }
+            .filterValues { tasks -> tasks.none { it.awaitingSignal && it.signal == SessionSignal.None } }
+        val taskParents = parents + jobs.associate { it.childId to it.parentId } +
+            frontTasks.associate { it.id to it.rootId }
         val all = ArrayList<BoardSession>()
         val railRows = ArrayList<BoardSession>()
         for (row in rows.values) {
-            if (row.parentId != null) continue // The rows are roots.
+            if (row.parentId != null) continue
             if ((row.archivedMs ?: 0L) > 0L) continue // Rule 6: archived roots are never on the board.
+            val tasks = tasksByRoot[row.id].orEmpty().mapNotNull { task ->
+                val descendants = actuallyRunning.count { it != task.id && underTask(it, task.id, taskParents) }
+                val localAsk = asker(task.id, pending.keys.filter { underTask(it, task.id, taskParents) }, pending)
+                val taskRow = taskRow(task, projectOf(row), task.id in seeds, descendants, localAsk, nowMs)
+                    ?: return@mapNotNull null
+                visibleRow(taskRow, nowMs, seen, baselineMs)?.let { task to it }
+            }
+            if (tasks.isNotEmpty()) {
+                val ask = pending[row.id]
+                val owner = tasks.asSequence()
+                    .filter { (task, entry) ->
+                        task.signal is SessionSignal.NeedsOwner && entry.state == SessionState.NeedsYou &&
+                            entry.openId == task.id && pending[task.id] == null
+                    }
+                    .minWithOrNull(compareBy({ it.first.idleMs ?: Long.MAX_VALUE }, { it.first.id }))
+                for ((task, entry) in tasks) {
+                    val shown = if (ask != null && task.id == owner?.first?.id) {
+                        entry.copy(openId = row.id, relayedAskId = ask.askId)
+                    } else entry
+                    all += shown
+                    val age = ageMs(nowMs, shown.sinceMs)
+                    if (when (shown.state) {
+                            SessionState.Done -> age <= DONE_WINDOW_MS
+                            SessionState.Failed -> !wasSeen(shown, seen)
+                            else -> true
+                        }
+                    ) railRows += shown
+                }
+                if (ask != null && owner == null) {
+                    val ticket = BoardSession(
+                        rootId = row.id, openId = row.id, title = titleOf(row), state = SessionState.NeedsYou,
+                        sinceMs = row.busyMs ?: row.updatedMs, project = projectOf(row),
+                        askKind = ask.kind, askHeadline = ask.headline, askCount = ask.count,
+                        waitingSinceMs = ask.sinceMs.takeIf { it > 0L },
+                    )
+                    all += ticket
+                    railRows += ticket
+                }
+                continue
+            }
             val asked = working[row.id]
             val base: BoardSession
             if (asked != null) {
@@ -348,6 +401,99 @@ object SessionRules {
         )
     }
 
+    private fun underTask(id: String, taskId: String, parents: Map<String, String?>): Boolean {
+        var at = id
+        repeat(MAX_HOPS) {
+            at = parents[at] ?: return false
+            if (at == taskId) return true
+        }
+        return false
+    }
+
+    private fun taskRow(
+        task: FrontTask,
+        project: String?,
+        active: Boolean,
+        descendants: Int,
+        localAsk: Pair<String, PendingAsk>?,
+        nowMs: Long,
+    ): BoardSession? {
+        val signal = task.signal
+        val idle = task.idleMs
+        val started = task.busyMs ?: task.updatedMs
+        if (localAsk != null) {
+            val (id, ask) = localAsk
+            return BoardSession(
+                rootId = task.id, openId = id, title = rowLine(task.title) ?: UNTITLED,
+                state = SessionState.NeedsYou, project = project, sinceMs = started,
+                runningChildren = descendants, askKind = ask.kind, askHeadline = ask.headline,
+                askCount = ask.count, waitingSinceMs = ask.sinceMs.takeIf { it > 0L },
+            )
+        }
+        val working = active || descendants > 0 ||
+            (signal is SessionSignal.Running && idle != null && ageMs(nowMs, idle) < RUNNING_SIGNAL_MS)
+        val step = (signal as? SessionSignal.Final)?.let { report ->
+            report.yourStep?.takeIf { it.isNotBlank() }?.let { "Your step · $it" }
+                ?: (report.done as? ReportDone.No)?.let { "Not done · ${it.reason}" }
+        }
+        val questions = signal as? SessionSignal.NeedsOwner
+        val state = when {
+            working -> SessionState.Working
+            questions != null || (step != null && idle != null) -> SessionState.NeedsYou
+            idle == null -> return null
+            task.outcome == OUTCOME_FAILED -> SessionState.Failed
+            else -> SessionState.Done
+        }
+        val finished = if (!working && questions == null) idle else null
+        return BoardSession(
+            rootId = task.id, openId = task.id, title = rowLine(task.title) ?: UNTITLED,
+            state = state, project = project, sinceMs = finished ?: started,
+            runningChildren = descendants,
+            startedMs = started.takeIf { working }, finishedMs = finished,
+            waitingSinceMs = (idle ?: task.updatedMs).takeIf { state == SessionState.NeedsYou && it > 0L },
+            askKind = AskKind.Question.takeIf { !working && questions != null },
+            askHeadline = questions?.questions?.firstOrNull()?.takeUnless { working }?.let(::rowLine),
+            askCount = if (working) 0 else questions?.questions?.size ?: 0,
+            nowLine = (signal as? SessionSignal.Running)?.takeIf { working }?.line?.let(::rowLine),
+            stepLine = step?.takeIf { !working && finished != null }?.let(::rowLine),
+            tokensTotal = task.tokensTotal, costUsd = task.costUsd, viewedMs = task.viewedMs,
+        )
+    }
+
+    private val rowBreak = Regex("[\\r\\n\\u0085\\u2028\\u2029]+")
+    private fun rowLine(text: String): String? =
+        text.replace(rowBreak, " ").trim().take(ASK_HEADLINE_MAX).takeIf { it.isNotEmpty() }
+
+    private fun wasSeen(row: BoardSession, seen: Map<String, Long>): Boolean {
+        val finished = row.finishedMs ?: return false
+        return seen[row.rootId] == finished || row.viewedMs?.let { it >= finished } == true
+    }
+
+    private fun visibleRow(
+        row: BoardSession,
+        nowMs: Long,
+        seen: Map<String, Long>,
+        baselineMs: Long,
+    ): BoardSession? {
+        if (row.state == SessionState.Working || (row.state == SessionState.NeedsYou && row.stepLine == null)) {
+            return row
+        }
+        val finished = row.finishedMs ?: return null
+        val age = ageMs(nowMs, finished)
+        val read = wasSeen(row, seen)
+        if (row.stepLine != null && !read && age <= FAILED_WINDOW_MS) return row
+        val state = if (row.stepLine != null) SessionState.Done else row.state
+        val unread = baselineMs > 0L && finished >= baselineMs && !read
+        val window = when {
+            state == SessionState.Failed && !read -> FAILED_WINDOW_MS
+            unread -> UNREAD_WINDOW_MS
+            else -> READ_WINDOW_MS
+        }
+        return if (age > window) null else row.copy(
+            state = state, unread = unread, stepLine = null, waitingSinceMs = null,
+        )
+    }
+
     /**
      * The sessions home's three lists from one read (brief sh-1, behaviour 2 and amendment 4):
      * waiting oldest first, running longest first, finished failed then unread then read, newest
@@ -365,29 +511,12 @@ object SessionRules {
         val waiting = ArrayList<BoardSession>()
         val running = ArrayList<BoardSession>()
         val finished = ArrayList<BoardSession>()
-        for (session in sessions) {
+        for (entry in sessions) {
+            val session = visibleRow(entry, nowMs, seen, baselineMs) ?: continue
             when (session.state) {
                 SessionState.NeedsYou -> waiting += session
                 SessionState.Working -> running += session
-                SessionState.Done, SessionState.Failed -> {
-                    val finishedMs = session.finishedMs ?: continue
-                    // Amendment 3: finished after the baseline, not seen here, and not opened
-                    // elsewhere (the server's viewed is at or past the finish).
-                    val afterBaseline = baselineMs > 0L && finishedMs >= baselineMs
-                    val seenHere = seen[session.rootId] == finishedMs
-                    val seenElsewhere = session.viewedMs?.let { it >= finishedMs } == true
-                    val seen = seenHere || seenElsewhere
-                    val unread = afterBaseline && !seen
-                    // Brief sh-1f note 7: a failed row keeps its 24 hours until it is actually seen
-                    // (here or elsewhere); the baseline only stops it counting as unread.
-                    val window = when {
-                        session.state == SessionState.Failed -> if (seen) READ_WINDOW_MS else FAILED_WINDOW_MS
-                        unread -> UNREAD_WINDOW_MS
-                        else -> READ_WINDOW_MS
-                    }
-                    if (ageMs(nowMs, finishedMs) > window) continue
-                    finished += session.copy(unread = unread)
-                }
+                SessionState.Done, SessionState.Failed -> finished += session
             }
         }
         // Brief sh-1g note A: a waiting row with no known time sorts after the ones with one
