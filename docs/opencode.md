@@ -57,9 +57,12 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
   that change is dropped), and a board under another server, or under a schema this build doesn't
   know, is ignored (brief fl-1/fl-1b).
 - A tap on the rail opens that session's docket instead: a bottom sheet in the pass's look over the
-  dimmed home, LAST SAID holding the newest assistant message (markdown as plain text, about 1,200
-  characters) and, when the row needs you, ASKS above it holding the pending question form or
-  permission, the three GETs again every 5 s only while the sheet is open.
+  dimmed home. REPORT replaces LAST SAID when the newest assistant message contains a recognised
+  Report: Your step, Done, Reach it and Deployed, when present, as plain text (up to 300 characters
+  each). ASKS YOU shows numbered questions from a needs-owner message if no form is shown.
+  Otherwise LAST SAID shows the message as plain text (about 1,200 characters). Pending question
+  forms and permissions still appear above this section under ASKS when the row needs you. The
+  three GETs repeat every 5 s only while the sheet is open.
 - A question is answered on the docket, field by field (a full-width row per option, a box for
   free text, Yes/No), Send enabled only when `PeekAnswer.build` would produce a valid answer; only
   string, multiselect and boolean fields are answered — a number, `external`, hidden or conditional

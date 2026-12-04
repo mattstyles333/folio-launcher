@@ -79,6 +79,8 @@ import com.folio.launcher.data.PeekFingerprint
 import com.folio.launcher.data.PeekNeeds
 import com.folio.launcher.data.PeekText
 import com.folio.launcher.data.PeekTextChunk
+import com.folio.launcher.data.ReportDone
+import com.folio.launcher.data.SessionSignal
 import com.folio.launcher.data.peekFieldIdentity
 import com.folio.launcher.ui.DocketAskTitleStyle
 import com.folio.launcher.ui.DocketButtonStyle
@@ -1163,6 +1165,25 @@ internal fun DocketTicked(
                 layout(result.size.width, result.size.height) { inner.place(0, 0) }
             },
     )
+}
+
+/** Shape the rows first so the docket can use LAST SAID when none are displayable. */
+internal fun peekReportLines(report: SessionSignal.Final): List<String> {
+    val done = when (val outcome = report.done) {
+        ReportDone.Yes -> "yes"
+        is ReportDone.No -> if (outcome.reason.isBlank()) "no" else "no, ${outcome.reason}"
+        ReportDone.Unknown -> null
+    }
+    return listOf(
+        "Your step" to report.yourStep,
+        "Done" to done,
+        "Reach it" to report.reachIt,
+        "Deployed" to report.deployed,
+    ).mapNotNull { (label, value) ->
+        if (value.isNullOrBlank()) return@mapNotNull null
+        val plain = PeekText.plain(PeekText.clip(value, PeekText.MAX_SAID_MARKDOWN_CHARS)).replace("**", "")
+        if (plain.isBlank()) null else "$label: ${PeekText.clip(plain, 300)}"
+    }
 }
 
 /** One ask's block, capped by the pure shaping: a whole diff can't fill the sheet. */

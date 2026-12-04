@@ -462,6 +462,8 @@ data class PeekData(
      * are still there. Empty when there is no such message.
      */
     val saidMarkdown: String = "",
+    /** Protocol from the newest assistant text, before display truncation. */
+    val saidSignal: SessionSignal = SessionSignal.None,
     /** The message GET didn't land, so the card says so instead of "Nothing said yet." */
     val saidFailed: Boolean = false,
     /** Pending questions and permissions, in the order the card shows them. */
@@ -522,6 +524,7 @@ data class SessionPeek(
      * so a fenced block can still be dropped whole for one "[code]". The card itself reads [said].
      */
     val saidMarkdown: String = "",
+    val saidSignal: SessionSignal = SessionSignal.None,
     val saidFailed: Boolean = false,
     val asks: List<PeekAsk> = emptyList(),
     val asksFailed: Boolean = false,
@@ -666,6 +669,15 @@ object PeekText {
             .joinToString("\n\n")
             .trim()
             .let { clip(it, MAX_SAID_MARKDOWN_CHARS) }
+    }
+
+    fun lastSaidSignal(messages: List<PeekMessage>): SessionSignal {
+        val newest = messages.firstOrNull { it.type.equals("assistant", ignoreCase = true) }
+            ?: return SessionSignal.None
+        val text = newest.parts.asSequence()
+            .filter { it.type.equals("text", ignoreCase = true) }
+            .joinToString("\n") { it.text }
+        return SessionProtocol.parse(text)
     }
 
     /** Markdown as plain text: fences lose their marker lines, links keep their words. */
