@@ -2,14 +2,8 @@ package com.folio.launcher.data
 
 import android.os.SystemClock
 import com.folio.launcher.telemetry.Telemetry
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -17,12 +11,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -33,154 +25,12 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-
-/**
- * What one read of the OpenCode server found: a board, or why there isn't one — and, when an ask's
- * timestamp was settled this tick, the map the store should now keep (brief sh-1f note 3).
- */
-data class SessionFetch(
-    val link: OpenCodeLink,
-    val board: SessionBoard?,
-    /**
-     * The settled times the store should keep now, or null when they are exactly what it already
-     * has (brief sh-3f note 4). A changed map is handed back even when it empties out — the last
-     * settled time expired — so "unchanged" and "changed to empty" can't be mistaken for each other.
-     */
-    val askTimes: Map<String, Long>? = null,
-)
-
-/**
- * What one peek read found: the text and asks it shows, why there aren't any, or that the session
- * itself is gone (a 404: the card closes rather than retrying).
- */
-data class PeekFetch(val link: OpenCodeLink, val data: PeekData?, val gone: Boolean = false)
-
-/**
- * One connect check's outcome (brief folio-13), with the detail Settings' form shows. The status is
- * the server's; nothing here holds an address, a password or a body.
- */
-sealed interface ConnectCheck {
-    /** 200 and a JSON object carrying a `data` object: the address answered as OpenCode. */
-    data object Ok : ConnectCheck
-
-    /** 401: the password is wrong or changed. */
-    data object Unauthorized : ConnectCheck
-
-    /** 200, but the body isn't an OpenCode active map (a proxy's login page, say). */
-    data object NotOpenCode : ConnectCheck
-
-    /** Any other status the server answered with. */
-    data class Status(val code: Int) : ConnectCheck
-
-    /** No answer at all (timeout, DNS, TLS). */
-    data object Unreachable : ConnectCheck
-}
-
-/** What Settings' connect form opens with (brief folio-13): the saved address, and a saved password. */
-data class OpenCodeSaved(val address: String, val passwordSet: Boolean)
-
-/**
- * The newest Settings connect attempt (brief folio-13c). Connect starts one and keeps its id;
- * Cancel, Disconnect and closing the form bump the newest synchronously, and
- * `HomeViewModel.connectOpenCode` checks its own id immediately before it writes anything — so a
- * slow check that answers after the form moved on saves and restarts nothing.
- */
-object OpenCodeAttempt {
-    private val newest = java.util.concurrent.atomic.AtomicLong(0)
-
-    /** Starts an attempt and returns its id: only the newest may save. */
-    fun begin(): Long = newest.incrementAndGet()
-
-    /** Makes every attempt begun so far dead (Cancel, Disconnect, dismissal). */
-    fun abort() {
-        newest.incrementAndGet()
-    }
-
-    /** True while [attempt] is still the newest; asked right before the save and the restart. */
-    fun isCurrent(attempt: Long): Boolean = newest.get() == attempt
-}
-
-/**
- * What Settings' connect form shows after one Connect (brief folio-13): always something. Nothing
- * is saved on any outcome but [Connected], and no case carries the password or the server's text.
- */
-sealed interface OpenCodeConnectResult {
-    /** Saved, and the poll restarted: [summary] is the board's own line ("3 working"). */
-    data class Connected(val summary: String) : OpenCodeConnectResult
-
-    /** Not an https address, host and optional port: nothing was sent. */
-    data object BadAddress : OpenCodeConnectResult
-
-    /** The password field was empty and none was saved: nothing was sent. */
-    data object MissingPassword : OpenCodeConnectResult
-
-    /** 401: nothing was saved, so the saved pair (if any) is untouched. */
-    data object RefusedPassword : OpenCodeConnectResult
-
-    /** 200 but not an OpenCode active map (a proxy's page, say): nothing was saved. */
-    data object NotOpenCode : OpenCodeConnectResult
-
-    /** No answer at all: [host] is the one to check, never the whole address or the password. */
-    data class Unreachable(val host: String) : OpenCodeConnectResult
-
-    /** The server answered with another status: nothing was saved. */
-    data class Status(val code: Int) : OpenCodeConnectResult
-
-    /** The new pair couldn't be written to the phone: nothing changed and the old poll still runs. */
-    data object SaveFailed : OpenCodeConnectResult
-
-    /** A newer attempt (Cancel, Disconnect, another Connect) made this one dead: nothing to show. */
-    data object Cancelled : OpenCodeConnectResult
-}
-
-/**
- * What one answer attempt did (brief folio-8). Nothing is ever retried by itself: the card says
- * what happened and the board's next read shows the truth.
- */
-sealed interface AnswerOutcome {
-    /** The server took it (a 2xx). */
-    data class Sent(val status: Int) : AnswerOutcome
-
-    /** It wasn't pending any more before the POST (the re-read found no such id). */
-    data class Gone(val status: Int? = null) : AnswerOutcome
-
-    /** The re-read found the ask, but what the card showed has changed: nothing was sent. */
-    data object Changed : AnswerOutcome
-
-    /** A 404: the server no longer has the session, form or request. Nothing to send to. */
-    data class NotFound(val status: Int? = null) : AnswerOutcome
-
-    /** A status that is neither success nor "gone" (400 for a refused answer, 5xx, …). */
-    data class Refused(val status: Int) : AnswerOutcome
-
-    /** A refused password: stop the reads as the poll does. */
-    data object Unauthorized : AnswerOutcome
-
-    /** The re-read itself failed, so nothing was sent. */
-    data object Unreachable : AnswerOutcome
-
-    /** No response: it may or may not have reached the server. Never resend by itself. */
-    data object Unknown : AnswerOutcome
-
-    /** No address or password saved: nothing to send to. */
-    data object NotSet : AnswerOutcome
-
-    /** The saved address or password changed after the card was read: nothing was sent. */
-    data object ServerChanged : AnswerOutcome
-}
 
 /**
  * The user's own OpenCode server, over the https address and password pasted in Settings (contract
- * folio-opencode-sessions §1, §3): plain GETs for the board and the peek, and exactly four POSTs —
- * a form's answer and a permission's decision, each reachable only from the peek card's Send,
- * Deny or approve hold (brief folio-8), and Ask's create-session and first-prompt pair, reachable
- * only from the Ask overlay's Send (brief folio-9), each sent once. The password goes only into the
- * Authorization header: never a log, an event attribute, an exception message or [toString].
+ * folio-opencode-sessions §1, §3): plain GETs for the board and the peek, and explicit-press POSTs.
+ * The password goes only into the Authorization header: never a log, an event attribute, an
+ * exception message or [toString].
  *
  * Holds the parents it has already looked up, so it is meant to outlive one read: the ViewModel
  * keeps the instance for as long as the address and password stay the same, and runs one read at
@@ -189,9 +39,8 @@ sealed interface AnswerOutcome {
 class OpenCodeClient(baseUrl: String, private val password: String) {
     private val base = baseUrl.trim().trimEnd('/')
 
-    /** Built once; [password] itself is never held in anything that prints. */
-    private val auth: String = "Basic " + Base64.getEncoder()
-        .encodeToString("$AUTH_USER:$password".toByteArray(Charsets.UTF_8))
+    /** Unified OkHttp transport for GETs, POSTs and SSE event streams. */
+    private val wire = OpenCodeTransport(base, password)
 
     /**
      * id -> parentID for every lookup that landed (null = it is a root). Gone ids (404) are never
@@ -241,13 +90,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private val frontTasks = mutableMapOf<String, List<FrontTaskRead>>()
     private val pendingFrontRoots = linkedSetOf<String>()
     private val retryFrontRoots = linkedSetOf<String>()
-    private val taskHttp by lazy {
-        OkHttpClient.Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
-            .build()
-    }
 
     /** Where the last todo pass stopped in the sorted stale roots, the same round robin (brief ind-1). */
     private var todoCursor = 0
@@ -367,8 +209,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         if (base.isEmpty() || password.isEmpty() || rootId.isEmpty()) return@withContext null
         try {
             val root = when (val reply = getQuiet("/api/session/$rootId", "session")) {
-                is Reply.Body -> parseSession(reply.text)
-                Reply.Unauthorized -> throw AuthFailure()
+                is WireReply.Body -> parseSession(reply.text)
+                WireReply.Unauthorized -> throw AuthFailure()
                 else -> null
             } ?: return@withContext null
             val children = ArrayList<SessionDto>()
@@ -378,8 +220,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 val query = "/api/session?parentID=$rootId" +
                     (cursor?.let { "&cursor=${java.net.URLEncoder.encode(it, "UTF-8")}" } ?: "")
                 val page = when (val reply = getQuiet(query, "sessions")) {
-                    is Reply.Body -> runCatching { json.decodeFromString<SessionsPageDto>(reply.text) }.getOrNull()
-                    Reply.Unauthorized -> throw AuthFailure()
+                    is WireReply.Body -> runCatching { json.decodeFromString<SessionsPageDto>(reply.text) }.getOrNull()
+                    WireReply.Unauthorized -> throw AuthFailure()
                     else -> null
                 } ?: return@withContext null
                 children += page.data.mapNotNull { row ->
@@ -419,28 +261,11 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      */
     suspend fun connectCheck(): ConnectCheck = withContext(Dispatchers.IO) {
         if (base.isEmpty() || password.isEmpty()) return@withContext ConnectCheck.Unreachable
-        val conn = try {
-            open(ACTIVE)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return@withContext ConnectCheck.Unreachable
-        }
-        try {
-            when (val status = conn.responseCode) {
-                401 -> ConnectCheck.Unauthorized
-                200 -> when (val body = readBody(conn, "active", boardTick = false, MAX_BODY_BYTES)) {
-                    is Reply.Body -> if (isActiveMap(body.text)) ConnectCheck.Ok else ConnectCheck.NotOpenCode
-                    else -> ConnectCheck.NotOpenCode
-                }
-                else -> ConnectCheck.Status(status)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            ConnectCheck.Unreachable
-        } finally {
-            conn.disconnect()
+        val (status, body) = wire.rawGet(ACTIVE, MAX_BODY_BYTES) ?: return@withContext ConnectCheck.Unreachable
+        when (status) {
+            401 -> ConnectCheck.Unauthorized
+            200 -> if (body != null && isActiveMap(body)) ConnectCheck.Ok else ConnectCheck.NotOpenCode
+            else -> ConnectCheck.Status(status)
         }
     }
 
@@ -514,15 +339,15 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             val permissionReply = async { getQuiet("/api/session/$sessionId/permission", "permission") }
             Triple(messageReply.await(), formReply.await(), permissionReply.await())
         }
-        if (message is Reply.Unauthorized || form is Reply.Unauthorized || permission is Reply.Unauthorized) {
+        if (message is WireReply.Unauthorized || form is WireReply.Unauthorized || permission is WireReply.Unauthorized) {
             throw AuthFailure()
         }
         // The session is gone (deleted): its message list is what answers 404, so the card closes
         // rather than showing "Couldn't read that session." every five seconds forever.
-        if (message is Reply.Gone) return PeekFetch(OpenCodeLink.Ok, null, gone = true)
-        val messages = (message as? Reply.Body)?.let { parseMessages(it.text) }
-        val forms = (form as? Reply.Body)?.let { parseForms(it.text, sessionId) }
-        val permissions = (permission as? Reply.Body)?.let { parsePermissions(it.text, sessionId) }
+        if (message is WireReply.Gone) return PeekFetch(OpenCodeLink.Ok, null, gone = true)
+        val messages = (message as? WireReply.Body)?.let { parseMessages(it.text) }
+        val forms = (form as? WireReply.Body)?.let { parseForms(it.text, sessionId) }
+        val permissions = (permission as? WireReply.Body)?.let { parsePermissions(it.text, sessionId) }
         if (messages == null && forms == null && permissions == null) throw ReadFailure()
         val directory = directoryCache[sessionId].orEmpty().ifEmpty { directoryCache[rootId].orEmpty() }
         return PeekFetch(
@@ -558,9 +383,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         try {
             when (val check = getQuiet("/api/session/$sessionId/form", "form")) {
-                is Reply.Unauthorized -> return@withContext AnswerOutcome.Unauthorized
-                is Reply.Gone -> return@withContext AnswerOutcome.NotFound()
-                is Reply.Body -> {
+                is WireReply.Unauthorized -> return@withContext AnswerOutcome.Unauthorized
+                is WireReply.Gone -> return@withContext AnswerOutcome.NotFound()
+                is WireReply.Body -> {
                     val still = try {
                         parseForms(check.text, sessionId)
                     } catch (e: CancellationException) {
@@ -576,18 +401,18 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         return@withContext AnswerOutcome.Changed
                     }
                 }
-                Reply.Failed, Reply.TooLarge -> return@withContext AnswerOutcome.Unreachable
+                WireReply.Failed, WireReply.TooLarge -> return@withContext AnswerOutcome.Unreachable
             }
             val body = buildJsonObject { put("answer", answer) }.toString()
             when (val post = post("/api/session/$sessionId/form/$formId/reply", body)) {
-                is Post.Status -> when {
+                is WirePost.Status -> when {
                     post.code in 200..299 -> AnswerOutcome.Sent(post.code)
                     post.code == 401 -> AnswerOutcome.Unauthorized
                     post.code == 409 -> AnswerOutcome.Gone(post.code)
                     post.code == 404 -> AnswerOutcome.NotFound(post.code)
                     else -> AnswerOutcome.Refused(post.code)
                 }
-                Post.NoReply, Post.NotSent -> AnswerOutcome.Unknown
+                WirePost.NoReply, WirePost.NotSent -> AnswerOutcome.Unknown
             }
         } catch (e: CancellationException) {
             throw e
@@ -612,9 +437,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         try {
             when (val check = getQuiet("/api/session/$sessionId/permission", "permission")) {
-                is Reply.Unauthorized -> return@withContext AnswerOutcome.Unauthorized
-                is Reply.Gone -> return@withContext AnswerOutcome.NotFound()
-                is Reply.Body -> {
+                is WireReply.Unauthorized -> return@withContext AnswerOutcome.Unauthorized
+                is WireReply.Gone -> return@withContext AnswerOutcome.NotFound()
+                is WireReply.Body -> {
                     val still = try {
                         parsePermissions(check.text, sessionId)
                     } catch (e: CancellationException) {
@@ -630,20 +455,20 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         return@withContext AnswerOutcome.Changed
                     }
                 }
-                Reply.Failed, Reply.TooLarge -> return@withContext AnswerOutcome.Unreachable
+                WireReply.Failed, WireReply.TooLarge -> return@withContext AnswerOutcome.Unreachable
             }
             val body = buildJsonObject {
                 put("decision", if (approve) "once" else "reject")
                 put("message", JsonNull)
             }.toString()
             when (val post = post("/api/session/$sessionId/permission/$requestId/reply", body)) {
-                is Post.Status -> when {
+                is WirePost.Status -> when {
                     post.code in 200..299 -> AnswerOutcome.Sent(post.code)
                     post.code == 401 -> AnswerOutcome.Unauthorized
                     post.code == 404 -> AnswerOutcome.NotFound(post.code)
                     else -> AnswerOutcome.Refused(post.code)
                 }
-                Post.NoReply, Post.NotSent -> AnswerOutcome.Unknown
+                WirePost.NoReply, WirePost.NotSent -> AnswerOutcome.Unknown
             }
         } catch (e: CancellationException) {
             throw e
@@ -669,25 +494,25 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         // null: the create's fate is unknown (reply lost, or a gateway answered for the server),
         // so the id decides it with one GET — never a second POST (brief folio-9c note 4).
         val created: Boolean? = when (val reply = post(SESSION, createBody(sessionId, directory))) {
-            is Post.Status -> when {
+            is WirePost.Status -> when {
                 reply.code in 200..299 -> true
                 reply.code == 401 -> return@withContext AskStart.Unauthorized
                 reply.code == 502 || reply.code == 504 -> null
                 else -> return@withContext AskStart.Refused(reply.code)
             }
             // Nothing was written: DNS, refused, TLS. No session exists, so say that.
-            Post.NotSent -> return@withContext AskStart.Unreachable
-            Post.NoReply -> null
+            WirePost.NotSent -> return@withContext AskStart.Unreachable
+            WirePost.NoReply -> null
         }
         val sessionThere = created ?: when (val check = getQuiet("/api/session/$sessionId", "session")) {
-            is Reply.Body -> parseSession(check.text)?.id == sessionId
-            Reply.Unauthorized -> return@withContext AskStart.Unauthorized
+            is WireReply.Body -> parseSession(check.text)?.id == sessionId
+            WireReply.Unauthorized -> return@withContext AskStart.Unauthorized
             else -> false
         }
         if (!sessionThere) return@withContext AskStart.Unknown
         val messageId = newId("msg")
         when (val reply = post("/api/session/$sessionId/prompt", promptBody(messageId, prompt))) {
-            is Post.Status -> when {
+            is WirePost.Status -> when {
                 reply.code in 200..299 -> AskStart.Started(directory)
                 reply.code == 401 -> AskStart.Unauthorized
                 // A gateway answered for the server: the message may or may not have arrived.
@@ -695,8 +520,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 else -> AskStart.EmptyRefused(directory, reply.code)
             }
             // The session is there; whether the message went is what the user is told, exactly.
-            Post.NoReply -> AskStart.EmptyLost(directory)
-            Post.NotSent -> AskStart.EmptyNotSent(directory)
+            WirePost.NoReply -> AskStart.EmptyLost(directory)
+            WirePost.NotSent -> AskStart.EmptyNotSent(directory)
         }
     }
 
@@ -716,96 +541,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private fun newId(prefix: String): String =
         prefix + "_" + java.util.UUID.randomUUID().toString().replace("-", "")
 
-    /**
-     * One POST, once: https to the saved address, no redirects, the GETs' timeouts, the password
-     * only in the header. A fixed-length body is written once, so the platform can't replay it.
-     * The status is read and kept whatever happens to the body afterwards (folio-8-fix note 9):
-     * the body is drained only to leave the connection clean, and nothing is parsed from it.
-     *
-     * A write that throws is [Post.NotSent] — DNS, refused, TLS: the server never saw a request
-     * (brief folio-9b, so Ask can say "Couldn't reach OpenCode." and know nothing was created). A
-     * write that lands with no status is [Post.NoReply]: it may or may not have arrived.
-     */
-    private fun post(path: String, body: String): Post {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        val conn = try {
-            (URL(base + path).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_MS
-                readTimeout = READ_MS
-                requestMethod = "POST"
-                instanceFollowRedirects = false
-                doOutput = true
-                setFixedLengthStreamingMode(bytes.size)
-                setRequestProperty("Authorization", auth)
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Content-Type", "application/json")
-            }
-        } catch (e: Exception) {
-            return Post.NotSent
-        }
-        try {
-            // DNS, TCP and TLS first: a failure here means no request was ever written.
-            conn.connect()
-        } catch (e: Exception) {
-            try {
-                conn.disconnect()
-            } catch (e: Exception) {
-                // Nothing to do: nothing was written.
-            }
-            return Post.NotSent
-        }
-        try {
-            conn.outputStream.use { it.write(bytes) }
-        } catch (e: Exception) {
-            // Connected, but the body may not have gone whole: the server may or may not have it.
-            try {
-                conn.disconnect()
-            } catch (e: Exception) {
-                // Nothing to do: the outcome is already NoReply.
-            }
-            return Post.NoReply
-        }
-        var status: Int? = null
-        try {
-            val code = conn.responseCode
-            status = code
-            // Drained on the live connection, after the status is kept; a failure here changes
-            // nothing (drain never throws, and nothing is parsed from a reply body).
-            drain(conn, code)
-        } catch (e: Exception) {
-            // The request was written and no status came back: it may or may not have arrived.
-        } finally {
-            try {
-                conn.disconnect()
-            } catch (e: Exception) {
-                // Nothing to do: the status, if read, is already kept.
-            }
-        }
-        val code = status ?: return Post.NoReply
-        return Post.Status(code)
-    }
-
-    /** Reads what the server sent (capped) and throws it away; never changes an outcome. */
-    private fun drain(conn: HttpURLConnection, code: Int) {
-        val stream = try {
-            if (code in 200..299) conn.inputStream else conn.errorStream
-        } catch (e: Exception) {
-            null
-        } ?: return
-        try {
-            stream.use { input ->
-                val buffer = ByteArray(8 * 1024)
-                var total = 0
-                while (total < MAX_BODY_BYTES) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    total += read
-                }
-            }
-        } catch (e: Exception) {
-            // The outcome is the status; nothing is parsed from a body.
-        }
-    }
+    private suspend fun post(path: String, body: String): WirePost = wire.post(path, body)
 
     private suspend fun tick(knownAskTimes: Map<String, Long>, seen: Map<String, Long>, baselineMs: Long): SessionFetch {
         val index = reads
@@ -951,7 +687,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         val form = gate.withPermit { get("/api/session/$id/form", "form") }
                         val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
                         // Contract §3: a 401 anywhere stops the read, so it stops here too.
-                        if (form is Reply.Unauthorized || permission is Reply.Unauthorized) throw AuthFailure()
+                        if (form is WireReply.Unauthorized || permission is WireReply.Unauthorized) throw AuthFailure()
                         id to askOf(form, permission)
                     }
                 }
@@ -1023,8 +759,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 }
                 pendingAsks[id] = PendingAsk(
                     kind = ask.kind,
-                    headline = if (sameAsk && previous?.kind == ask.kind) {
-                        ask.headline ?: previous?.headline
+                    headline = if (sameAsk && previous.kind == ask.kind) {
+                        ask.headline ?: previous.headline
                     } else {
                         // Brief sh-1f note 5b: a headline never carries to another ask or kind.
                         ask.headline
@@ -1168,37 +904,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /** Cancellable HTTP: a socket stalled in a body read cannot hold the tick past its budget. */
-    private suspend fun readTaskRows(path: String): JsonArray? = suspendCancellableCoroutine { continuation ->
-        val request = try {
-            Request.Builder().url(base + path)
-                .header("Authorization", auth)
-                .header("Accept", "application/json")
-                .build()
-        } catch (e: IllegalArgumentException) {
-            continuation.resume(null)
-            return@suspendCancellableCoroutine
+    private suspend fun readTaskRows(path: String): JsonArray? =
+        when (val reply = wire.get(path, "task", MAX_BODY_BYTES, onFail = null)) {
+            is WireReply.Body -> runCatching {
+                (json.parseToJsonElement(reply.text) as? JsonObject)?.get("data") as? JsonArray
+            }.getOrNull()
+            else -> null
         }
-        val call = taskHttp.newCall(request)
-        continuation.invokeOnCancellation { call.cancel() }
-        if (continuation.isActive) call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = continuation.resume(null)
-
-            override fun onResponse(call: Call, response: Response) {
-                val rows = try {
-                    response.use {
-                        val source = it.body.source()
-                        if (!it.isSuccessful || source.request(MAX_BODY_BYTES.toLong() + 1)) null
-                        else (json.parseToJsonElement(source.readUtf8()) as? JsonObject)?.get("data") as? JsonArray
-                    }
-                } catch (e: IOException) {
-                    null
-                } catch (e: IllegalArgumentException) {
-                    null
-                }
-                continuation.resume(rows)
-            }
-        })
-    }
 
     /**
      * Rule 1's fallback: the job map knows some parents, this client's cache the ones it looked up
@@ -1226,7 +938,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             val next = LinkedHashSet<String>()
             for (index in batch.indices) {
                 when (val reply = replies[index]) {
-                    is Reply.Body -> {
+                    is WireReply.Body -> {
                         val dto = parseSession(reply.text) ?: continue
                         if (dto.id.isEmpty()) continue
                         parents[dto.id] = dto.parentID
@@ -1240,9 +952,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                             if (parent !in parents) next += parent
                         }
                     }
-                    Reply.Unauthorized -> throw AuthFailure()
+                    WireReply.Unauthorized -> throw AuthFailure()
                     // A 404 is an id still in the active map but gone: dropped, and never cached (contract §1).
-                    Reply.Gone, Reply.Failed, Reply.TooLarge -> Unit
+                    WireReply.Gone, WireReply.Failed, WireReply.TooLarge -> Unit
                 }
             }
             frontier = next.toList()
@@ -1269,7 +981,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         directoryCache[id] = path
     }
 
-    private suspend fun get(path: String, label: String, maxBytes: Int = MAX_BODY_BYTES): Reply =
+    private suspend fun get(path: String, label: String, maxBytes: Int = MAX_BODY_BYTES): WireReply =
         request(path, label, boardTick = true, maxBytes = maxBytes)
 
     /**
@@ -1279,95 +991,43 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * the parent cache and schedule flags belong to the board tick alone, and the directory cache
      * the card reads is a [ConcurrentHashMap].
      */
-    private suspend fun getQuiet(path: String, label: String): Reply = request(path, label, boardTick = false)
+    private suspend fun getQuiet(path: String, label: String): WireReply = request(path, label, boardTick = false)
 
     private suspend fun request(
         path: String,
         label: String,
         boardTick: Boolean,
         maxBytes: Int = MAX_BODY_BYTES,
-    ): Reply {
-        // A cancelled read stops at the next request, not after the whole tick.
-        currentCoroutineContext().ensureActive()
-        return try {
-            withContext(Dispatchers.IO) {
-                val conn = open(path)
-                try {
-                    when (val status = conn.responseCode) {
-                        in 200..299 -> readBody(conn, label, boardTick, maxBytes)
-                        401 -> Reply.Unauthorized
-                        404 -> Reply.Gone
-                        else -> {
-                            // Kept for the one event [noteLink] may send, never sent from here: a
-                            // 5 s poll would report a dead server every few seconds.
-                            if (boardTick) lastFail = mapOf("call" to label, "http_status" to status.toString())
-                            Reply.Failed
-                        }
-                    }
-                } finally {
-                    conn.disconnect()
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (boardTick) lastFail = mapOf("call" to label, "type" to e.javaClass.simpleName)
-            Reply.Failed
-        }
-    }
-
-    /** A body past [maxBytes] isn't a session list: nothing is parsed from it. */
-    private fun readBody(conn: HttpURLConnection, label: String, boardTick: Boolean, maxBytes: Int): Reply {
-        val out = ByteArrayOutputStream()
-        conn.inputStream.use { stream ->
-            val buffer = ByteArray(16 * 1024)
-            while (true) {
-                val read = stream.read(buffer)
-                if (read < 0) break
-                out.write(buffer, 0, read)
-                if (out.size() > maxBytes) {
-                    if (boardTick) lastFail = mapOf("call" to label, "type" to "body_too_large")
-                    return Reply.TooLarge
-                }
-            }
-        }
-        return Reply.Body(out.toString(Charsets.UTF_8.name()))
-    }
-
-    private fun open(path: String): HttpURLConnection =
-        (URL(base + path).openConnection() as HttpURLConnection).apply {
-            connectTimeout = CONNECT_MS
-            readTimeout = READ_MS
-            requestMethod = "GET"
-            // A proxy's login redirect must read as a failure, never be parsed as a session.
-            instanceFollowRedirects = false
-            setRequestProperty("Authorization", auth)
-            setRequestProperty("Accept", "application/json")
-        }
+    ): WireReply = wire.get(
+        path = path,
+        label = label,
+        maxBytes = maxBytes,
+        onFail = if (boardTick) { fail -> lastFail = fail } else null,
+    )
 
     private suspend fun fetchJson(path: String, label: String): ActiveResponse =
         when (val reply = get(path, label)) {
-            is Reply.Body -> try {
+            is WireReply.Body -> try {
                 json.decodeFromString<ActiveResponse>(reply.text)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 throw ReadFailure()
             }
-            Reply.Unauthorized -> throw AuthFailure()
+            WireReply.Unauthorized -> throw AuthFailure()
             else -> throw ReadFailure()
         }
 
     private suspend fun fetchRoots(): List<SessionDto> =
         when (val reply = get(ROOTS, "roots")) {
-            is Reply.Body -> parseSessions(reply.text)
-            Reply.Unauthorized -> throw AuthFailure()
+            is WireReply.Body -> parseSessions(reply.text)
+            WireReply.Unauthorized -> throw AuthFailure()
             else -> throw ReadFailure()
         }
 
     private suspend fun fetchJobs(): List<JobDto> =
         when (val reply = get(JOBS, "jobs")) {
-            is Reply.Body -> parseJobs(reply.text)
-            Reply.Unauthorized -> throw AuthFailure()
+            is WireReply.Body -> parseJobs(reply.text)
+            WireReply.Unauthorized -> throw AuthFailure()
             else -> throw ReadFailure()
         }
 
@@ -1639,26 +1299,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         throw ReadFailure()
     }
 
-    private sealed interface Reply {
-        class Body(val text: String) : Reply
-        data object Unauthorized : Reply
-        /** 404: the id is gone. */
-        data object Gone : Reply
-        /** Response exceeded the read's byte cap. */
-        data object TooLarge : Reply
-        data object Failed : Reply
-    }
-
-    /**
-     * One POST's outcome: a status; no reply (the request was written and it may have arrived); or
-     * not sent at all (it never left the phone, so nothing was created).
-     */
-    private sealed interface Post {
-        data class Status(val code: Int) : Post
-        data object NoReply : Post
-        data object NotSent : Post
-    }
-
     /** A wrong or changed password. Never holds one. */
     private class AuthFailure : Exception()
 
@@ -1670,16 +1310,16 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * (a question), else the permission. Unreadable JSON is no ask, exactly as the old
      * is-there-one read was. Nothing here keeps a resource, a command or a message.
      */
-    private fun askOf(form: Reply, permission: Reply): AskSummary? =
+    private fun askOf(form: WireReply, permission: WireReply): AskSummary? =
         form.formAsk() ?: permission.permissionAsk()
 
-    private fun Reply.formAsk(): AskSummary? = when (this) {
-        is Reply.Body -> runCatching { parseFormAsk(text) }.getOrNull()
+    private fun WireReply.formAsk(): AskSummary? = when (this) {
+        is WireReply.Body -> runCatching { parseFormAsk(text) }.getOrNull()
         else -> null
     }
 
-    private fun Reply.permissionAsk(): AskSummary? = when (this) {
-        is Reply.Body -> runCatching { parsePermissionAsk(text) }.getOrNull()
+    private fun WireReply.permissionAsk(): AskSummary? = when (this) {
+        is WireReply.Body -> runCatching { parsePermissionAsk(text) }.getOrNull()
         else -> null
     }
 
@@ -1731,8 +1371,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private suspend fun toolCreated(sessionId: String, tool: ToolRef, gate: Semaphore): Long? {
         val reply = gate.withPermit { get("/api/session/$sessionId/message?$LAST_ASSISTANT", "message") }
         return when (reply) {
-            is Reply.Body -> runCatching { toolPartCreated(reply.text, tool) }.getOrNull()
-            Reply.Unauthorized -> throw AuthFailure()
+            is WireReply.Body -> runCatching { toolPartCreated(reply.text, tool) }.getOrNull()
+            WireReply.Unauthorized -> throw AuthFailure()
             else -> null
         }
     }
@@ -1798,21 +1438,21 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private suspend fun readTodoProgress(sessionId: String, gate: Semaphore): TodoOutcome {
         val first = todoPage(sessionId, TODO_FIRST_LIMIT, MAX_BODY_BYTES, gate)
         when (first) {
-            is Reply.Unauthorized -> throw AuthFailure()
-            is Reply.Body -> {
+            is WireReply.Unauthorized -> throw AuthFailure()
+            is WireReply.Body -> {
                 val part = runCatching { newestTodowrite(first.text) }.getOrNull()
                 if (part != null) {
                     return TodoOutcome.Found(runCatching { todoProgressOf(part) }.getOrNull())
                 }
             }
             // A 5-message page exceeding 1 MiB falls through to the 4 MiB page instead of failing.
-            Reply.TooLarge -> Unit
+            WireReply.TooLarge -> Unit
             else -> return TodoOutcome.Retry
         }
         val second = todoPage(sessionId, TODO_LARGE_LIMIT, TODO_BODY_BYTES, gate)
         return when (second) {
-            is Reply.Unauthorized -> throw AuthFailure()
-            is Reply.Body -> {
+            is WireReply.Unauthorized -> throw AuthFailure()
+            is WireReply.Body -> {
                 val parsed = runCatching { newestTodowrite(second.text) }
                 if (parsed.isFailure) return TodoOutcome.Retry
                 val part = parsed.getOrNull() ?: return TodoOutcome.Found(null)
@@ -1822,7 +1462,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
     }
 
-    private suspend fun todoPage(sessionId: String, limit: Int, maxBytes: Int, gate: Semaphore): Reply =
+    private suspend fun todoPage(sessionId: String, limit: Int, maxBytes: Int, gate: Semaphore): WireReply =
         gate.withPermit { get("/api/session/$sessionId/message?$TODO_MESSAGES&limit=$limit", "message", maxBytes) }
 
     /**
@@ -1931,9 +1571,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private suspend fun sessionUpdated(id: String, gate: Semaphore): Long? {
         val reply = gate.withPermit { get("/api/session/$id", "session") }
         return when (reply) {
-            is Reply.Body -> runCatching { parseSession(reply.text)?.toRow() }.getOrNull()
+            is WireReply.Body -> runCatching { parseSession(reply.text)?.toRow() }.getOrNull()
                 ?.updatedMs?.takeIf { it > 0L }
-            Reply.Unauthorized -> throw AuthFailure()
+            WireReply.Unauthorized -> throw AuthFailure()
             else -> null
         }
     }
@@ -2052,111 +1692,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 }
 
-@Serializable
-internal data class SessionResponse(val data: SessionDto? = null)
-
-/** `{"data":[...]}` with the rows left whole: one row that doesn't fit is dropped later, not here. */
-@Serializable
-internal data class RowsResponse(val data: List<JsonElement> = emptyList())
-
-/** A sessions page with its pagination cursor (brief ind-1b note 1): `cursor.next` is the next page. */
-@Serializable
-internal data class SessionsPageDto(
-    val data: List<JsonElement> = emptyList(),
-    val cursor: SessionsCursorDto? = null,
-)
-
-@Serializable
-internal data class SessionsCursorDto(val next: String? = null)
-
-@Serializable
-internal data class SessionDto(
-    val id: String = "",
-    val parentID: String? = null,
-    val title: String? = null,
-    val outcome: String? = null,
-    val time: SessionTimeDto? = null,
-    val location: SessionLocationDto? = null,
-    /** The session's own cost in USD (brief ind-1); null when the read didn't carry it. */
-    val cost: Double? = null,
-    /** The session's own token counts (brief ind-1); null when the read didn't carry them. */
-    val tokens: SessionTokensDto? = null,
-    val agent: String? = null,
-) {
-    fun toRow(): SessionRow? {
-        if (id.isEmpty()) return null
-        return SessionRow(
-            id = id,
-            parentId = parentID,
-            title = title.orEmpty(),
-            directory = location?.directory.orEmpty(),
-            outcome = outcome,
-            createdMs = time?.created ?: 0L,
-            updatedMs = time?.updated ?: 0L,
-            busyMs = time?.busy,
-            idleMs = time?.idle,
-            viewedMs = time?.viewed,
-            archivedMs = time?.archived,
-            tokensTotal = tokens?.total(),
-            costUsd = cost,
-            agent = agent,
-        )
-    }
-}
-
-/**
- * `Session.Info.tokens` (live OpenAPI): input, output, reasoning and cache read/write. Numbers are
- * read as doubles so an integer or a decimal both decode; the board sums them to a Long.
- */
-@Serializable
-internal data class SessionTokensDto(
-    val input: Double? = null,
-    val output: Double? = null,
-    val reasoning: Double? = null,
-    val cache: SessionCacheDto? = null,
-) {
-    /** Input + output + reasoning + cache read + cache write, or null when none of them is known. */
-    fun total(): Long? {
-        val parts = listOfNotNull(input, output, reasoning, cache?.read, cache?.write)
-        if (parts.isEmpty()) return null
-        return parts.sum().toLong()
-    }
-}
-
-@Serializable
-internal data class SessionCacheDto(val read: Double? = null, val write: Double? = null)
-
-@Serializable
-internal data class SessionTimeDto(
-    val created: Long = 0L,
-    val updated: Long = 0L,
-    val busy: Long? = null,
-    val idle: Long? = null,
-    val viewed: Long? = null,
-    val archived: Long? = null,
-)
-
-@Serializable
-internal data class SessionLocationDto(val directory: String? = null)
-
-@Serializable
-internal data class ActiveResponse(val data: Map<String, ActiveDto> = emptyMap())
-
-@Serializable
-internal data class ActiveDto(val type: String? = null)
-
-@Serializable
-internal data class JobDto(
-    val id: String = "",
-    val sessionID: String? = null,
-    val childSessionID: String? = null,
-    val status: String? = null,
-    val time: JobTimeDto? = null,
-)
-
-/** When a running job started (brief sh-1, behaviour 7): an idle root's children began then. */
-@Serializable
-internal data class JobTimeDto(val started: Long? = null)
 
 /** The card draws a few fields, whole; a form with more is cut here rather than at the layout. */
 private const val MAX_PEEK_FIELDS = 12

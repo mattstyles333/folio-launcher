@@ -137,7 +137,7 @@ data class PeekDisplay(
  * received, but never offers the approve hold.
  */
 private fun deceptiveResource(text: String): Boolean = text.any { ch ->
-    when (Character.getType(ch).toInt()) {
+    when (Character.getType(ch)) {
         Character.CONTROL.toInt(),
         Character.LINE_SEPARATOR.toInt(),
         Character.PARAGRAPH_SEPARATOR.toInt(),
@@ -152,7 +152,7 @@ private fun deceptiveResource(text: String): Boolean = text.any { ch ->
  * (brief folio-8h): a plain newline or tab in the message is harmless, a bidi override is not.
  */
 private fun deceptiveLine(text: String): Boolean = text.any { ch ->
-    when (Character.getType(ch).toInt()) {
+    when (Character.getType(ch)) {
         Character.FORMAT.toInt() -> true
         Character.CONTROL.toInt() -> ch != '\n' && ch != '\t'
         else -> false
