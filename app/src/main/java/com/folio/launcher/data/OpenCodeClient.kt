@@ -751,7 +751,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         val permission = gate.withPermit { get("/api/session/$id/permission", "permission") }
                         // Contract §3: a 401 anywhere stops the read, so it stops here too.
                         if (form is WireReply.Unauthorized || permission is WireReply.Unauthorized) throw AuthFailure()
-                        id to askOf(form, permission)
+                        id to askOf(id, form, permission)
                     }
                 }
                 val times = pendingLookups.map { (id, lookup) ->
@@ -831,6 +831,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     sinceMs = sinceMs,
                     askId = ask.askId,
                     count = ask.count,
+                    quickAnswer = ask.quickAnswer,
                 )
             }
             probesDue = false
@@ -1263,11 +1264,11 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * (a question), else the permission. Unreadable JSON is no ask, exactly as the old
      * is-there-one read was. Nothing here keeps a resource, a command or a message.
      */
-    private fun askOf(form: WireReply, permission: WireReply): AskSummary? =
-        form.formAsk() ?: permission.permissionAsk()
+    private fun askOf(sessionId: String, form: WireReply, permission: WireReply): AskSummary? =
+        form.formAsk(sessionId) ?: permission.permissionAsk()
 
-    private fun WireReply.formAsk(): AskSummary? = when (this) {
-        is WireReply.Body -> runCatching { parseFormAsk(text) }.getOrNull()
+    private fun WireReply.formAsk(sessionId: String): AskSummary? = when (this) {
+        is WireReply.Body -> runCatching { parseFormAsk(text, sessionId) }.getOrNull()
         else -> null
     }
 
@@ -1281,7 +1282,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * own title; the number of shown (not hidden) questions. Its metadata names the tool part that
      * raised it, whose `time.created` is the ask's own timestamp (amendment 1).
      */
-    private fun parseFormAsk(body: String): AskSummary? {
+    private fun parseFormAsk(body: String, sessionId: String): AskSummary? {
         val form = rowsOf(body).firstOrNull() as? JsonObject ?: return null
         val fields = (form["fields"] as? JsonArray).orEmpty()
             .mapNotNull { it as? JsonObject }
@@ -1296,13 +1297,49 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         val tool = toolPart?.strictString("id")?.takeIf { it.isNotEmpty() }?.let { partId ->
             ToolRef(messageId = toolPart.strictString("messageID").orEmpty(), partId = partId)
         }
+        val quick = runCatching { quickAnswerOf(parseForms(body, sessionId).firstOrNull()) }.getOrNull()
         return AskSummary(
             kind = AskKind.Question,
             headline = capHeadline(headline),
             askId = form.strictString("id").orEmpty(),
             count = fields.size,
             tool = tool,
+            quickAnswer = quick,
         )
+    }
+
+    /**
+     * Derives a safe one-swipe answer only for a single-field, fully-answerable Boolean or
+     * closed-choice Text question. Multi-question forms, free-text fields and permissions return null.
+     */
+    private fun quickAnswerOf(ask: PeekAsk?): QuickAnswer? {
+        if (ask == null || ask.kind != PeekAskKind.Question) return null
+        val display = ask.display()
+        if (!display.answerable || display.fields.size != 1) return null
+        val field = display.fields.first().field
+        val fingerprint = PeekFingerprint.of(display)
+        return when {
+            field.type == PeekFieldType.Boolean -> QuickAnswer(
+                askId = display.id,
+                fingerprint = fingerprint,
+                fieldKey = field.key,
+                primaryLabel = "Yes",
+                primaryBool = true,
+                declineLabel = "No",
+                declineBool = false,
+            )
+            field.type == PeekFieldType.Text && field.options.isNotEmpty() && !field.custom -> {
+                val first = field.options.first()
+                QuickAnswer(
+                    askId = display.id,
+                    fingerprint = fingerprint,
+                    fieldKey = field.key,
+                    primaryLabel = first.label.take(28),
+                    primaryText = first.value,
+                )
+            }
+            else -> null
+        }
     }
 
     /** The permission's action alone: never its resources or message (brief sh-1, behaviour 5). */
@@ -1582,6 +1619,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         val askId: String,
         val count: Int,
         val tool: ToolRef? = null,
+        val quickAnswer: QuickAnswer? = null,
     )
 
     /** The tool part a question form's metadata names: its message, and the part itself. */

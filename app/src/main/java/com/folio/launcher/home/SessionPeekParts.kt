@@ -98,6 +98,19 @@ import com.folio.launcher.ui.VoidBlack
 /** How long the approve slab must be held, in ms. */
 private const val HoldMs = 800
 
+/**
+ * Tactile tension curve for 800 ms holds: rises briskly through the first half, slows with
+ * mechanical resistance near the detent, then snaps to 1.0 at full hold.
+ */
+private fun tensionProgress(linear: Float): Float {
+    val t = linear.coerceIn(0f, 1f)
+    return when {
+        t >= 1f -> 1f
+        t <= 0.55f -> (t / 0.55f) * 0.72f
+        else -> 0.72f + ((t - 0.55f) / 0.45f) * 0.22f
+    }
+}
+
 /** The rows' corner: paper's, a shade softer than a chip's pill. */
 private val RowShape = RoundedCornerShape(10.dp)
 
@@ -964,6 +977,7 @@ private fun HoldSlab(
     modifier: Modifier = Modifier,
     onHold: (String, String) -> Unit,
 ) {
+    val context = LocalContext.current
     var startedAt by remember { mutableStateOf<Long?>(null) }
     var progress by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(startedAt) {
@@ -973,9 +987,15 @@ private fun HoldSlab(
             return@LaunchedEffect
         }
         // Frame time, not an animation spec: with animations off the fill still follows real time.
+        var snapped = false
         while (true) {
             withFrameNanos { frame ->
-                progress = ((frame / 1_000_000L - start).toFloat() / HoldMs.toFloat()).coerceIn(0f, 1f)
+                val linear = ((frame / 1_000_000L - start).toFloat() / HoldMs.toFloat()).coerceIn(0f, 1f)
+                progress = tensionProgress(linear)
+                if (linear >= 1f && !snapped) {
+                    snapped = true
+                    FolioBuzz.holdSnap(context)
+                }
             }
         }
     }
@@ -1079,6 +1099,7 @@ internal fun StopHoldSlab(
     modifier: Modifier = Modifier,
     onHold: () -> Unit,
 ) {
+    val context = LocalContext.current
     val holdNow = rememberUpdatedState(onHold)
     var startedAt by remember { mutableStateOf<Long?>(null) }
     var progress by remember { mutableFloatStateOf(0f) }
@@ -1088,9 +1109,15 @@ internal fun StopHoldSlab(
             progress = 0f
             return@LaunchedEffect
         }
+        var snapped = false
         while (true) {
             withFrameNanos { frame ->
-                progress = ((frame / 1_000_000L - start).toFloat() / HoldMs.toFloat()).coerceIn(0f, 1f)
+                val linear = ((frame / 1_000_000L - start).toFloat() / HoldMs.toFloat()).coerceIn(0f, 1f)
+                progress = tensionProgress(linear)
+                if (linear >= 1f && !snapped) {
+                    snapped = true
+                    FolioBuzz.holdSnap(context)
+                }
             }
         }
     }

@@ -6,6 +6,9 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +32,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -66,10 +72,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.launcher.HomeViewModel
 import com.folio.launcher.data.AskKind
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.FolioBuzz
 import com.folio.launcher.data.HomeLink
+import com.folio.launcher.data.MotionSpeed
 import com.folio.launcher.data.OpenCodeLink
+import com.folio.launcher.data.QuickAnswer
 import com.folio.launcher.data.SessionGroups
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
@@ -84,6 +94,9 @@ import com.folio.launcher.ui.PassTitleStyle
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.QuoteStyle
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 /** The sessions home's ground: VoidBlack, lifting a touch at the top (drawn once, no layer). */
@@ -146,57 +159,94 @@ fun SessionsHome(
     paused: Boolean = false,
     preRead: Boolean = false,
     onShowAll: () -> Unit = {},
+    motionSpeed: MotionSpeed = MotionSpeed.Normal,
+    passHeld: Boolean = false,
+    serviceDay: Int = -1,
+    onToggleHold: () -> Unit = {},
+    onServicePlayed: () -> Unit = {},
+    onQuickAnswer: (BoardSession, QuickAnswer, Boolean) -> Unit = { _, _, _ -> },
 ) {
-    // Brief folio-off-3: stale is what the link says it is — offline, or a server that should answer
-    // and isn't. LinkPolicy carries the 15 s itself and waits out a handover, so a failure that
-    // leaves the link Live dims nothing (a second one, or one 15 s after the last good read, does).
+    val context = LocalContext.current
     val stale = homeLink is HomeLink.Offline || homeLink is HomeLink.NotAnswering
     val refused = link == OpenCodeLink.Unauthorized
     val hasRows = groups.waiting.isNotEmpty() || groups.running.isNotEmpty() || groups.finished.isNotEmpty()
-    // While stale (or before an old board's first read), every row's timer and age is the one the
-    // last read left: the rows get a clock that stands at that read, so a held RUNNING or NEED YOU
-    // row does not count up through the outage. The header's "last seen" keeps the live clock; the
-    // frozen rows are no reason to tick a second.
     val frozen = stale || preRead
     val rowClock: State<Long> = if (frozen && readAtMs > 0L) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
-    val showHeader = stale || refused || hasRows
-    // The heights the rows are actually drawn at, and the plan made from the same set (note 4).
+    val showHeader = stale || refused || hasRows || passHeld
     val sizes = rememberPassSizes()
-    val rowsDp = (availableDp - if (showHeader) sizes.header else 0f).coerceAtLeast(0f)
-    val plan = passPlan(rowsDp, groups.waiting.size, groups.running.size, groups.finished.size, sizes)
 
-    // What the system allows, asked again on every resume exactly as Parallax asks it.
+    // Queued swipe-to-answer with a 3 s Undo window before any POST leaves the phone.
+    var pendingQuick by remember { mutableStateOf<PendingQuickAnswer?>(null) }
+    val quickAnswerNow = rememberUpdatedState(onQuickAnswer)
+    LaunchedEffect(pendingQuick) {
+        val pending = pendingQuick ?: return@LaunchedEffect
+        delay(QUICK_UNDO_MS)
+        pendingQuick = null
+        quickAnswerNow.value(pending.session, pending.quick, pending.decline)
+    }
+
+    // Once-a-day "Service." quiet moment on first clear from live work to zero.
+    val hasLive = groups.waiting.isNotEmpty() || groups.running.isNotEmpty()
+    var hadLive by remember { mutableStateOf(false) }
+    var showService by remember { mutableStateOf(false) }
+    val servicePlayedNow = rememberUpdatedState(onServicePlayed)
+    LaunchedEffect(hasLive, link, frozen, serviceDay) {
+        if (hasLive && link == OpenCodeLink.Ok && !frozen) {
+            hadLive = true
+        } else if (hadLive && !hasLive && link == OpenCodeLink.Ok && !frozen) {
+            hadLive = false
+            val today = LocalDate.now(ZoneId.systemDefault()).toEpochDay().toInt()
+            if (serviceDay != today) {
+                servicePlayedNow.value()
+                FolioBuzz.serviceClear(context)
+                showService = true
+                delay(SERVICE_MOMENT_MS)
+                showService = false
+            }
+        }
+    }
+
+    val undoReserve = if (pendingQuick != null) 42f else 0f
+    val holdClipReserve = if (passHeld && groups.waiting.isNotEmpty()) sizes.oneLine else 0f
+    val visibleWaiting = remember(groups.waiting, passHeld, pendingQuick) {
+        if (passHeld) emptyList()
+        else groups.waiting.filterNot { it.openId == pendingQuick?.session?.openId }
+    }
+    val displayGroups = remember(groups, visibleWaiting) {
+        groups.copy(waiting = visibleWaiting)
+    }
+    // Rush order: only the single oldest waiting ticket past 15 min earns RUSH.
+    val rushOpenId = remember(visibleWaiting, rowClock.value, readAtMs) {
+        val oldest = visibleWaiting.firstOrNull { it.waitingSinceMs != null } ?: return@remember null
+        val waitMs = passAgeMs(rowClock.value, readAtMs, oldest.waitingSinceMs ?: return@remember null)
+        if (waitMs >= HomeViewModel.RUSH_WAIT_MS) oldest.openId else null
+    }
+    val rowsDp = (availableDp - (if (showHeader) sizes.header else 0f) - undoReserve - holdClipReserve).coerceAtLeast(0f)
+    val plan = passPlan(rowsDp, displayGroups.waiting.size, displayGroups.running.size, displayGroups.finished.size, sizes)
+
     val allowed = rememberPassMotionAllowed()
-    // Item 8, one gate for every effect, infinite and one-shot alike (brief sh-2f note 8): "Remove
-    // animations" off, not power saving, the read fresh, nothing covering the home. Under any of
-    // them nothing starts, and anything in flight jumps to its end state. An old board before its
-    // first read is not fresh either (brief fl-1b).
     val motionOn = !allowed.still && !frozen && !paused
     val motion = rememberPassMotion(
         live = (plan.waitingShown > 0 || plan.runningShown > 0) && motionOn,
+        speed = motionSpeed,
     )
-    // The tickets' one-shots (stamp in, tear off) are ranked against what was actually drawn.
-    val shownWaiting = remember(groups.waiting, plan.waitingShown) {
-        groups.waiting.take(plan.waitingShown)
+    val shownWaiting = remember(displayGroups.waiting, plan.waitingShown) {
+        displayGroups.waiting.take(plan.waitingShown)
     }
     val tickets = rememberPassTickets(
         shown = shownWaiting,
         readAtMs = readAtMs,
         lines = plan.ticketLines,
         still = !motionOn,
+        speed = motionSpeed,
     )
 
-    // A minute, not the tick (brief sh-2f note 9): the burn-in offset changes, and the pass
-    // invalidates, once a minute however fast the clock is running. A frozen pass (brief fl-1b)
-    // takes its minute from the read, not from the live clock, so it does not drift while it waits.
     val minute by remember(rowClock) { derivedStateOf { rowClock.value / 60_000L } }
 
     Column(
         modifier
             .fillMaxWidth()
             .drawWithContent {
-                // Burn-in (item 8): the whole pass drifts a dp or two on the minute. Drawn, not laid:
-                // the drift moves the pass's ink, never where a row's tap is.
                 val dx = ((minute % 5L) - 2L) * 1.dp.toPx()
                 val dy = (((minute / 5L) % 5L) - 2L) * 1.dp.toPx()
                 translate(left = dx, top = dy) { this@drawWithContent.drawContent() }
@@ -215,6 +265,16 @@ fun SessionsHome(
                 onOpenSettings = onOpenSettings,
                 onShowAll = onShowAll,
                 flip = motionOn,
+                motionSpeed = motionSpeed,
+                passHeld = passHeld,
+                onToggleHold = onToggleHold,
+            )
+        }
+        if (passHeld && groups.waiting.isNotEmpty()) {
+            HoldClipRow(
+                waitingCount = groups.waiting.size,
+                sizes = sizes,
+                onRelease = onToggleHold,
             )
         }
         Column(
@@ -223,28 +283,121 @@ fun SessionsHome(
                 .alpha(if (stale) 0.6f else 1f),
         ) {
             Box(Modifier.fillMaxWidth()) {
-                if (plan.empty) {
-                    // A pass with nothing on it says so; a pass whose rows could not fit stays blank
-                    // rather than claim there is nothing (a phone this cramped has its counts).
+                if (showService && !hasLive) {
+                    ServiceClearBanner(sizes)
+                } else if (plan.empty && !(passHeld && groups.waiting.isNotEmpty())) {
                     if (!hasRows && link == OpenCodeLink.Ok) EmptyPass(quote, sizes)
-                } else {
+                } else if (!plan.empty) {
                     PlanRows(
                         plan = plan,
-                        groups = groups,
+                        groups = displayGroups,
                         sizes = sizes,
                         readAtMs = readAtMs,
                         clock = rowClock,
                         onOpen = onOpen,
                         onMore = onMore,
                         motion = motion,
+                        motionSpeed = motionSpeed,
                         tickets = tickets,
+                        rushOpenId = rushOpenId,
+                        swipeEnabled = !frozen,
+                        onSwipeQuick = { session, quick, decline ->
+                            pendingQuick = PendingQuickAnswer(session, quick, decline)
+                        },
                     )
                 }
-                // The ghost layer belongs to the departure, not to the plan (brief sh-2f note 5):
-                // the last visible ticket tearing off an otherwise empty pass still draws.
                 for (ghost in tickets.departing) GhostTicket(ghost, readAtMs, rowClock, sizes)
             }
         }
+        pendingQuick?.let { pending ->
+            QuickUndoBar(
+                label = if (pending.decline) pending.quick.declineLabel.orEmpty() else pending.quick.primaryLabel,
+                onUndo = { pendingQuick = null },
+            )
+        }
+    }
+}
+
+private data class PendingQuickAnswer(
+    val session: BoardSession,
+    val quick: QuickAnswer,
+    val decline: Boolean,
+)
+
+private const val QUICK_UNDO_MS = 3_000L
+private const val SERVICE_MOMENT_MS = 1_600L
+
+@Composable
+private fun HoldClipRow(waitingCount: Int, sizes: PassSizes, onRelease: () -> Unit) {
+    val label = if (waitingCount == 1) "1 ask held · tap to release" else "$waitingCount asks held · tap to release"
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(sizes.oneLine.dp)
+            .clickable(onClick = onRelease)
+            .drawBehind {
+                drawRoundRect(
+                    color = PassOrange.copy(alpha = 0.55f),
+                    cornerRadius = CornerRadius(6.dp.toPx()),
+                    style = Stroke(
+                        width = 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f)),
+                    ),
+                )
+            }
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(text = "CLIP · $label", style = PassCapsStyle, color = PassOrange, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ServiceClearBanner(sizes: PassSizes) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height((sizes.oneLine * 1.4f).dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = "Service.",
+            style = QuoteStyle.copy(fontSize = 22.sp),
+            color = PrintInk.copy(alpha = 0.92f),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun QuickUndoBar(label: String, onUndo: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(PrintInk.copy(alpha = 0.12f))
+            .border(1.dp, PassOrange.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Sending “$label”…",
+            style = PassAskStyle,
+            color = PrintInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = "UNDO",
+            style = PassCapsStyle,
+            color = PassOrange,
+            modifier = Modifier
+                .clickable(onClick = onUndo)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        )
     }
 }
 
@@ -266,6 +419,9 @@ private fun PassHeader(
     onOpenSettings: () -> Unit,
     onShowAll: () -> Unit,
     flip: Boolean,
+    motionSpeed: MotionSpeed = MotionSpeed.Normal,
+    passHeld: Boolean = false,
+    onToggleHold: () -> Unit = {},
 ) {
     val showAll = rememberUpdatedState(onShowAll)
     val boardButton = hasRows && !refused
@@ -274,55 +430,84 @@ private fun PassHeader(
         is HomeLink.NotAnswering -> "OpenCode is not answering"
         else -> ""
     }
-    Box(
+    Row(
         Modifier
             .fillMaxWidth()
-            .height(sizes.header.dp)
-            .then(
-                if (boardButton) {
-                    Modifier
-                        .pointerInput(Unit) { detectTapGestures(onTap = { showAll.value() }) }
-                        .clearAndSetSemantics {
-                            contentDescription = if (stale && staleSpoken.isNotEmpty()) {
-                                "$staleSpoken. Show all sessions"
-                            } else {
-                                "Show all sessions"
-                            }
-                            role = Role.Button
-                            onClick {
-                                showAll.value()
-                                true
-                            }
-                        }
-                } else {
-                    Modifier
-                },
-            ),
-        contentAlignment = Alignment.CenterStart,
+            .height(sizes.header.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        when {
-            refused -> {
-                val settingsNow = rememberUpdatedState(onOpenSettings)
-                Text(
-                    text = "OpenCode refused the password · Settings",
-                    style = PassCapsStyle,
-                    color = PrintInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .pointerInput(Unit) { detectTapGestures(onTap = { settingsNow.value() }) }
-                        .clearAndSetSemantics {
-                            contentDescription = "OpenCode refused the password. Open Settings"
-                            role = Role.Button
-                            onClick {
-                                settingsNow.value()
-                                true
+        Box(
+            Modifier
+                .weight(1f)
+                .then(
+                    if (boardButton) {
+                        Modifier
+                            .pointerInput(Unit) { detectTapGestures(onTap = { showAll.value() }) }
+                            .clearAndSetSemantics {
+                                contentDescription = if (stale && staleSpoken.isNotEmpty()) {
+                                    "$staleSpoken. Show all sessions"
+                                } else {
+                                    "Show all sessions"
+                                }
+                                role = Role.Button
+                                onClick {
+                                    showAll.value()
+                                    true
+                                }
                             }
-                        },
-                )
+                    } else {
+                        Modifier
+                    },
+                ),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            when {
+                refused -> {
+                    val settingsNow = rememberUpdatedState(onOpenSettings)
+                    Text(
+                        text = "OpenCode refused the password · Settings",
+                        style = PassCapsStyle,
+                        color = PrintInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .pointerInput(Unit) { detectTapGestures(onTap = { settingsNow.value() }) }
+                            .clearAndSetSemantics {
+                                contentDescription = "OpenCode refused the password. Open Settings"
+                                role = Role.Button
+                                onClick {
+                                    settingsNow.value()
+                                    true
+                                }
+                            },
+                    )
+                }
+                stale -> LinkCue(homeLink, readAtMs, clock)
+                else -> CountsLine(groups, flip, motionSpeed)
             }
-            stale -> LinkCue(homeLink, readAtMs, clock)
-            else -> CountsLine(groups, flip)
+        }
+        if (!refused && !stale && (hasRows || passHeld)) {
+            val pillLabel = if (passHeld) {
+                if (groups.waiting.isNotEmpty()) "HELD · ${groups.waiting.size}" else "HELD"
+            } else {
+                "HOLD"
+            }
+            Text(
+                text = pillLabel,
+                style = PassCapsStyle,
+                color = if (passHeld) PassOrange else PrintMute,
+                maxLines = 1,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .border(
+                        1.dp,
+                        if (passHeld) PassOrange.copy(alpha = 0.65f) else PrintMute.copy(alpha = 0.35f),
+                        RoundedCornerShape(6.dp),
+                    )
+                    .clickable(onClick = onToggleHold)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            )
         }
     }
 }
@@ -332,7 +517,7 @@ private fun PassHeader(
  * split-flap when a count changes (sh-2b item 3). The tap belongs to the header around it.
  */
 @Composable
-private fun CountsLine(groups: SessionGroups, flip: Boolean) {
+private fun CountsLine(groups: SessionGroups, flip: Boolean, motionSpeed: MotionSpeed = MotionSpeed.Normal) {
     val parts = listOf(
         CountPart(groups.waiting.size, "NEED YOU", PassOrange),
         CountPart(groups.running.size, "RUNNING", PrintInk),
@@ -352,7 +537,7 @@ private fun CountsLine(groups: SessionGroups, flip: Boolean) {
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
-            FlipCount(count = part.count, colour = part.colour, flip = flip)
+            FlipCount(count = part.count, colour = part.colour, flip = flip, speed = motionSpeed)
             Spacer(Modifier.width(4.dp))
             Text(text = part.label, style = PassCapsStyle, color = part.colour, maxLines = 1)
         }
@@ -462,18 +647,32 @@ private fun PlanRows(
     onOpen: (BoardSession) -> Unit,
     onMore: (PassGroup) -> Unit,
     motion: PassMotion?,
+    motionSpeed: MotionSpeed,
     tickets: PassTicketMotion,
+    rushOpenId: String?,
+    swipeEnabled: Boolean,
+    onSwipeQuick: (BoardSession, QuickAnswer, Boolean) -> Unit,
 ) {
     var drawn = false
     Column(Modifier.fillMaxWidth()) {
         if (plan.waitingShown > 0 || plan.waitingMore > 0) {
             for (session in groups.waiting.take(plan.waitingShown)) {
-                // A rootId this read had not shown stamps in once; the rest sit still.
                 val stampAt = if (session.rootId in tickets.stamps) tickets.stampAt else 0L
-                // Keyed by the session (brief fl-1): a reordered board moves each row's remembered
-                // state (its stamp, its motion) with the row, never onto its neighbour.
                 key(session.openId) {
-                    WaitingTicket(session, readAtMs, clock, plan.ticketLines, onOpen, motion, stampAt, sizes)
+                    WaitingTicket(
+                        session = session,
+                        readAtMs = readAtMs,
+                        clock = clock,
+                        lines = plan.ticketLines,
+                        onOpen = onOpen,
+                        motion = motion,
+                        motionSpeed = motionSpeed,
+                        stampAt = stampAt,
+                        sizes = sizes,
+                        rush = session.openId == rushOpenId,
+                        swipeEnabled = swipeEnabled,
+                        onSwipeQuick = onSwipeQuick,
+                    )
                 }
             }
             if (plan.waitingMore > 0) {
@@ -549,28 +748,63 @@ internal fun WaitingTicket(
     lines: Int,
     onOpen: (BoardSession) -> Unit,
     motion: PassMotion? = null,
+    motionSpeed: MotionSpeed = MotionSpeed.Normal,
     stampAt: Long = 0L,
     sizes: PassSizes = rememberPassSizes(),
+    rush: Boolean = false,
+    swipeEnabled: Boolean = false,
+    onSwipeQuick: ((BoardSession, QuickAnswer, Boolean) -> Unit)? = null,
 ) {
     val open = rememberUpdatedState(onOpen)
-    // The row currently displayed, not the one this slot held when its pointer handler was made
-    // (brief sh-2f note 1): a re-run in the same slot must hand the peek the row on screen.
     val shown = rememberUpdatedState(session)
+    val quickSwipe = rememberUpdatedState(onSwipeQuick)
     val stamp = remember { Animatable(1f) }
-    LaunchedEffect(stampAt, motion) {
-        // The gate closing mid-stamp lands it (brief sh-2f note 8).
+    var dragPx by remember(session.openId) { mutableFloatStateOf(0f) }
+    val quick = session.quickAnswer
+    val canSwipe = swipeEnabled && quick != null && onSwipeQuick != null
+    LaunchedEffect(stampAt, motion, motionSpeed) {
         if (stampAt == 0L || motion == null) {
             stamp.snapTo(1f)
             return@LaunchedEffect
         }
         stamp.snapTo(0f)
-        stamp.animateTo(1f, stampSpec)
+        stamp.animateTo(1f, stampSpec(motionSpeed))
     }
     Box(
         Modifier
             .fillMaxWidth()
             .height(sizes.ticket(lines).dp)
             .pointerInput(session.openId) { detectTapGestures(onTap = { open.value(shown.value) }) }
+            .then(
+                if (canSwipe) {
+                    val quickAnswer = quick
+                    val canDecline = quickAnswer.declineBool != null
+                    Modifier.pointerInput(session.openId, quickAnswer.askId, quickAnswer.fingerprint) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragPx = 0f },
+                            onDragCancel = { dragPx = 0f },
+                            onDragEnd = {
+                                val threshold = size.width * 0.36f
+                                val offset = dragPx
+                                dragPx = 0f
+                                when {
+                                    offset >= threshold -> quickSwipe.value?.invoke(shown.value, quickAnswer, false)
+                                    canDecline && offset <= -threshold -> quickSwipe.value?.invoke(shown.value, quickAnswer, true)
+                                }
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                val minDrag = if (canDecline) -size.width * 0.5f else 0f
+                                val maxDrag = size.width * 0.5f
+                                val next = (dragPx + dragAmount).coerceIn(minDrag, maxDrag)
+                                if (abs(next) > 6f) change.consume()
+                                dragPx = next
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .clearAndSetSemantics {
                 contentDescription = waitingDescription(shown.value, readAtMs)
                 role = Role.Button
@@ -580,7 +814,33 @@ internal fun WaitingTicket(
                 }
             },
     ) {
-        TicketFace(session, readAtMs, clock, lines, motion, stamp = stamp)
+        if (canSwipe && abs(dragPx) > 12f) {
+            val preview = if (dragPx > 0f) "→ ${quick.primaryLabel}" else "← ${quick.declineLabel.orEmpty()}"
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                contentAlignment = if (dragPx > 0f) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                Text(
+                    text = preview,
+                    style = PassCapsStyle,
+                    color = PassOrange,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        TicketFace(
+            session = session,
+            readAtMs = readAtMs,
+            clock = clock,
+            lines = lines,
+            motion = motion,
+            stamp = stamp,
+            rush = rush,
+            dragPx = dragPx,
+        )
     }
 }
 
@@ -598,6 +858,8 @@ private fun TicketFace(
     motion: PassMotion?,
     stamp: Animatable<Float, AnimationVector1D>? = null,
     tear: Animatable<Float, AnimationVector1D>? = null,
+    rush: Boolean = false,
+    dragPx: Float = 0f,
 ) {
     val twoLines = lines >= 2
     Box(
@@ -605,16 +867,20 @@ private fun TicketFace(
             .fillMaxSize()
             // Its words stay inside the row it was measured for, whatever the font scale (note 4).
             .clipToBounds()
-            .graphicsLayer { tear?.let { alpha = 1f - it.value } }
+            .graphicsLayer {
+                tear?.let { alpha = 1f - it.value }
+                if (dragPx != 0f) translationX = dragPx
+            }
             .drawWithContent {
                 val slideDp = tear?.let { it.value * TEAR_SLIDE_DP } ?: 0f
                 val dropDp = stamp?.let { -STAMP_DROP_DP * (1f - it.value) } ?: 0f
                 translate(left = slideDp.dp.toPx(), top = dropDp.dp.toPx()) {
-                    // The edge breathes while the pass is alive; nothing else on a ticket moves.
+                    // The edge breathes while the pass is alive; RUSH thickens the bar on the oldest ticket.
                     val edge = motion?.let { breatheAlpha(it.breathe.value) } ?: 1f
+                    val edgeWidth = if (rush) 5.dp.toPx() else 3.dp.toPx()
                     drawRect(
                         color = PassOrange.copy(alpha = edge),
-                        size = Size(3.dp.toPx(), size.height),
+                        size = Size(edgeWidth, size.height),
                     )
                     if (twoLines) {
                         val y = size.height - 0.5.dp.toPx()
@@ -632,8 +898,8 @@ private fun TicketFace(
             .padding(start = 12.dp, end = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        // A ticket with no waitingSinceMs has no wait to show: no timer at all, not a made-up one.
         val since = session.waitingSinceMs
+        val timerPrefix = if (rush) "RUSH " else ""
         if (twoLines) {
             Column(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -647,7 +913,7 @@ private fun TicketFace(
                     )
                     if (since != null) {
                         Spacer(Modifier.width(8.dp))
-                        PassTimerText(clock, readAtMs, since, PassOrange)
+                        PassTimerText(clock, readAtMs, since, PassOrange, prefix = timerPrefix)
                     }
                 }
                 Text(
@@ -670,7 +936,7 @@ private fun TicketFace(
                 )
                 if (since != null) {
                     Spacer(Modifier.width(8.dp))
-                    PassTimerText(clock, readAtMs, since, PassOrange)
+                    PassTimerText(clock, readAtMs, since, PassOrange, prefix = timerPrefix)
                 }
             }
         }
@@ -972,8 +1238,14 @@ internal fun MoreRow(
 
 /** The ticking wait or run. */
 @Composable
-private fun PassTimerText(clock: State<Long>, readAtMs: Long, sinceMs: Long, color: Color) {
-    TickedText(clock, PassTimerStyle, color) { now -> passTimer(passAgeMs(now, readAtMs, sinceMs)) }
+private fun PassTimerText(
+    clock: State<Long>,
+    readAtMs: Long,
+    sinceMs: Long,
+    color: Color,
+    prefix: String = "",
+) {
+    TickedText(clock, PassTimerStyle, color) { now -> prefix + passTimer(passAgeMs(now, readAtMs, sinceMs)) }
 }
 
 @Composable

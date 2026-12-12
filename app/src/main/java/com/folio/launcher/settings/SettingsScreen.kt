@@ -61,6 +61,7 @@ import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
+import com.folio.launcher.data.MotionSpeed
 import com.folio.launcher.data.OpenCodeConnectResult
 import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenCodeSaved
@@ -94,6 +95,8 @@ fun SettingsScreen(
     onCycleAi: () -> Unit,
     /** Settings › Home: the other style (brief sh-3); the row itself decides whether there is one. */
     onHomeStyle: (HomeStyle) -> Unit = {},
+    /** Settings › Home: cycles pass motion speed (Calm / Normal / Lively). */
+    onCycleMotionSpeed: () -> Unit = {},
     onSetOpenRouterKey: (String) -> Boolean,
     onClearOpenRouterKey: () -> Unit,
     /** Out of credit, tapped with no new key on the clipboard (topped up since): try the saved key again. */
@@ -239,6 +242,14 @@ fun SettingsScreen(
                         tag = "showClock",
                         onChange = onShowClock,
                     )
+                    SettingsRow(
+                        "Motion",
+                        when (state.motionSpeed) {
+                            MotionSpeed.Calm -> "Calm · slower, softer pass motion"
+                            MotionSpeed.Normal -> "Normal · tap to cycle Calm / Lively"
+                            MotionSpeed.Lively -> "Lively · brisk pass motion"
+                        },
+                    ) { onCycleMotionSpeed() }
                     SettingsRow(
                         "Hidden apps",
                         if (hiddenApps.isEmpty()) {

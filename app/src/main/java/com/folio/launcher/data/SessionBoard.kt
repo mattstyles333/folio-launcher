@@ -17,6 +17,21 @@ enum class AskKind { Question, Permission }
  * its one-line headline, when it was raised and the server's id for it. [sinceMs] is settled once,
  * at first sight, and kept while that same [askId] stays pending; it is never "now".
  */
+/**
+ * A safe one-gesture swipe answer for a simple single-field question form (Yes/No or first single
+ * choice without free text). Permissions never carry a [QuickAnswer]: they stay hold-to-approve.
+ */
+data class QuickAnswer(
+    val askId: String,
+    val fingerprint: String,
+    val fieldKey: String,
+    val primaryLabel: String,
+    val primaryText: String? = null,
+    val primaryBool: Boolean? = null,
+    val declineLabel: String? = null,
+    val declineBool: Boolean? = null,
+)
+
 data class PendingAsk(
     val kind: AskKind,
     val headline: String?,
@@ -24,6 +39,8 @@ data class PendingAsk(
     val askId: String,
     /** The questions the form shows; 0 when unknown or when this is a permission. */
     val count: Int = 0,
+    /** Live-only swipe answer for a simple single-field question; always null for permissions. */
+    val quickAnswer: QuickAnswer? = null,
 )
 
 /**
@@ -74,6 +91,8 @@ data class BoardSession(
     /** Live activity label (e.g. "editing files", "running command") or short status shown on running rows. */
     val nowLine: String? = null,
     val stepLine: String? = null,
+    /** Live-only quick swipe answer for a simple Yes/No or single-choice question; never persisted. */
+    val quickAnswer: QuickAnswer? = null,
 )
 
 /** One `todowrite` call's progress: [done] counts completed, [total] excludes cancelled (brief ind-1). */
@@ -286,6 +305,7 @@ object SessionRules {
                     todoDone = todos[row.id]?.done,
                     todoTotal = todos[row.id]?.total,
                     nowLine = activities[row.id]?.takeIf { state == SessionState.Working },
+                    quickAnswer = asker?.second?.quickAnswer,
                 )
                 all += base
                 railRows += base

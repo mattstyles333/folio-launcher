@@ -80,6 +80,7 @@ import com.folio.launcher.data.HomeLink
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OpenCodeLink
+import com.folio.launcher.data.QuickAnswer
 import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.data.SearchHint
@@ -152,6 +153,12 @@ fun HomeScreen(
     onInterruptSession: (String) -> Unit = {},
     /** Follow-up prompt sent to an existing session from its docket. */
     onSendFollowUp: (String, String) -> Unit = { _, _ -> },
+    /** Focus clip on the pass header: toggles holding incoming non-rush asks. */
+    onTogglePassHeld: () -> Unit = {},
+    /** Stamps today's epoch day once the once-a-day "Service." clear moment plays. */
+    onServicePlayed: () -> Unit = {},
+    /** Swipe-to-answer on a simple waiting ticket after the 3 s Undo window. */
+    onQuickAnswer: (BoardSession, QuickAnswer, Boolean) -> Unit = { _, _, _ -> },
     /** The peek card's drag down, a tap outside it, Back or Home. */
     onClosePeek: () -> Unit = {},
     /**
@@ -726,6 +733,12 @@ fun HomeScreen(
                                     preRead = state.boardPreRead,
                                     // The counts line opens the whole board: a group with no room is one tap away.
                                     onShowAll = { boardOpen = true },
+                                    motionSpeed = state.motionSpeed,
+                                    passHeld = state.passHeld,
+                                    serviceDay = state.serviceDay,
+                                    onToggleHold = onTogglePassHeld,
+                                    onServicePlayed = onServicePlayed,
+                                    onQuickAnswer = onQuickAnswer,
                                     modifier = Modifier
                                         .padding(horizontal = 20.dp)
                                         .graphicsLayer {

@@ -13,6 +13,9 @@ Local search, Jev on the search pill, and the Ask overlay: routes, gating, and w
 ## Search and the Ask overlay
 
 - Search pill: tap. No search gesture. Long-press Search: Ask overlay for the chosen AI app.
+- Instant local answers (`data/LocalAnswer.kt`): before calling Jev or OpenRouter, arithmetic
+  (including percentages), common unit conversions (`km`/`mi`, `°C`/`°F`, `kg`/`lb`, etc.), and
+  timezone lookups/conversions (`time in tokyo`, `9am est in uk`) are answered offline on-device.
 
 - Search with a key (Settings → Advanced → Jev: copy an OpenRouter key, tap; hold to remove):
   opening search with a usable key opens OpenRouter's connection (one `GET /key`, no tokens; at most

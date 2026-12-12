@@ -447,6 +447,9 @@ class MainActivity : ComponentActivity() {
                             onApprovePeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = true) },
                             onInterruptSession = viewModel::interruptSession,
                             onSendFollowUp = viewModel::sendFollowUp,
+                            onTogglePassHeld = viewModel::togglePassHeld,
+                            onServicePlayed = viewModel::markServicePlayed,
+                            onQuickAnswer = viewModel::sendQuickAnswer,
                             onClosePeek = { viewModel.closePeek() },
                         )
                     }
@@ -466,6 +469,7 @@ class MainActivity : ComponentActivity() {
                             onUnhideApp = { viewModel.unhideApp(it) },
                             onCycleAi = { viewModel.cycleAi() },
                             onHomeStyle = { viewModel.setHomeStyle(it) },
+                            onCycleMotionSpeed = { viewModel.cycleMotionSpeed() },
                             onSetOpenRouterKey = viewModel::setOpenRouterKey,
                             onClearOpenRouterKey = { viewModel.clearOpenRouterKey() },
                             onRetryOpenRouterKey = { viewModel.retryOpenRouterKey() },
