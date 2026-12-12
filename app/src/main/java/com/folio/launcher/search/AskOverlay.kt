@@ -150,7 +150,7 @@ fun AskOverlay(
                             // is disabled; otherwise it is today's launch (brief folio-9b).
                             onGo = {
                                 if (openCode) {
-                                    if (canSend) project?.let { onSend(typed, it.directory) }
+                                    if (canSend) onSend(typed, project.directory)
                                 } else {
                                     onAsk(query)
                                 }

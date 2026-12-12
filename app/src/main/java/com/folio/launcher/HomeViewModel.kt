@@ -8,9 +8,8 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import com.folio.launcher.car.CallButton
 import com.folio.launcher.car.CallSetup
-import com.folio.launcher.car.CarMediaSwitch
+import com.folio.launcher.car.CarCoordinator
 import com.folio.launcher.car.CarProbe
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AiKind
@@ -61,8 +60,7 @@ import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.data.resolvedHomeStyle
-import com.folio.launcher.data.SearchBrain
-import com.folio.launcher.data.SearchCache
+import com.folio.launcher.data.SearchCoordinator
 import com.folio.launcher.data.SearchHint
 import com.folio.launcher.data.SearchRoute
 import com.folio.launcher.data.SessionBoard
@@ -119,21 +117,6 @@ class HomeViewModel(
     private val appsRepo = app.appRepository
     private val ringer = app.ringer
 
-    private val print = PrintController(
-        scope = viewModelScope,
-        repo = app.wallpaper,
-        prefsStore = prefsStore,
-        fitQuote = ::fitQuote,
-        network = app.connectivity.network,
-    )
-
-    /**
-     * The last good board on disk (brief fl-1), read synchronously here so the first frame has the
-     * rows. [savedBoard] is what it holds (or what the last write put there), so a read that changes
-     * nothing and moves no clock writes nothing. The prefs are read once, synchronously, alongside
-     * the file (brief fl-1b): the first frame is this server's board in the current style, and a
-     * board under another server (or none) is rejected before anything is published.
-     */
     private val boardStore = BoardStore(app)
 
     private val loadedBoard: StoredBoard? = runCatching { boardStore.load() }.getOrNull()
@@ -149,8 +132,37 @@ class HomeViewModel(
             isDefaultHome = RingerController.isDefaultHome(app),
             grants = grants(),
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
-            canPostNotifications = canPostNotifications(),
+            canPostNotifications = CarProbe.appBlockedReason(app) == null,
         ),
+    )
+
+    private val search = SearchCoordinator(
+        app = app,
+        scope = viewModelScope,
+        prefsStore = prefsStore,
+        usageStore = usageStore,
+        appsRepo = appsRepo,
+        launchesNow = { state.value.launches },
+        aiLabelNow = { state.value.aiLabel },
+        brainState = { extra.value.brain to extra.value.pasted },
+        updateBrain = { brain, pasted -> extra.update { it.copy(brain = brain, pasted = pasted) } },
+        openAi = ::openAi,
+    )
+
+    private val car = CarCoordinator(
+        app = app,
+        scope = viewModelScope,
+        prefsStore = prefsStore,
+        onCallSetup = { setup -> extra.update { it.copy(callSetup = setup) } },
+        onNotificationsAllowed = { allowed -> extra.update { it.copy(canPostNotifications = allowed) } },
+    )
+
+    private val print = PrintController(
+        scope = viewModelScope,
+        repo = app.wallpaper,
+        prefsStore = prefsStore,
+        fitQuote = search::fitQuote,
+        network = app.connectivity.network,
     )
 
     private val railLock = Mutex()
@@ -163,26 +175,11 @@ class HomeViewModel(
     /** Settings screens the activity should open; it reports back with [onAccessReturned]. */
     val accessRequests: Flow<AccessScreen> = _accessRequests.receiveAsFlow()
 
-    private val searchQuery = MutableStateFlow("")
-    private val _searchHint = MutableStateFlow(SearchHint())
-
     /** Jev's route (and DeepSeek's line) for what's typed in search. Empty without a key. */
-    val searchHint: StateFlow<SearchHint> = _searchHint.asStateFlow()
-
-    /** What Jev and DeepSeek said this session, by query; a query typed again needs no call. */
-    private val searchCache = SearchCache(viewModelScope)
-
-    /** When OpenRouter's connection was last opened ahead of Jev (elapsedRealtime); null: not yet. */
-    private var jevWarmedAt: Long? = null
+    val searchHint: StateFlow<SearchHint> = search.searchHint
 
     /** When system usage was last read (elapsedRealtime); null until the first read. */
     private var usageQueriedAt: Long? = null
-
-    /** OpenRouter said too many calls: Jev waits until then (elapsedRealtime). */
-    private var jevPausedUntil = 0L
-
-    /** A pasted key being checked. Removing the key, or pasting another, drops it before it's saved. */
-    private var keyCheck: Job? = null
 
     /** The OpenCode poll (contract §3): runs only between [onStarted] true and false. */
     private var openCodeJob: Job? = null
@@ -344,17 +341,8 @@ class HomeViewModel(
             // Brief folio-off-1: the poll follows the default network, never a dead link.
             app.connectivity.network.collect { net -> onNetChanged(net) }
         }
-        viewModelScope.launch {
-            // Brief aa-1: the stored switch is what the row shows, and the media service's own
-            // enabled setting is put back in step with it once per process (a reinstall resets the
-            // component to the manifest's off). Cheap: one read, one idempotent check.
-            val wantCar = prefsStore.data.first().androidAutoApp
-            if (CarMediaSwitch.isEnabled(app) != wantCar) CarMediaSwitch.setEnabled(app, wantCar)
-        }
-        // Brief aa-2: a consent screen a process death left behind is settled first, then what
-        // Settings › Car's call row shows. Nothing is allocated, bound or pressed beyond that.
-        settlePendingCall()
-        refreshCallSetup()
+        car.init()
+        search.start()
         viewModelScope.launch {
             combine(prefsStore.data, usageStore.data, appsRepo.apps) { p, u, a -> Triple(p, u, a) }
                 .collect { (prefs, usage, apps) ->
@@ -378,15 +366,6 @@ class HomeViewModel(
             ringer.refusedSilent.collect { refused ->
                 if (refused || !prefsStore.data.first().silentHint) return@collect
                 prefsStore.update { p -> if (p.silentHint && !ringer.refusedSilent.value) p.copy(silentHint = false) else p }
-            }
-        }
-        viewModelScope.launch { searchQuery.collectLatest(::think) }
-        viewModelScope.launch(Dispatchers.Default) {
-            // Each app list's labels folded once, here: not on the main thread at search's first keystroke.
-            // Jev's last offer goes with the list it was built over, so that list's icons aren't kept.
-            appsRepo.apps.collect {
-                Ranking.prepareSearch(it)
-                searchCache.appsChanged(it)
             }
         }
         viewModelScope.launch {
@@ -463,7 +442,7 @@ class HomeViewModel(
             canPostNotifications = canPostNotifications(),
         )
         // A return from Appear on top or the widget consent comes back through here.
-        refreshCallSetup()
+        car.refreshCallSetup()
         app.signals.refresh()
         // Each read makes the system parse every day of events it keeps, and Home resumes all day.
         val now = SystemClock.elapsedRealtime()
@@ -629,159 +608,19 @@ class HomeViewModel(
         viewModelScope.launch { prefsStore.update { it.copy(showClock = show) } }
     }
 
-    /**
-     * Settings › Car › "Android Auto app" (briefs aa-1, aa-1f note 6): one flag and one component.
-     * The component is what Android Auto reads — the media service is declared
-     * `android:enabled="false"` — and it is flipped with DONT_KILL_APP, so nothing here restarts
-     * Opagent. Off first asks a running service to stop (release the session, stop the speech and the
-     * reads, stopSelf), then disables it; on is refused while OpenCode isn't configured, and the
-     * row says "Connect OpenCode first". The row draws the stored flag.
-     */
-    fun setAndroidAutoApp(enabled: Boolean) {
-        viewModelScope.launch {
-            val saved = prefsStore.data.first()
-            val configured = saved.openCodeUrl.isNotEmpty() && saved.openCodePassword.isNotEmpty()
-            if (enabled && !configured) return@launch
-            if (!enabled) CarMediaSwitch.requestStop(app)
-            CarMediaSwitch.setEnabled(app, enabled)
-            // A live instance a controller kept bound was closed by Off; On reopens it (aa-1i 3).
-            if (enabled) CarMediaSwitch.requestOpen()
-            prefsStore.update { it.copy(androidAutoApp = enabled) }
-        }
-    }
+    fun setAndroidAutoApp(enabled: Boolean) = car.setAndroidAutoApp(enabled)
 
-    /**
-     * "Call OpenCode" (brief aa-2), Settings › Car and the car's one row alike: press the OpenCode
-     * app's own Start-call button, else ask OpenCode to open its last session, and record what
-     * happened. Opagent cannot see the call start, so the result says only that the button's click went
-     * out. Nothing is pressed unless this runs — no host was listening until now. The car row calls
-     * this through the service instead.
-     */
-    fun pressCall() {
-        viewModelScope.launch {
-            val widgetId = prefsStore.data.first().carCallWidget
-            prefsStore.update { it.copy(carCallError = "") }
-            CallButton.attempt(app, prefsStore, widgetId)
-            refreshCallSetup()
-        }
-    }
+    fun pressCall() = car.pressCall()
 
-    /**
-     * The widget id an attempt allocated and is asking Android to let Opagent bind (note 2): written
-     * and **awaited** before the consent screen opens, so a process death leaves the one id the
-     * result can still settle. Returns false when the write failed, and the caller releases the id.
-     */
-    suspend fun saveCallPending(widgetId: Int): Boolean = runCatching {
-        prefsStore.update {
-            it.copy(carCallPending = widgetId, carCallError = "")
-        }
-        true
-    }.getOrDefault(false)
+    suspend fun saveCallPending(widgetId: Int): Boolean = car.saveCallPending(widgetId)
 
-    /** A setup step that failed, said in the row (note 1); the row keeps its action. */
-    fun setCallError(line: String) {
-        viewModelScope.launch {
-            prefsStore.update { it.copy(carCallError = line) }
-        }
-    }
+    fun setCallError(line: String) = car.setCallError(line)
 
-    /**
-     * The bind went through without a consent screen: the pending id is now the held one (note 2).
-     */
-    fun callBound(widgetId: Int) {
-        viewModelScope.launch {
-            prefsStore.update {
-                it.copy(carCallWidget = widgetId, carCallPending = 0, carCallError = "")
-            }
-            refreshCallSetup()
-        }
-    }
+    fun callBound(widgetId: Int) = car.callBound(widgetId)
 
-    /**
-     * Android's consent screen came back (note 2): RESULT_OK and the pending id bound keeps it — it
-     * becomes the held id; anything else deletes that same id and clears the pending record. The id
-     * resolved is the persisted one, never whatever the row reads now.
-     */
-    fun resolveCallConsent(ok: Boolean) {
-        viewModelScope.launch {
-            val pending = prefsStore.data.first().carCallPending
-            if (pending <= 0) {
-                refreshCallSetup()
-                return@launch
-            }
-            val kept = ok && withContext(Dispatchers.IO) { CallButton.held(app, pending) }
-            if (kept) {
-                prefsStore.update {
-                    it.copy(carCallWidget = pending, carCallPending = 0, carCallError = "")
-                }
-            } else {
-                CallButton.forget(app, pending)
-                prefsStore.update {
-                    it.copy(
-                        carCallPending = 0,
-                        // The row must not keep naming an id that no longer exists (note 8).
-                        carCallWidget = if (it.carCallWidget == pending) 0 else it.carCallWidget,
-                    )
-                }
-            }
-            refreshCallSetup()
-        }
-    }
+    fun resolveCallConsent(ok: Boolean) = car.resolveCallConsent(ok)
 
-    /**
-     * A pending id left behind by a process that died before the consent screen returned (note 2):
-     * bound to OpenCode now -> it is the held id; not bound -> it is deleted.
-     */
-    private fun settlePendingCall() {
-        viewModelScope.launch {
-            val pending = prefsStore.data.first().carCallPending
-            if (pending <= 0) return@launch
-            val bound = withContext(Dispatchers.IO) { CallButton.held(app, pending) }
-            if (bound) {
-                prefsStore.update { it.copy(carCallWidget = pending, carCallPending = 0) }
-            } else {
-                CallButton.forget(app, pending)
-                prefsStore.update {
-                    it.copy(
-                        carCallPending = 0,
-                        // The row must not keep naming an id that no longer exists (note 8).
-                        carCallWidget = if (it.carCallWidget == pending) 0 else it.carCallWidget,
-                    )
-                }
-            }
-            refreshCallSetup()
-        }
-    }
-
-    /**
-     * "Forget": release the widget id (the binding goes with it), the pending id, the last result
-     * and any error, and cancel an attempt already under way. The host lives in this process, so
-     * this runs on the app thread, where CallButton expects it.
-     */
-    fun forgetCallWidget() {
-        viewModelScope.launch {
-            val prefs = prefsStore.data.first()
-            val widgetId = prefs.carCallWidget
-            if (prefs.carCallPending > 0) CallButton.forget(app, prefs.carCallPending)
-            CallButton.forget(app, widgetId)
-            prefsStore.update {
-                it.copy(carCallWidget = 0, carCallPending = 0, carCall = CarCall(), carCallError = "")
-            }
-            refreshCallSetup()
-        }
-    }
-
-    /**
-     * Re-read the four steps (installed, provider, held, overlay) off the app thread. Every read is
-     * a query, never a bind: the row can say what is missing without changing anything.
-     */
-    private fun refreshCallSetup() {
-        viewModelScope.launch {
-            val prefs = prefsStore.data.first()
-            val setup = withContext(Dispatchers.IO) { CallButton.setup(app, prefs.carCallWidget) }
-            extra.value = extra.value.copy(callSetup = setup)
-        }
-    }
+    fun forgetCallWidget() = car.forgetCallWidget()
 
     /**
      * Settings › Home (brief sh-3): store the choice. The photo starts or stops with the style it
@@ -803,29 +642,11 @@ class HomeViewModel(
     }
 
     /** True when the app itself may post: the runtime permission and Opagent's notifications, not the channel. */
-    fun canPostNotifications(): Boolean = CarProbe.appBlockedReason(app) == null
+    fun canPostNotifications(): Boolean = car.canPostNotifications()
 
-    /**
-     * Settings › Car (brief car-0f): one test message, ten seconds from now, so there is time to be
-     * parked and looking at the car screen. The wait and its one-at-a-time guard belong to
-     * [CarProbe] (a process-wide timer a re-created ViewModel can't duplicate); a second tap while one
-     * is pending does nothing, and nothing is posted when the permission or the Car channel is off —
-     * the row then says which.
-     */
-    fun startCarTest() {
-        CarProbe.start(app, prefsStore)
-    }
+    fun startCarTest() = car.startCarTest()
 
-    /** Android 13+'s runtime request came back (the row's first tap): start the test if it was granted. */
-    fun onNotificationPermissionResult(granted: Boolean) {
-        refreshNotificationAllowed()
-        if (granted) startCarTest()
-    }
-
-    /** The resume read behind the row's second line; nothing else here depends on it. */
-    private fun refreshNotificationAllowed() {
-        extra.value = extra.value.copy(canPostNotifications = canPostNotifications())
-    }
+    fun onNotificationPermissionResult(granted: Boolean) = car.onNotificationPermissionResult(granted)
 
     fun cycleAi() {
         viewModelScope.launch {
@@ -1016,155 +837,17 @@ class HomeViewModel(
         }
     }
 
-    fun onSearchQuery(query: String) {
-        searchQuery.value = query.trim()
-    }
+    fun onSearchQuery(query: String) = search.onSearchQuery(query)
 
-    /** Search opened: with a key, open OpenRouter's connection now, so Jev's first answer doesn't wait on DNS, TCP and TLS. */
-    fun onSearchOpened() {
-        viewModelScope.launch {
-            val key = prefsStore.data.first().openRouterKey
-            val now = SystemClock.elapsedRealtime()
-            if (!jevMayAsk(key) || !SearchBrain.warmDue(now, jevWarmedAt)) return@launch
-            jevWarmedAt = now
-            OpenRouter(key).warm()
-        }
-    }
+    fun onSearchOpened() = search.onSearchOpened()
 
-    /**
-     * Once per keystroke; collectLatest moves on when the next one arrives. A query asked before
-     * shows its route at once; a new one is asked once typing pauses, and that call finishes even
-     * if typing moves on (into [searchCache], for a backspace).
-     */
-    private suspend fun think(query: String) {
-        _searchHint.value = SearchHint(query = query)
-        val key = prefsStore.data.first().openRouterKey
-        if (!jevMayAsk(key)) return
-        if (query.length < SearchBrain.MIN_CHARS) return
-        val apps = appsRepo.apps.value
-        val offer = withContext(Dispatchers.Default) {
-            if (!SearchBrain.worthAsking(query, apps)) return@withContext null
-            searchCache.offer(apps, state.value.launches)
-        } ?: return
-        // In already (a backspace, a retype) or on its way: no pause, and no second call.
-        val known = searchCache.answers(key, offer, query)
-        if (known == null) delay(SearchBrain.PAUSE_MS)
-        val asked = known ?: searchCache.ask(key, offer, query) {
-            val router = OpenRouter(key)
-            router.decide(SearchBrain.state(query), offer.questions).also { noteJevStatus(key, router) }
-        }
-        val answers = asked.await() ?: return
-        val route = when (val picked = SearchBrain.route(query, answers)) {
-            SearchRoute.Ask -> if (state.value.aiLabel.isEmpty()) SearchRoute.Web else picked
-            else -> picked
-        } ?: return
-        when (route) {
-            is SearchRoute.App -> {
-                val app = offer.options[route.name] ?: return
-                _searchHint.value = SearchHint(query, route, app = app)
-            }
-            SearchRoute.Answer -> {
-                val written = searchCache.line(key, query)
-                if (written?.isCompleted != true) _searchHint.value = SearchHint(query, route, answering = true)
-                // Jev's route came from memory, so typing may not have paused yet.
-                if (written == null && known != null) delay(SearchBrain.PAUSE_MS)
-                val writing = written ?: searchCache.write(key, query) {
-                    val router = OpenRouter(key)
-                    // DeepSeek's SKIP is kept, as ""; no answer at all is null, and asked again next time.
-                    router.write(SearchBrain.ANSWER_SYSTEM, query).also { noteJevStatus(key, router) }
-                        ?.let { SearchBrain.cleanAnswer(it).orEmpty() }
-                }
-                val line = writing.await()
-                _searchHint.value = if (!line.isNullOrEmpty()) {
-                    SearchHint(query, route, answer = line)
-                } else {
-                    SearchHint(query, SearchRoute.Web)
-                }
-            }
-            else -> _searchHint.value = SearchHint(query, route)
-        }
-    }
+    fun follow(host: Context, route: SearchRoute, query: String) = search.follow(host, route, query)
 
-    /** A search route that was tapped or entered. App routes launch through [launch]. */
-    fun follow(host: Context, route: SearchRoute, query: String) {
-        when (route) {
-            is SearchRoute.App -> Unit
-            SearchRoute.Web -> openWeb(host, query)
-            SearchRoute.Answer, SearchRoute.Ask ->
-                if (state.value.aiLabel.isNotEmpty()) openAi(host, query) else openWeb(host, query)
-            is SearchRoute.Music -> if (Spotify.search(host, route.term)) {
-                viewModelScope.launch { usageStore.record(Spotify.PACKAGE) }
-            }
-        }
-    }
+    fun setOpenRouterKey(text: String): Boolean = search.setOpenRouterKey(text)
 
-    private fun openWeb(host: Context, query: String) {
-        if (GoogleSearch.search(host, query)) {
-            viewModelScope.launch { usageStore.record(GoogleSearch.PACKAGE) }
-        }
-    }
+    fun retryOpenRouterKey() = search.retryOpenRouterKey()
 
-    /** Jev's quote for a new Bing print, from the shortlist the daily pick heads. Null without a key. */
-    private suspend fun fitQuote(shot: WallpaperRepository.BingShot, salt: Int): Int? {
-        val key = prefsStore.data.first().openRouterKey
-        if (!jevMayAsk(key)) return null
-        val quotes = QuoteBank.load(app)
-        val shortlist = QuoteFit.shortlist(quotes.size, QuoteBank.todayIndex(), salt)
-        val (photo, questions) = QuoteFit.request(QuoteFit.describe(shot.caption, shot.credit), quotes, shortlist)
-        val router = OpenRouter(key)
-        val answers = router.decide(photo, questions)
-        noteJevStatus(key, router)
-        return answers?.let { QuoteFit.pick(it, shortlist) }
-    }
-
-    /** With a key OpenRouter hasn't refused or found out of credit, and not just after "too many calls". */
-    private fun jevMayAsk(key: String): Boolean =
-        jevMayAsk(key, extra.value.brain) && SystemClock.elapsedRealtime() >= jevPausedUntil
-
-    /**
-     * After [router]'s call with [key]. A refused key, or one out of credit or over its limit, stops
-     * Jev until Settings: every call would fail the same way. Too many calls pauses it for a minute.
-     */
-    private suspend fun noteJevStatus(key: String, router: OpenRouter) {
-        val httpStatus = router.lastStatus
-        if (httpStatus == OpenRouter.RATE_LIMITED) jevPausedUntil = SystemClock.elapsedRealtime() + JEV_PAUSE_MS
-        val status = OpenRouter.keyStatus(httpStatus, overLimit = router.lastOverLimit) ?: return
-        // A call that went out with the key before a new paste says nothing about the new one.
-        if (extra.value.pasted == BrainStatus.Checking || prefsStore.data.first().openRouterKey != key) return
-        // News about the saved key: the row says so over an older refused paste.
-        extra.value = extra.value.copy(brain = status, pasted = null)
-    }
-
-    /** Text from the clipboard in Settings. False if it isn't an OpenRouter key. */
-    fun setOpenRouterKey(text: String): Boolean {
-        val key = text.trim()
-        if (!OpenRouter.looksLikeKey(key)) return false
-        extra.value = extra.value.copy(pasted = BrainStatus.Checking)
-        keyCheck?.cancel()
-        keyCheck = viewModelScope.launch {
-            val checked = OpenRouter(key).check()
-            val paste = pasteChecked(checked, extra.value.brain)
-            if (paste.save) {
-                prefsStore.update { it.copy(openRouterKey = key) }
-                jevPausedUntil = 0L
-            }
-            extra.value = extra.value.copy(brain = paste.brain, pasted = paste.pasted)
-        }
-        return true
-    }
-
-    /** Settings › Jev tapped with no new key after OpenRouter said this one is out of credit: try it again. */
-    fun retryOpenRouterKey() {
-        if (extra.value.brain == BrainStatus.NoCredit) extra.value = extra.value.copy(brain = null)
-    }
-
-    fun clearOpenRouterKey() {
-        keyCheck?.cancel()
-        extra.value = extra.value.copy(brain = null, pasted = null)
-        _searchHint.value = SearchHint()
-        searchCache.clear()
-        viewModelScope.launch { prefsStore.update { it.copy(openRouterKey = "") } }
-    }
+    fun clearOpenRouterKey() = search.clearOpenRouterKey()
 
     /**
      * Settings' OpenCode form, on Connect (brief folio-13c): trims the address and the password,
