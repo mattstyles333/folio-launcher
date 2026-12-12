@@ -105,7 +105,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -137,16 +136,10 @@ class HomeViewModel(
      */
     private val boardStore = BoardStore(app)
 
-    private val initialPrefs: Prefs? = runCatching { runBlocking { prefsStore.data.first() } }.getOrNull()
-
     private val loadedBoard: StoredBoard? = runCatching { boardStore.load() }.getOrNull()
 
     @Volatile
-    private var storedBoard: StoredBoard? = loadedBoard?.takeIf { board ->
-        val prefs = initialPrefs
-        prefs != null && prefs.openCodeUrl.isNotEmpty() && prefs.openCodePassword.isNotEmpty() &&
-            board.identity == prefs.openCodeUrl
-    }
+    private var storedBoard: StoredBoard? = loadedBoard
 
     @Volatile
     private var savedBoard: StoredBoard? = storedBoard
@@ -324,7 +317,7 @@ class HomeViewModel(
      * Checking, so the first frame is already the pass (or the photo when nothing was live). Every
      * later rebuild replaces all of it once prefs and the first read land.
      */
-    private val firstFrame: HomeUiState = initialFrame(storedBoard, initialPrefs)
+    private val firstFrame: HomeUiState = initialFrame(storedBoard)
 
     val state: StateFlow<HomeUiState> = combine(
         prefsStore.data,
@@ -346,10 +339,6 @@ class HomeViewModel(
         )
 
     init {
-        // A board the first frame refused (another server, or none saved) is not this build's to
-        // show again: it goes through the same invalidation as a 401 (brief fl-1b). An unreadable
-        // prefs file leaves it alone — this start can't tell whose board it is, the next one can.
-        if (initialPrefs != null && loadedBoard != null && storedBoard == null) boardStore.invalidate()
         print.start()
         viewModelScope.launch {
             // Brief folio-off-1: the poll follows the default network, never a dead link.
@@ -809,6 +798,7 @@ class HomeViewModel(
     }
 
     fun setDiagnostics(on: Boolean) {
+        app.setDiagnosticsFlag(on)
         viewModelScope.launch { prefsStore.update { it.copy(diagnostics = on) } }
     }
 
@@ -1294,7 +1284,7 @@ class HomeViewModel(
      * is drawn from the row at once and filled by [peekLoop]; opening it while another is open
      * replaces it (and cancels the read for the one before).
      */
-    fun openPeek(session: BoardSession) {
+    fun openPeek(session: BoardSession, forCarBoard: Boolean = false) {
         peekJob?.cancel()
         peekJob = null
         peekTotalsJob?.cancel()
@@ -1303,11 +1293,11 @@ class HomeViewModel(
             OpenCodeApp.installed(app.packageManager) != null
         }.getOrDefault(false)
         val token = ++peekSerial
-        // The run this card is about (brief sh-1f note 8): the finish the board showed at the tap,
-        // never whatever finishes while the card is open.
-        peekSeen = session.finishedMs?.let { PeekSeen(token, session.rootId, it) }
+        // Car board auto-paging never marks finished runs or "Your step" tickets as seen, and
+        // never fetches docket token/cost totals it doesn't render.
+        peekSeen = if (forCarBoard) null else session.finishedMs?.let { PeekSeen(token, session.rootId, it) }
         peekRelayedAskId = session.relayedAskId
-        if (session.stepLine != null) markPeekSeen(token)
+        if (!forCarBoard && session.stepLine != null) markPeekSeen(token)
         extra.update {
             it.copy(
                 peek = SessionPeek(
@@ -1325,7 +1315,7 @@ class HomeViewModel(
         peekJob = viewModelScope.launch { peekLoop() }
         // The totals line is the running and finished docket's own (brief ind-2c note 1): a waiting
         // ticket never reads one, and neither does the car board's page, which opens no docket.
-        if (session.state != SessionState.NeedsYou) {
+        if (!forCarBoard && session.state != SessionState.NeedsYou) {
             peekTotalsJob = viewModelScope.launch { readPeekTotals(token, session) }
         }
     }
@@ -1649,6 +1639,15 @@ class HomeViewModel(
      */
     private suspend fun peekLoop() {
         while (true) {
+            if (app.connectivity.network.value == Net.None) {
+                extra.update { state ->
+                    val peek = state.peek ?: return@update state
+                    if (!peek.loading && peek.failed) state else state.copy(peek = peek.copy(loading = false, failed = true))
+                }
+                app.connectivity.network.first { it != Net.None }
+                if (extra.value.peek == null || extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
+                continue
+            }
             refreshPeek()
             // The card closed, or the link was refused: this read's job is done.
             if (extra.value.peek == null || extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
@@ -2233,13 +2232,13 @@ class HomeViewModel(
      * already seeded, so a cold start with no network says Offline on the first frame and a cold
      * start with one is Live from the first frame.
      */
-    private fun initialFrame(stored: StoredBoard?, prefs: Prefs?): HomeUiState {
+    private fun initialFrame(stored: StoredBoard?): HomeUiState {
         val mode = ringer.visual.value
-        if (stored == null || prefs == null) return HomeUiState(versionName = BuildConfig.VERSION_NAME, mode = mode)
+        if (stored == null) return HomeUiState(versionName = BuildConfig.VERSION_NAME, mode = mode)
         val now = System.currentTimeMillis()
         val link = OpenCodeLink.Checking
         val homeLink = LinkPolicy.decide(
-            configured = prefs.openCodeUrl.isNotEmpty() && prefs.openCodePassword.isNotEmpty(),
+            configured = stored.identity.isNotEmpty(),
             net = app.connectivity.network.value,
             netSinceMs = 0L,
             link = link,
@@ -2247,7 +2246,7 @@ class HomeViewModel(
             lastOkAtMs = null,
             now = SystemClock.elapsedRealtime(),
         ).homeLink
-        val style = prefs.resolvedHomeStyle()
+        val style = stored.style
         val groups = stored.groups
         val live = groups.waiting.isNotEmpty() || groups.running.isNotEmpty()
         val stepped = presence.step(
@@ -2262,7 +2261,7 @@ class HomeViewModel(
             mode = mode,
             openCodeLink = link,
             homeLink = homeLink,
-            openCodeAddressSet = prefs.openCodeUrl.isNotEmpty(),
+            openCodeAddressSet = stored.identity.isNotEmpty(),
             openCodeSessions = stored.rail,
             sessionGroups = groups,
             homeStyle = style,
@@ -2319,17 +2318,24 @@ class HomeViewModel(
         // process has a read the board on disk is the held board, in every link state; a board under
         // another server (or under no server at all) is never shown and its file goes.
         val stored = storedBoard
-        val loaded = if (stored != null && stored.identity == prefs.openCodeUrl) {
+        val loaded = if (stored != null && prefs.openCodeUrl.isNotEmpty() &&
+            prefs.openCodePassword.isNotEmpty() && stored.identity == prefs.openCodeUrl
+        ) {
             stored
         } else {
             if (stored != null) dropStoredBoard()
             null
         }
         val board = extraState.openCode ?: loaded?.board
-        // Brief folio-off-2: while the link isn't Ok the held board is judged at the moment it was
-        // read, never the wall clock, so no row ages out during an outage. Ok is the wall clock.
+        // Brief folio-off-2: while the link isn't Ok — or before this start's first read lands —
+        // the held board is judged at the moment it was read, so no row ages out or flashes to the
+        // photo while an unlock read is still waiting on a down server.
         val readAtMs = if (extraState.openCode != null) extraState.openCodeReadAtMs else loaded?.readAtMs ?: 0L
-        val windowsNow = if (openCode != OpenCodeLink.Ok && readAtMs > 0L) readAtMs else System.currentTimeMillis()
+        val windowsNow = if ((openCode != OpenCodeLink.Ok || firstReadPending) && readAtMs > 0L) {
+            readAtMs
+        } else {
+            System.currentTimeMillis()
+        }
         val sessionGroups = if (openCode == OpenCodeLink.NotSet || board == null) {
             SessionGroups()
         } else {

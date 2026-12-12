@@ -370,6 +370,7 @@ class PrintController(
 
     private suspend fun ensureFirst() {
         if (repo.exists()) return
+        if (network.value == Net.None) return
         withClaim {
             // Nothing to avoid: the first print is today's, not a random one from the archive.
             val shot = repo.importBing(avoid = emptySet())

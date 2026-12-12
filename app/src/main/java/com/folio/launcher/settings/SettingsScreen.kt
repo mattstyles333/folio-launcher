@@ -275,7 +275,13 @@ fun SettingsScreen(
                     ) { onPickPhotos() }
                     SettingsRow(
                         "Bing print",
-                        if (state.rollSize > 0) "Back to Bing's prints" else "Double-tap the print for the next one",
+                        when {
+                            state.wallpaperCaption == PrintController.NO_NETWORK ||
+                                state.wallpaperCaption == "Couldn't reach Bing" ||
+                                state.wallpaperCaption == "New print…" -> state.wallpaperCaption
+                            state.rollSize > 0 -> "Back to Bing's prints"
+                            else -> "Double-tap the print for the next one"
+                        },
                     ) { onNextBing() }
                     if (state.hasPreviousPrint) {
                         SettingsRow("Previous print", "The one before this") { onPreviousPrint() }

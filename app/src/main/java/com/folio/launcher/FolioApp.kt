@@ -21,18 +21,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 class FolioApp : Application() {
-    /** The endpoint in force (telemetry thread only: it may read DataStore). */
+    /** Cached in memory from [StartLedger] + [prefsStore] so telemetry never blocks on DataStore. */
+    @Volatile
+    private var diagnosticsEnabled: Boolean = true
+
+    /** The endpoint in force (lock-free, never blocks on DataStore). */
     private fun diagnosticsEndpoint(): String? =
-        if (::prefsStore.isInitialized) {
-            diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { runBlocking { prefsStore.data.first().diagnostics } }
-        } else {
-            // Bare mode may not read DataStore (rule E): the ledger keeps the copy a healthy start
-            // made of Settings › Diagnostics, and that copy is on until one has been made.
-            diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { ledger?.diagnostics() ?: true }
-        }
+        diagnosticsEndpoint(BuildConfig.DIAGNOSTICS_URL) { diagnosticsEnabled }
 
     private var ledger: StartLedger? = null
 
@@ -75,6 +72,7 @@ class FolioApp : Application() {
         // normal or bare (rules A, D). It never throws; any failure is normal mode.
         val start = runCatching { StartLedger(this).also { ledger = it }.begin(BuildConfig.VERSION_CODE) }
             .getOrNull() ?: StartDecision.NORMAL
+        diagnosticsEnabled = runCatching { ledger?.diagnostics() }.getOrNull() ?: true
         safeMode = start.bare
         // Still first, so a crash anywhere below is caught. The endpoint is asked on the telemetry
         // thread: none in debug/local builds; in release, off when Settings › Diagnostics is off.
@@ -95,6 +93,13 @@ class FolioApp : Application() {
             return
         }
         prefsStore = PrefsStore(this)
+        healthyScope.launch {
+            runCatching {
+                prefsStore.data.collect { prefs ->
+                    diagnosticsEnabled = prefs.diagnostics
+                }
+            }
+        }
         usageStore = UsageStore(this)
         appRepository = AppRepository(this)
         ringer = RingerController(this)
@@ -117,6 +122,11 @@ class FolioApp : Application() {
         healthyScope.launch {
             runCatching { ledger?.copyDiagnostics(prefsStore.data.first().diagnostics) }
         }
+    }
+
+    /** Keeps the lock-free telemetry flag in step immediately when toggled in Settings. */
+    fun setDiagnosticsFlag(enabled: Boolean) {
+        diagnosticsEnabled = enabled
     }
 
     /** Every MainActivity.onCreate re-arms the crash window and restarts the healthy timer (rules B', C'). */
