@@ -148,6 +148,10 @@ fun HomeScreen(
     /** Deny, or approve once, the peek card's permission: its id and the fingerprint shown. */
     onDenyPeekPermission: (String, String) -> Unit = { _, _ -> },
     onApprovePeekPermission: (String, String) -> Unit = { _, _ -> },
+    /** Hold-to-stop a running session from its docket. */
+    onInterruptSession: (String) -> Unit = {},
+    /** Follow-up prompt sent to an existing session from its docket. */
+    onSendFollowUp: (String, String) -> Unit = { _, _ -> },
     /** The peek card's drag down, a tap outside it, Back or Home. */
     onClosePeek: () -> Unit = {},
     /**
@@ -982,6 +986,8 @@ fun HomeScreen(
                     onSendAnswer = onSendPeekAnswer,
                     onDenyPermission = onDenyPeekPermission,
                     onApprovePermission = onApprovePeekPermission,
+                    onInterruptSession = onInterruptSession,
+                    onSendFollowUp = onSendFollowUp,
                 )
             }
         }

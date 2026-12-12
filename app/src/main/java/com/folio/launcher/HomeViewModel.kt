@@ -106,6 +106,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class HomeViewModel(
     application: Application,
@@ -183,6 +184,12 @@ class HomeViewModel(
 
     /** The OpenCode poll (contract §3): runs only between [onStarted] true and false. */
     private var openCodeJob: Job? = null
+
+    /** SSE `/api/event` listener that wakes [openCodeJob] immediately while on screen. */
+    private var eventStreamJob: Job? = null
+
+    /** Conflated wakeup channel: SSE events cut the 5 s poll sleep short without overlapping ticks. */
+    private val pollWake = Channel<Unit>(Channel.CONFLATED)
 
     /**
      * Brief folio-off-1: this start's read failures in a row, and when the last good read landed
@@ -278,7 +285,6 @@ class HomeViewModel(
      * finish it never showed can never be marked read through it.
      */
     private var peekSeen: PeekSeen? = null
-    private var peekRelayedAskId: String? = null
 
     /** One card's finished run: which card, and the pair [markSeen] takes. */
     private data class PeekSeen(val token: Long, val rootId: String, val finishedMs: Long)
@@ -979,7 +985,6 @@ class HomeViewModel(
         // Car board auto-paging never marks finished runs or "Your step" tickets as seen, and
         // never fetches docket token/cost totals it doesn't render.
         peekSeen = if (forCarBoard) null else session.finishedMs?.let { PeekSeen(token, session.rootId, it) }
-        peekRelayedAskId = session.relayedAskId
         if (!forCarBoard && session.stepLine != null) markPeekSeen(token)
         extra.update {
             it.copy(
@@ -1010,7 +1015,6 @@ class HomeViewModel(
         peekTotalsJob?.cancel()
         peekTotalsJob = null
         peekSeen = null
-        peekRelayedAskId = null
         extra.update { if (it.peek == null) it else it.copy(peek = null) }
     }
 
@@ -1089,19 +1093,49 @@ class HomeViewModel(
         startAnswer(ask, fingerprint) { client -> client.replyPermission(ask.sessionId, ask.id, fingerprint, approve) }
     }
 
-    /**
-     * One answer, one POST, one at a time app-wide (folio-8-fix notes 3 and 10; folio-8b notes 3
-     * and 8). The ticket is set synchronously before the launch, so a second press — on this card
-     * or another — is refused and told so. Its server is copied from the card's own read, never
-     * chosen by a fresh preferences read; if the preferences have moved since, nothing is sent. The
-     * job outlives the card: a dismiss does not cancel a request already on the wire, and
-     * [applyAnswer] writes only to the card instance the press came from. Nothing it calls can
-     * throw out of it: cancellation is rethrown and every other failure becomes "unknown".
-     */
-    private fun startAnswer(ask: PeekAsk, fingerprint: String, call: suspend (OpenCodeClient) -> AnswerOutcome) {
+    /** Hold-to-stop on a running session's docket: one POST `/interrupt`, never retried. */
+    fun interruptSession(sessionId: String) {
+        val peek = extra.value.peek ?: return
+        if (peek.openId != sessionId) return
+        if (answerInFlight != null) {
+            noticeStillSending(STOP_ACTION_ID)
+            return
+        }
+        if (peek.sendingId.isNotEmpty() || peek.awaitingRefresh) return
+        val syntheticAsk = PeekAsk(kind = PeekAskKind.Question, title = "", id = STOP_ACTION_ID, sessionId = sessionId)
+        startAnswer(syntheticAsk, "", kindOverride = "interrupt", sentLabel = "Stopped.", goneLabel = "Already idle.") { client ->
+            client.interrupt(sessionId)
+        }
+    }
+
+    /** Follow-up prompt from the docket: one POST `/prompt`, never retried. */
+    fun sendFollowUp(sessionId: String, text: String) {
+        val prompt = text.trim()
+        if (prompt.isEmpty()) return
+        val peek = extra.value.peek ?: return
+        if (peek.openId != sessionId) return
+        if (answerInFlight != null) {
+            noticeStillSending(FOLLOWUP_ACTION_ID)
+            return
+        }
+        if (peek.sendingId.isNotEmpty() || peek.awaitingRefresh) return
+        val syntheticAsk = PeekAsk(kind = PeekAskKind.Question, title = "", id = FOLLOWUP_ACTION_ID, sessionId = sessionId)
+        startAnswer(syntheticAsk, "", kindOverride = "followup", sentLabel = "Sent.", goneLabel = "Session is no longer active.") { client ->
+            client.sendFollowUp(sessionId, prompt)
+        }
+    }
+
+    private fun startAnswer(
+        ask: PeekAsk,
+        fingerprint: String,
+        kindOverride: String? = null,
+        sentLabel: String = "Sent.",
+        goneLabel: String = "Already answered.",
+        call: suspend (OpenCodeClient) -> AnswerOutcome,
+    ) {
         val peek = extra.value.peek ?: return
         val server = peek.server ?: return
-        val kind = if (ask.kind == PeekAskKind.Permission) "permission" else "form"
+        val kind = kindOverride ?: if (ask.kind == PeekAskKind.Permission) "permission" else "form"
         if (answerInFlight != null) {
             noticeStillSending(ask.id)
             return
@@ -1124,11 +1158,9 @@ class HomeViewModel(
                 val sameServer = latest != null && latest.openCodeUrl == ticket.url &&
                     latest.openCodePassword == ticket.password
                 val outcome = if (!sameServer) {
-                    // The card was read from a server that is no longer the saved one: nothing sent.
                     AnswerOutcome.ServerChanged
                 } else {
                     try {
-                        // That client, for the ticket's server, never one chosen by a prefs read.
                         call(clientFor(ticket.url, ticket.password))
                     } catch (e: CancellationException) {
                         throw e
@@ -1137,7 +1169,7 @@ class HomeViewModel(
                     }
                 }
                 try {
-                    applyAnswer(ticket, ask, fingerprint, kind, outcome)
+                    applyAnswer(ticket, ask, fingerprint, kind, outcome, sentLabel, goneLabel)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1146,11 +1178,9 @@ class HomeViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // The prefs read or the bookkeeping failed: nothing more is known, so say so once.
                 answerUnknown(ticket, ask, fingerprint, kind)
             } finally {
                 answerInFlight = null
-                // The card's in-flight mark goes with the ticket, whatever happened, if it is open.
                 clearSendingId(ticket)
             }
         }
@@ -1186,6 +1216,8 @@ class HomeViewModel(
         fingerprint: String,
         kind: String,
         outcome: AnswerOutcome,
+        sentLabel: String = "Sent.",
+        goneLabel: String = "Already answered.",
     ) {
         // Telemetry records the attempt whatever happens to it below: names and codes only. A
         // server change and "not set" sent nothing, so they say nothing.
@@ -1252,8 +1284,8 @@ class HomeViewModel(
             return
         }
         val text = when (outcome) {
-            is AnswerOutcome.Sent -> "Sent."
-            is AnswerOutcome.Gone -> "Already answered."
+            is AnswerOutcome.Sent -> sentLabel
+            is AnswerOutcome.Gone -> goneLabel
             is AnswerOutcome.Changed -> "That changed. Look again."
             is AnswerOutcome.NotFound -> "Not sent: OpenCode no longer has that. Check there."
             is AnswerOutcome.Refused -> "OpenCode refused that (${outcome.status})."
@@ -1262,7 +1294,10 @@ class HomeViewModel(
             AnswerOutcome.Unauthorized, AnswerOutcome.NotSet, AnswerOutcome.ServerChanged -> ""
         }
         // Anything that changed the asks (or may have) makes the board re-probe on its next tick.
-        if (sameServer && changes(outcome)) clientFor(ticket.url, ticket.password).reprobeNextTick()
+        if (sameServer && changes(outcome)) {
+            clientFor(ticket.url, ticket.password).reprobeNextTick()
+            pollWake.trySend(Unit)
+        }
         // Only the card instance the press came from is written to, and only its own server; a
         // card closed and reopened (or a paste in between) is a different one, and is left alone.
         if (sameCard && sameServer) {
@@ -1383,11 +1418,6 @@ class HomeViewModel(
         when (fetch.link) {
             OpenCodeLink.Ok -> {
                 val data = fetch.data ?: return
-                val relayedAsk = peekRelayedAskId
-                if (relayedAsk != null && !data.asksFailed && data.asks.none { it.id == relayedAsk }) {
-                    closePeek()
-                    return
-                }
                 extra.update {
                     val peek = it.peek
                     if (peek == null || peek.token != opened.token) {
@@ -1400,7 +1430,7 @@ class HomeViewModel(
                                 saidMarkdown = data.saidMarkdown,
                                 saidSignal = data.saidSignal,
                                 saidFailed = data.saidFailed,
-                                asks = if (relayedAsk == null) data.asks else data.asks.filter { it.id == relayedAsk },
+                                asks = data.asks,
                                 asksFailed = data.asksFailed,
                                 readAtMs = System.currentTimeMillis(),
                                 loading = false,
@@ -1437,11 +1467,10 @@ class HomeViewModel(
     private fun syncPeekHeader(board: SessionBoard) {
         val current = extra.value.peek ?: return
         val row = board.all.firstOrNull { it.rootId == current.rootId && it.openId == current.openId }
-        if (row == null || (peekRelayedAskId != null && peekRelayedAskId != row.relayedAskId)) {
+        if (row == null) {
             closePeek()
             return
         }
-        peekRelayedAskId = row.relayedAskId
         extra.update {
             val peek = it.peek
             if (peek == null || peek.token != current.token) {
@@ -1575,11 +1604,60 @@ class HomeViewModel(
         // pass, the Sessions photo's rail, Print style's rail) keeps what the server last said.
         openCodeClient?.startSchedule()
         openCodeJob = viewModelScope.launch { pollOpenCode() }
+        eventStreamJob = viewModelScope.launch { streamOpenCodeEvents() }
     }
 
     private fun stopOpenCodePoll() {
         openCodeJob?.cancel()
         openCodeJob = null
+        eventStreamJob?.cancel()
+        eventStreamJob = null
+    }
+
+    /**
+     * Subscribes to `/api/event` SSE while on screen so asks, finishes and running tool activity
+     * wake the poll immediately instead of waiting for the 5 s sleep. Falls back transparently to
+     * polling if the stream drops or overflows.
+     */
+    private suspend fun streamOpenCodeEvents() {
+        var backoffMs = SSE_BACKOFF_MIN_MS
+        var lastWakeAt = 0L
+        while (started && app.connectivity.network.value != Net.None &&
+            extra.value.openCodeLink != OpenCodeLink.Unauthorized
+        ) {
+            val prefs = try {
+                prefsStore.data.first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return
+            }
+            if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return
+            val client = clientFor(prefs.openCodeUrl, prefs.openCodePassword)
+            val openedAt = SystemClock.elapsedRealtime()
+            val ok = try {
+                client.watchEvents {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastWakeAt >= SSE_WAKE_DEBOUNCE_MS) {
+                        lastWakeAt = now
+                        client.reprobeNextTick()
+                        pollWake.trySend(Unit)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                true
+            }
+            if (!ok) {
+                noteUnauthorized()
+                return
+            }
+            // A stream that stayed up for >30 s resets its reconnect backoff.
+            if (SystemClock.elapsedRealtime() - openedAt > SSE_STABLE_MS) backoffMs = SSE_BACKOFF_MIN_MS
+            delay(backoffMs)
+            backoffMs = (backoffMs * 2L).coerceAtMost(SSE_BACKOFF_MAX_MS)
+        }
     }
 
     /** A paste, a retry or a hold: Settings says Checking, and the first tick is straight away. */
@@ -1608,7 +1686,7 @@ class HomeViewModel(
                 openCodeFailed()
             }
             val delayMs = nextDelayMs() ?: return
-            delay(delayMs)
+            withTimeoutOrNull(delayMs) { pollWake.receive() }
         }
     }
 
@@ -2177,6 +2255,12 @@ class HomeViewModel(
         /** A press while one answer is already on its way, refused rather than queued (folio-8-fix note 3). */
         private const val STILL_SENDING = "Still sending the last one."
         private const val SERVER_CHANGED = "OpenCode's address changed. Open the card again."
+        private const val SSE_WAKE_DEBOUNCE_MS = 350L
+        private const val SSE_BACKOFF_MIN_MS = 10_000L
+        private const val SSE_BACKOFF_MAX_MS = 30_000L
+        private const val SSE_STABLE_MS = 30_000L
+        const val STOP_ACTION_ID = "__stop__"
+        const val FOLLOWUP_ACTION_ID = "__followup__"
 
         private fun today(): Int = LocalDate.now(ZoneId.systemDefault()).toEpochDay().toInt()
 

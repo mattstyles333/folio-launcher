@@ -77,6 +77,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.folio.launcher.HomeViewModel
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.PeekAsk
 import com.folio.launcher.data.PeekAskKind
@@ -176,6 +177,8 @@ fun SessionPeekCard(
     onSendAnswer: (String, String, Map<Int, FieldInput>) -> Unit = { _, _, _ -> },
     onDenyPermission: (String, String) -> Unit = { _, _ -> },
     onApprovePermission: (String, String) -> Unit = { _, _ -> },
+    onInterruptSession: (String) -> Unit = {},
+    onSendFollowUp: (String, String) -> Unit = { _, _ -> },
 ) {
     val dismissNow = rememberUpdatedState(onDismiss)
     val openedAt = remember(peek.token) { SystemClock.uptimeMillis() }
@@ -288,10 +291,10 @@ fun SessionPeekCard(
     val askIds = asks.map { it.id }
     LaunchedEffect(askIds) { forms.keys.retainAll(askIds.toSet()) }
     val barAsk = asks.firstOrNull()
-    // The bar is drawn only when it has a control to pin: a permission with no id to answer has
-    // none, and a session that doesn't need you has only its way into OpenCode.
+    val canStop = barAsk == null && peek.state == SessionState.Working && peek.openId.isNotEmpty()
+    val canReply = barAsk == null && !needsYou && peek.openId.isNotEmpty() && !peek.failed
     val barHasControl = if (barAsk == null) {
-        peek.openInstalled
+        peek.openInstalled || canStop || canReply
     } else if (barAsk.kind == PeekAskKind.Permission) {
         barAsk.display().answerable
     } else {
@@ -552,46 +555,78 @@ fun SessionPeekCard(
                 // thumb's reach, however long the answer is. Nothing inside the sheet scrolls it
                 // away.
                 if (barHasControl) {
-                    Column(Modifier.fillMaxWidth()) {
+                    val busy = peek.sendingId.isNotEmpty() || peek.awaitingRefresh
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(bottomInset),
+                    ) {
                         Rule()
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .windowInsetsPadding(bottomInset)
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (barAsk != null) {
-                                AskActions(
-                                    ask = barAsk,
-                                    form = forms.getOrPut(barAsk.id) { AskFormState() },
-                                    live = live,
-                                    busy = peek.sendingId.isNotEmpty() || peek.awaitingRefresh,
-                                    sending = peek.sendingId == barAsk.id,
-                                    armed = armed,
-                                    openInstalled = peek.openInstalled,
-                                    onOpen = { onOpenApp(peek.openId) },
-                                    onSend = onSendAnswer,
-                                    onDeny = onDenyPermission,
-                                    onApprove = onApprovePermission,
-                                    onScrollTo = { target ->
-                                        forms[barAsk.id]?.where?.get(target)?.let { (top, height) ->
-                                            reveal(top, height)
-                                        }
-                                    },
-                                    onReadFirst = { readRequest(barAsk.id) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            } else {
-                                QuietSlab(
-                                    label = "Open in OpenCode",
-                                    enabled = live,
-                                    armed = armed,
-                                    modifier = Modifier.weight(1f),
-                                    onOpen = { onOpenApp(peek.openId) },
-                                )
+                        if (canReply) {
+                            FollowUpBar(
+                                enabled = live && !busy,
+                                sending = peek.sendingId == HomeViewModel.FOLLOWUP_ACTION_ID,
+                                armed = armed,
+                                onSend = { text -> onSendFollowUp(peek.openId, text) },
+                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                            )
+                        }
+                        if (barAsk != null || peek.openInstalled || canStop) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (barAsk != null) {
+                                    AskActions(
+                                        ask = barAsk,
+                                        form = forms.getOrPut(barAsk.id) { AskFormState() },
+                                        live = live,
+                                        busy = busy,
+                                        sending = peek.sendingId == barAsk.id,
+                                        armed = armed,
+                                        openInstalled = peek.openInstalled,
+                                        onOpen = { onOpenApp(peek.openId) },
+                                        onSend = onSendAnswer,
+                                        onDeny = onDenyPermission,
+                                        onApprove = onApprovePermission,
+                                        onScrollTo = { target ->
+                                            forms[barAsk.id]?.where?.get(target)?.let { (top, height) ->
+                                                reveal(top, height)
+                                            }
+                                        },
+                                        onReadFirst = { readRequest(barAsk.id) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    if (peek.openInstalled) {
+                                        QuietSlab(
+                                            label = "Open in OpenCode",
+                                            enabled = live,
+                                            armed = armed,
+                                            modifier = Modifier.weight(1f),
+                                            onOpen = { onOpenApp(peek.openId) },
+                                        )
+                                    }
+                                    if (canStop) {
+                                        StopHoldSlab(
+                                            label = if (peek.sendingId == HomeViewModel.STOP_ACTION_ID) {
+                                                "Stopping…"
+                                            } else {
+                                                "Hold to stop"
+                                            },
+                                            enabled = live && !busy,
+                                            armed = armed,
+                                            modifier = Modifier.weight(1f),
+                                            onHold = { onInterruptSession(peek.openId) },
+                                        )
+                                    }
+                                }
                             }
+                        } else {
+                            Spacer(Modifier.height(12.dp))
                         }
                     }
                 }
