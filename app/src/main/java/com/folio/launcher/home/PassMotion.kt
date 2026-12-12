@@ -44,7 +44,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.FolioBuzz
+import com.folio.launcher.data.MotionSpeed
 import com.folio.launcher.ui.PassCountStyle
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -93,17 +96,22 @@ internal const val BREATHE_MIN = 0.55f
 internal const val BAND_SHARE = 0.28f
 
 /** A ticket coming in: gravity takes it, it lands just past, and settles back. */
-internal val stampSpec = keyframes<Float> {
-    durationMillis = STAMP_MS
+internal fun stampSpec(speed: MotionSpeed = MotionSpeed.Normal) = keyframes<Float> {
+    val scale = speed.scale
+    val total = (STAMP_MS * scale).roundToInt().coerceAtLeast(60)
+    durationMillis = total
     0f at 0
-    0.10f at 40
-    0.55f at 90
-    1.06f at 130
-    1f at STAMP_MS
+    0.10f at (40 * scale).roundToInt().coerceIn(1, total - 1)
+    0.55f at (90 * scale).roundToInt().coerceIn(2, total - 1)
+    1.06f at (130 * scale).roundToInt().coerceIn(3, total - 1)
+    1f at total
 }
 
 /** The tear-off's curve: it leaves, gathering speed. */
-private val tearSpec = tween<Float>(durationMillis = TEAR_MS, easing = CubicBezierEasing(0.3f, 0f, 0.7f, 1f))
+private fun tearSpec(speed: MotionSpeed) = tween<Float>(
+    durationMillis = (TEAR_MS * speed.scale).roundToInt().coerceAtLeast(80),
+    easing = CubicBezierEasing(0.3f, 0f, 0.7f, 1f),
+)
 
 /** The pass's one transition: the running band, the known to-do's cue and the waiting edge's breath. */
 @Stable
@@ -122,14 +130,15 @@ internal class PassMotion(
  * while the sheet is open or an overlay covers the home, and while the system says no motion.
  */
 @Composable
-internal fun rememberPassMotion(live: Boolean): PassMotion? {
+internal fun rememberPassMotion(live: Boolean, speed: MotionSpeed = MotionSpeed.Normal): PassMotion? {
     if (!live) return null
+    val scale = speed.scale
     val transition = rememberInfiniteTransition(label = "the-pass")
     val band = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = BAND_MS, easing = LinearEasing),
+            animation = tween(durationMillis = (BAND_MS * scale).roundToInt(), easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "pass-band",
@@ -139,7 +148,7 @@ internal fun rememberPassMotion(live: Boolean): PassMotion? {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = CUE_HALF_MS, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = (CUE_HALF_MS * scale).roundToInt(), easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "pass-cue",
@@ -148,7 +157,7 @@ internal fun rememberPassMotion(live: Boolean): PassMotion? {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = BREATHE_MS, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = (BREATHE_MS * scale).roundToInt(), easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "pass-breathe",
@@ -244,6 +253,8 @@ internal class PassTicketMotion {
         readAtMs: Long,
         lines: Int,
         still: Boolean,
+        speed: MotionSpeed,
+        context: Context,
         scope: CoroutineScope,
     ) {
         // A still pass is not a read: no ghost is kept and nothing stamps on the way back, and an
@@ -281,18 +292,22 @@ internal class PassTicketMotion {
 
         // Item 5: a ticket that was on the pass and has left slides right and fades. Only a ticket
         // that was drawn can leave, at the slot it had (brief sh-2f note 5).
+        var tore = false
+        val spec = tearSpec(speed)
         before.forEachIndexed { index, session ->
             if (session.rootId in ids) return@forEachIndexed
             if (departing.any { it.session.rootId == session.rootId }) return@forEachIndexed
             val ghost = PassDeparture(session, index, if (beforeLines > 0) beforeLines else lines)
             departing += ghost
+            tore = true
             scope.launch {
                 // A deadline, not a duration (note 5): at any animator scale the ghost is gone
                 // within [TEAR_HOLD_MS] of wall clock.
-                withTimeoutOrNull(TEAR_HOLD_MS) { ghost.tear.animateTo(1f, tearSpec) }
+                withTimeoutOrNull(TEAR_HOLD_MS) { ghost.tear.animateTo(1f, spec) }
                 departing.remove(ghost)
             }
         }
+        if (tore) FolioBuzz.tear(context)
     }
 }
 
@@ -308,11 +323,13 @@ internal fun rememberPassTickets(
     readAtMs: Long,
     lines: Int,
     still: Boolean,
+    speed: MotionSpeed = MotionSpeed.Normal,
 ): PassTicketMotion {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val motion = remember { PassTicketMotion() }
-    LaunchedEffect(shown, readAtMs, lines, still) {
-        motion.onRead(shown, readAtMs, lines, still, scope)
+    LaunchedEffect(shown, readAtMs, lines, still, speed) {
+        motion.onRead(shown, readAtMs, lines, still, speed, context, scope)
     }
     return motion
 }
@@ -323,11 +340,11 @@ internal fun rememberPassTickets(
  * digit flips on first composition.
  */
 @Composable
-internal fun FlipCount(count: Int, colour: Color, flip: Boolean) {
+internal fun FlipCount(count: Int, colour: Color, flip: Boolean, speed: MotionSpeed = MotionSpeed.Normal) {
     val digits = count.toString()
     Row {
         digits.forEachIndexed { index, digit ->
-            key(index) { FlipDigit(digit, colour, flip) }
+            key(index) { FlipDigit(digit, colour, flip, speed) }
         }
     }
 }
@@ -337,7 +354,7 @@ internal fun FlipCount(count: Int, colour: Color, flip: Boolean) {
  * split line, folding down for [FLIP_MS]. Both are read in draw; nothing recomposes per frame.
  */
 @Composable
-private fun FlipDigit(digit: Char, colour: Color, flip: Boolean) {
+private fun FlipDigit(digit: Char, colour: Color, flip: Boolean, speed: MotionSpeed) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val laid = remember(digit) { measurer.measure(digit.toString(), PassCountStyle, maxLines = 1) }
@@ -355,7 +372,8 @@ private fun FlipDigit(digit: Char, colour: Color, flip: Boolean) {
             return@LaunchedEffect
         }
         fold.snapTo(0f)
-        fold.animateTo(1f, tween(durationMillis = FLIP_MS, easing = FastOutSlowInEasing))
+        val ms = (FLIP_MS * speed.scale).roundToInt().coerceAtLeast(80)
+        fold.animateTo(1f, tween(durationMillis = ms, easing = FastOutSlowInEasing))
         shown = digit
         fold.snapTo(1f)
     }

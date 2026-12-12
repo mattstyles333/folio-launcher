@@ -64,6 +64,11 @@ internal class SearchCoordinator(
     }
 
     private suspend fun think(query: String) {
+        val local = LocalAnswer.evaluate(query)
+        if (local != null) {
+            _searchHint.value = SearchHint(query = query, route = SearchRoute.Answer, answer = local)
+            return
+        }
         _searchHint.value = SearchHint(query = query)
         val key = prefsStore.data.first().openRouterKey
         if (!jevMayAsk(key)) return

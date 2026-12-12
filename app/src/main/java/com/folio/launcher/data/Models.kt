@@ -19,6 +19,13 @@ enum class BrainStatus { Off, Checking, Ready, Rejected, Unverified, NoCredit }
 /** How home looks (brief sh-1): the sessions board, or the print. Nothing reads it yet. */
 enum class HomeStyle { Sessions, Print }
 
+/** Motion pacing for the pass (still bypassed under system Remove Animations / Power Save). */
+enum class MotionSpeed(val label: String, val scale: Float) {
+    Calm("Calm", 1.4f),
+    Normal("Normal", 1f),
+    Lively("Lively", 0.65f),
+}
+
 data class LaunchableApp(
     val packageName: String,
     val activityName: String,
@@ -155,6 +162,12 @@ data class HomeUiState(
     val sessionGroups: SessionGroups = SessionGroups(),
     /** The stored home style, else Sessions when OpenCode is configured, else Print (brief sh-1). */
     val homeStyle: HomeStyle = HomeStyle.Print,
+    /** Pass animation pacing chosen in Settings › Home. */
+    val motionSpeed: MotionSpeed = MotionSpeed.Normal,
+    /** Focus clip: while true, non-rush buzzing pauses and waiting tickets tuck under a clip. */
+    val passHeld: Boolean = false,
+    /** Epoch day on which the once-a-day "Service." clear moment last played. */
+    val serviceDay: Int = -1,
     /**
      * Home is the pass, not the print (brief ip-1): true in Sessions style while a session needs you
      * or is running, and for 30 s after the last one finishes; always false in Print style. The one

@@ -32,6 +32,7 @@ import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.LinkDecision
 import com.folio.launcher.data.LinkPolicy
+import com.folio.launcher.data.MotionSpeed
 import com.folio.launcher.data.Net
 import com.folio.launcher.data.OnboardingStep
 import com.folio.launcher.data.OpenCodeApp
@@ -53,6 +54,7 @@ import com.folio.launcher.data.PeekTotals
 import com.folio.launcher.data.Prefs
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.PrintState
+import com.folio.launcher.data.QuickAnswer
 import com.folio.launcher.data.QuoteBank
 import com.folio.launcher.data.QuoteFit
 import com.folio.launcher.data.RailSlot
@@ -107,6 +109,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 class HomeViewModel(
     application: Application,
@@ -645,6 +649,74 @@ class HomeViewModel(
     fun setDiagnostics(on: Boolean) {
         app.setDiagnosticsFlag(on)
         viewModelScope.launch { prefsStore.update { it.copy(diagnostics = on) } }
+    }
+
+    /** Settings › Home: cycles motion pacing Calm → Normal → Lively. */
+    fun cycleMotionSpeed() {
+        viewModelScope.launch {
+            prefsStore.update { prefs ->
+                val entries = MotionSpeed.entries
+                val next = entries[(entries.indexOf(prefs.motionSpeed) + 1) % entries.size]
+                prefs.copy(motionSpeed = next)
+            }
+        }
+    }
+
+    /** Focus clip on the pass header: pauses non-rush buzzes and tucks waiting tickets under a clip. */
+    fun togglePassHeld() {
+        extra.update { it.copy(passHeld = !it.passHeld) }
+    }
+
+    /** Stamps today's epoch day once the "Service." inbox-zero moment plays so it runs at most once/day. */
+    fun markServicePlayed() {
+        val day = today()
+        viewModelScope.launch {
+            prefsStore.update { prefs -> if (prefs.serviceDay == day) prefs else prefs.copy(serviceDay = day) }
+        }
+    }
+
+    /**
+     * Swipe-to-answer on a simple waiting ticket (called only after the 3 s Undo bar expires):
+     * sends one validated form reply with the exact fingerprint shown, never retried.
+     */
+    fun sendQuickAnswer(session: BoardSession, quick: QuickAnswer, decline: Boolean = false) {
+        val pair = extra.value.openCodePair ?: return
+        if (answerInFlight != null) return
+        val answer = buildJsonObject {
+            if (decline) {
+                val boolVal = quick.declineBool ?: return
+                put(quick.fieldKey, boolVal)
+            } else {
+                when {
+                    quick.primaryBool != null -> put(quick.fieldKey, quick.primaryBool)
+                    quick.primaryText != null -> put(quick.fieldKey, quick.primaryText)
+                    else -> return
+                }
+            }
+        }
+        val ticket = AnswerTicket(-1L, session.openId, pair.first, pair.second)
+        answerInFlight = ticket
+        viewModelScope.launch {
+            try {
+                val latest = runCatching { prefsStore.data.first() }.getOrNull() ?: return@launch
+                if (latest.openCodeUrl != pair.first || latest.openCodePassword != pair.second) return@launch
+                val client = clientFor(pair.first, pair.second)
+                val outcome = runCatching {
+                    client.replyForm(session.openId, quick.askId, quick.fingerprint, answer)
+                }.getOrDefault(AnswerOutcome.Unknown)
+                if (outcome == AnswerOutcome.Unauthorized) {
+                    noteUnauthorized()
+                    return@launch
+                }
+                if (outcome is AnswerOutcome.Sent) FolioBuzz.tear(app)
+                if (changes(outcome)) {
+                    client.reprobeNextTick()
+                    pollWake.trySend(Unit)
+                }
+            } finally {
+                answerInFlight = null
+            }
+        }
     }
 
     /** True when the app itself may post: the runtime permission and Opagent's notifications, not the channel. */
@@ -1499,8 +1571,17 @@ class HomeViewModel(
     private fun noteBuzz(board: SessionBoard) {
         if (!started) return
         val now = SystemClock.elapsedRealtime()
-        val needing = board.sessions.filter { it.state == SessionState.NeedsYou }.map { it.rootId to it.openId }
-        val fresh = needing.firstOrNull { it !in buzzed }
+        val wallNow = System.currentTimeMillis()
+        val held = extra.value.passHeld
+        val needingRows = board.sessions.filter { it.state == SessionState.NeedsYou }
+        val needing = needingRows.map { it.rootId to it.openId }
+        val fresh = needingRows.firstOrNull { row ->
+            val key = row.rootId to row.openId
+            if (key in buzzed) return@firstOrNull false
+            // While the pass is held under the focus clip, only a RUSH ticket (15m+) breaks through.
+            if (!held) true
+            else row.waitingSinceMs?.let { wallNow - it >= RUSH_WAIT_MS } == true
+        }?.let { it.rootId to it.openId }
         // Still waiting: its memory is kept fresh, so the grace counts from its last NeedsYou board.
         for (id in needing) if (id in buzzed) buzzed[id] = now
         // Absent from every NeedsYou row for the whole grace: forgotten, so it can buzz again.
@@ -1550,7 +1631,7 @@ class HomeViewModel(
      * in the stored form, so they must not count as a change when deciding to write.
      */
     private fun BoardSession.persisted(): BoardSession =
-        copy(tokensTotal = null, costUsd = null, todoDone = null, todoTotal = null)
+        copy(tokensTotal = null, costUsd = null, todoDone = null, todoTotal = null, quickAnswer = null)
 
     private fun List<BoardSession>.persisted(): List<BoardSession> = map { it.persisted() }
 
@@ -2170,6 +2251,9 @@ class HomeViewModel(
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else readAtMs,
             sessionGroups = sessionGroups,
             homeStyle = homeStyle,
+            motionSpeed = prefs.motionSpeed,
+            passHeld = extraState.passHeld,
+            serviceDay = prefs.serviceDay,
             showPass = presenceNow.showPass,
             boardPreRead = boardPreRead,
             // Brief folio-9: only OpenCode chosen, an address and password saved (so a link), and
@@ -2232,6 +2316,8 @@ class HomeViewModel(
         val canPostNotifications: Boolean = true,
         /** Brief aa-2: what the OpenCode call row's three steps are up to right now. */
         val callSetup: CallSetup = CallSetup(),
+        /** Session-scoped focus clip: pauses non-rush buzzing and tucks waiting tickets. */
+        val passHeld: Boolean = false,
     )
 
     companion object {
@@ -2259,6 +2345,8 @@ class HomeViewModel(
         private const val SSE_BACKOFF_MIN_MS = 10_000L
         private const val SSE_BACKOFF_MAX_MS = 30_000L
         private const val SSE_STABLE_MS = 30_000L
+        /** Wait threshold past which the single oldest waiting ticket marks RUSH and breaks through a hold. */
+        const val RUSH_WAIT_MS = 15L * 60 * 1000
         const val STOP_ACTION_ID = "__stop__"
         const val FOLLOWUP_ACTION_ID = "__followup__"
 

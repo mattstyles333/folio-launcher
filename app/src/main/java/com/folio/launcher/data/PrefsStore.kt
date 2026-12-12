@@ -135,6 +135,10 @@ data class Prefs(
     val openCodePassword: String = "",
     /** Home style (brief sh-1): null = automatic — Sessions when OpenCode is configured, else Print. */
     val homeStyle: HomeStyle? = null,
+    /** Pass motion speed dial: Calm, Normal, or Lively. */
+    val motionSpeed: MotionSpeed = MotionSpeed.Normal,
+    /** Epoch day the once-a-day "Service." inbox-zero clear last played. */
+    val serviceDay: Int = -1,
     /** Finished runs already seen on this phone: rootId → the finishedMs that was read (brief sh-1). */
     val openCodeSeen: Map<String, Long> = emptyMap(),
     /** When the board's groups were first computed; a finish before it counts as read (brief sh-1). */
