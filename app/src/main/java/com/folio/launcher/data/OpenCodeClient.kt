@@ -14,7 +14,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -79,17 +78,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private var pendingProbeCursor = 0
 
     /**
-     * The newest `todowrite` progress read for each running root, with the session `time.updated`
-     * it was read at (brief ind-1): a root is only re-read when that time moved. A null progress is
-     * a read that found no completed `todowrite` (or couldn't parse one), kept so it isn't re-read
-     * until the session changes. Bounded by the sessions a board ever shows.
+     * The newest `todowrite` progress and live tool activity read for each running root, with the
+     * session `time.updated` it was read at: a root is only re-read when that time moved.
      */
-    private val todoCache = HashMap<String, TodoRead>()
-
-    /** Only the selected front roots and their selected children from the last roots pass. */
-    private val frontTasks = mutableMapOf<String, List<FrontTaskRead>>()
-    private val pendingFrontRoots = linkedSetOf<String>()
-    private val retryFrontRoots = linkedSetOf<String>()
+    private val todoCache = HashMap<String, RunningInsight>()
 
     /** Where the last todo pass stopped in the sorted stale roots, the same round robin (brief ind-1). */
     private var todoCursor = 0
@@ -526,6 +518,72 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     }
 
     /** `Session.create`: only the client's id and the project's directory; the agent is the server's. */
+    /**
+     * Interrupts a running session on an explicit docket hold (`POST /api/session/<id>/interrupt`).
+     * Sent once, never retried.
+     */
+    suspend fun interrupt(sessionId: String): AnswerOutcome = withContext(Dispatchers.IO) {
+        if (base.isEmpty() || password.isEmpty() || sessionId.isEmpty()) return@withContext AnswerOutcome.NotSet
+        when (val post = post("/api/session/$sessionId/interrupt", "{}")) {
+            is WirePost.Status -> when {
+                post.code in 200..299 -> AnswerOutcome.Sent(post.code)
+                post.code == 401 -> AnswerOutcome.Unauthorized
+                post.code == 404 -> AnswerOutcome.NotFound(post.code)
+                post.code == 409 -> AnswerOutcome.Gone(post.code)
+                else -> AnswerOutcome.Refused(post.code)
+            }
+            WirePost.NotSent -> AnswerOutcome.Unreachable
+            WirePost.NoReply -> AnswerOutcome.Unknown
+        }
+    }
+
+    /**
+     * Sends a follow-up prompt to an existing session (`POST /api/session/<id>/prompt`).
+     * Sent once, never retried.
+     */
+    suspend fun sendFollowUp(sessionId: String, text: String): AnswerOutcome = withContext(Dispatchers.IO) {
+        val prompt = text.trim()
+        if (base.isEmpty() || password.isEmpty() || sessionId.isEmpty() || prompt.isEmpty()) {
+            return@withContext AnswerOutcome.NotSet
+        }
+        val body = promptBody(newId("msg"), prompt)
+        when (val post = post("/api/session/$sessionId/prompt", body)) {
+            is WirePost.Status -> when {
+                post.code in 200..299 -> AnswerOutcome.Sent(post.code)
+                post.code == 401 -> AnswerOutcome.Unauthorized
+                post.code == 404 -> AnswerOutcome.NotFound(post.code)
+                post.code == 409 -> AnswerOutcome.Gone(post.code)
+                else -> AnswerOutcome.Refused(post.code)
+            }
+            WirePost.NotSent -> AnswerOutcome.Unreachable
+            WirePost.NoReply -> AnswerOutcome.Unknown
+        }
+    }
+
+    /**
+     * Opens `/api/event` SSE stream while Opagent is on screen, invoking [onWake] whenever a
+     * session, permission, form or job event arrives. Returns `false` on 401 (unauthorized),
+     * `true` on clean EOF or transient stream drop so the caller can back off and reconnect.
+     */
+    suspend fun watchEvents(onWake: () -> Unit): Boolean {
+        if (base.isEmpty() || password.isEmpty()) return true
+        return wire.streamEvents(EVENTS) { eventName, data ->
+            val kind = eventName.ifEmpty {
+                runCatching {
+                    (json.parseToJsonElement(data) as? JsonObject)?.string("type")
+                }.getOrNull().orEmpty()
+            }
+            if (kind.isEmpty() ||
+                kind.startsWith("session.") ||
+                kind.startsWith("permission.") ||
+                kind.startsWith("form.") ||
+                kind.startsWith("job.")
+            ) {
+                onWake()
+            }
+        }
+    }
+
     private fun createBody(id: String, directory: String): String = buildJsonObject {
         put("id", id)
         put("location", buildJsonObject { put("directory", directory) })
@@ -637,7 +695,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         val runningRoots = seeds.mapNotNull { SessionRules.rootOf(it, parents) }.distinct().sorted()
         if (probePass) readTodos(runningRoots, rows, gate).forEach { (id, read) -> todoCache[id] = read }
         val todos = HashMap<String, TodoProgress>()
-        for (id in runningRoots) todoCache[id]?.progress?.let { todos[id] = it }
+        val activities = HashMap<String, String>()
+        for (id in runningRoots) {
+            val insight = todoCache[id] ?: continue
+            insight.progress?.let { todos[id] = it }
+            insight.activity?.let { activities[id] = it }
+        }
 
         // Brief folio-7c: a known-pending id that is no longer running is gone — answered and
         // stopped, deleted, or its job ended — so it is forgotten before the probe list is built.
@@ -783,10 +846,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             askId.isNotEmpty() && ms > 0L &&
                 (askId in pendingAskIds || SessionRules.ageMs(nowMs, ms) < SessionRules.SEEN_KEEP_MS)
         }
-        if (refreshRoots) queueFrontRoots(nowMs)
-        if (pendingFrontRoots.isNotEmpty() || retryFrontRoots.isNotEmpty() || frontTasks.isNotEmpty()) {
-            withTimeoutOrNull(FRONT_TASK_DEADLINE_MS) { readFrontTasks(index) }
-        }
         val board = SessionRules.board(
             rows = rows,
             activeIds = activeIds,
@@ -797,13 +856,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             fetchedAtElapsedMs = SystemClock.elapsedRealtime(),
             rootsFull = rootsFull,
             todos = todos,
-            frontTasks = frontTasks.filterKeys { it !in retryFrontRoots }.values
-                .flatten().map { read ->
-                    if (read.readStamp == read.stamp) read.task
-                    else (read.lastGoodTask ?: read.task).copy(awaitingSignal = true)
-                },
-            seen = seen,
-            baselineMs = baselineMs,
+            activities = activities,
         )
         return SessionFetch(
             OpenCodeLink.Ok,
@@ -811,106 +864,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             askTimes = if (stored == knownAskTimes) null else stored,
         )
     }
-
-    private fun queueFrontRoots(nowMs: Long) {
-        val selected = rootRows.values.asSequence()
-            .filter { it.agent == "front" && it.parentId == null && it.updatedMs > 0 &&
-                nowMs - it.updatedMs < FRONT_ROOT_WINDOW_MS }
-            .sortedByDescending { it.updatedMs }
-            .take(FRONT_ROOTS_MAX)
-            .map { it.id }.toSet()
-        frontTasks.keys.retainAll(selected)
-        retryFrontRoots.retainAll(selected)
-        pendingFrontRoots.retainAll(selected)
-        pendingFrontRoots.addAll(selected - retryFrontRoots)
-    }
-
-    private suspend fun readFrontTasks(tickIndex: Int) {
-        var remaining = FRONT_TASK_GETS_MAX - readFrontText(tickIndex, FRONT_TASK_GETS_MAX)
-        val retries = retryFrontRoots.toList()
-        for (rootId in pendingFrontRoots.toList().take(remaining)) {
-            remaining--
-            readFrontChildren(rootId)
-        }
-
-        remaining -= readFrontText(tickIndex, remaining)
-        for (rootId in retries.take(remaining)) readFrontChildren(rootId)
-    }
-
-    private suspend fun readFrontText(tickIndex: Int, budget: Int): Int {
-        val unread = frontTasks.values.flatten()
-            .filter { it.readStamp != it.stamp && it.lastAttempt != tickIndex }
-            .sortedWith(compareBy<FrontTaskRead> { it.lastAttempt }.thenBy { it.stamp })
-            .take(budget)
-        for (read in unread) {
-            val task = read.task
-            val attempted = read.copy(lastAttempt = tickIndex)
-            saveFrontTask(attempted)
-            val messages = readTaskRows("/api/session/${task.id}/message?$LAST_ASSISTANT") ?: continue
-            saveFrontTask(attempted.copy(
-                readStamp = read.stamp,
-                task = task.copy(signal = PeekText.lastSaidSignal(parseMessageRows(messages))),
-                lastGoodTask = null,
-            ))
-        }
-        return unread.size
-    }
-
-    private suspend fun readFrontChildren(rootId: String) {
-        pendingFrontRoots.remove(rootId)
-        // Queue behind pending text even if cancellation interrupts the GET.
-        retryFrontRoots.remove(rootId)
-        retryFrontRoots.add(rootId)
-        val children = readTaskRows("/api/session?parentID=$rootId&order=desc") ?: return
-        val byId = frontTasks[rootId].orEmpty().associateBy { it.task.id }
-        frontTasks[rootId] = parseSessionRows(children).asSequence()
-            .filter { it.parentID == rootId && (it.time?.archived ?: 0L) <= 0L &&
-                (it.agent == "ultra" || it.title.orEmpty().endsWith(ULTRA_TITLE_SUFFIX)) }
-            .distinctBy { it.id }
-            .sortedByDescending { it.time?.updated ?: 0L }
-            .take(FRONT_TASKS_MAX)
-            .map { child -> frontTask(rootId, child, byId[child.id]) }
-            .toList()
-        retryFrontRoots.remove(rootId)
-    }
-
-    private fun saveFrontTask(read: FrontTaskRead) {
-        val task = read.task
-        frontTasks[task.rootId] = frontTasks.getValue(task.rootId).map { if (it.task.id == task.id) read else it }
-    }
-
-    private fun frontTask(rootId: String, child: SessionDto, previous: FrontTaskRead?): FrontTaskRead {
-        val updated = child.time?.updated ?: 0L
-        val stamp = child.time?.idle ?: updated
-        return FrontTaskRead(
-            stamp = stamp,
-            readStamp = previous?.readStamp,
-            lastAttempt = previous?.takeIf { it.stamp == stamp }?.lastAttempt,
-            lastGoodTask = previous?.let { if (it.readStamp == it.stamp) it.task else it.lastGoodTask },
-            task = FrontTask(
-                id = child.id,
-                rootId = rootId,
-                title = child.title.orEmpty().removeSuffix(ULTRA_TITLE_SUFFIX),
-                outcome = child.outcome,
-                busyMs = child.time?.busy,
-                idleMs = child.time?.idle,
-                updatedMs = updated,
-                costUsd = child.cost,
-                tokensTotal = child.tokens?.total(),
-                signal = if (previous?.readStamp == stamp) previous.task.signal else SessionSignal.None,
-                viewedMs = child.time?.viewed,
-            ),
-        )
-    }
-
-    /** Cancellable HTTP: a socket stalled in a body read cannot hold the tick past its budget. */
-    private suspend fun readTaskRows(path: String): JsonArray? =
-        when (val reply = wire.get(path, "task", MAX_BODY_BYTES, onFail = null)) {
-            is WireReply.Body -> runCatching {
-                (json.parseToJsonElement(reply.text) as? JsonObject)?.get("data") as? JsonArray
-            }.getOrNull()
-            else -> null
-        }
 
     /**
      * Rule 1's fallback: the job map knows some parents, this client's cache the ones it looked up
@@ -1405,7 +1358,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         roots: List<String>,
         rows: Map<String, SessionRow>,
         gate: Semaphore,
-    ): Map<String, TodoRead> {
+    ): Map<String, RunningInsight> {
         val stale = roots.filter { id ->
             val updated = rows[id]?.updatedMs ?: return@filter false
             updated > 0L && todoCache[id]?.updatedMs != updated
@@ -1420,29 +1373,25 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         // Only a landed answer is cached; a cap hit or a read failure stays cold so the next due
         // probe tick tries again (brief ind-1b note 4).
-        val out = HashMap<String, TodoRead>()
+        val out = HashMap<String, RunningInsight>()
         for ((id, outcome) in results) {
-            if (outcome is TodoOutcome.Found) out[id] = TodoRead(rows.getValue(id).updatedMs, outcome.progress)
+            if (outcome is TodoOutcome.Found) {
+                out[id] = RunningInsight(rows.getValue(id).updatedMs, outcome.progress, outcome.activity)
+            }
         }
         return out
     }
 
-    /**
-     * One running root's newest completed `todowrite` (brief ind-1, ind-1b notes 2–4). The first
-     * read is a small page, `type=assistant&limit=5&order=desc`; if the newest completed call isn't
-     * in it, the same page at `limit=20` is read once with a 4 MiB cap, so a large tool output
-     * can't make the whole page unreadable. A 401 stops the read as any other does. A body cap hit
-     * or a failed read is [TodoOutcome.Retry] (nothing cached); a page with no completed call is a
-     * landed "no todos" answer. Nothing here throws but cancellation.
-     */
     private suspend fun readTodoProgress(sessionId: String, gate: Semaphore): TodoOutcome {
+        var activity: String? = null
         val first = todoPage(sessionId, TODO_FIRST_LIMIT, MAX_BODY_BYTES, gate)
         when (first) {
             is WireReply.Unauthorized -> throw AuthFailure()
             is WireReply.Body -> {
+                activity = runCatching { newestActivity(first.text) }.getOrNull()
                 val part = runCatching { newestTodowrite(first.text) }.getOrNull()
                 if (part != null) {
-                    return TodoOutcome.Found(runCatching { todoProgressOf(part) }.getOrNull())
+                    return TodoOutcome.Found(runCatching { todoProgressOf(part) }.getOrNull(), activity)
                 }
             }
             // A 5-message page exceeding 1 MiB falls through to the 4 MiB page instead of failing.
@@ -1453,12 +1402,52 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         return when (second) {
             is WireReply.Unauthorized -> throw AuthFailure()
             is WireReply.Body -> {
+                if (activity == null) activity = runCatching { newestActivity(second.text) }.getOrNull()
                 val parsed = runCatching { newestTodowrite(second.text) }
                 if (parsed.isFailure) return TodoOutcome.Retry
-                val part = parsed.getOrNull() ?: return TodoOutcome.Found(null)
-                TodoOutcome.Found(runCatching { todoProgressOf(part) }.getOrNull())
+                val part = parsed.getOrNull() ?: return TodoOutcome.Found(null, activity)
+                TodoOutcome.Found(runCatching { todoProgressOf(part) }.getOrNull(), activity)
             }
             else -> TodoOutcome.Retry
+        }
+    }
+
+    /**
+     * Derives a short human-readable live activity label ("running command", "editing files",
+     * "thinking", …) from the newest assistant message in a newest-first page. Zero extra GETs.
+     */
+    private fun newestActivity(body: String): String? {
+        val newest = rowsOf(body)
+            .asSequence()
+            .mapNotNull { it as? JsonObject }
+            .firstOrNull { it.string("type") == "assistant" }
+            ?: return null
+        val parts = (newest["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        // Parts inside one message run oldest to newest: inspect from the tail backwards.
+        for (part in parts.asReversed()) {
+            when (part.string("type")) {
+                "tool" -> {
+                    val name = part.string("name")?.lowercase().orEmpty()
+                    if (name.isEmpty() || name == "todowrite") continue
+                    return activityLabel(name)
+                }
+                "reasoning" -> return "thinking"
+                "text" -> if (part.string("text")?.isNotBlank() == true) return "writing"
+            }
+        }
+        return null
+    }
+
+    private fun activityLabel(toolName: String): String = when {
+        toolName in setOf("bash", "shell", "run_command", "terminal") -> "running command"
+        toolName in setOf("edit", "write", "patch", "multiedit", "apply_patch", "edit_file", "write_file") -> "editing files"
+        toolName in setOf("read", "view", "read_file", "list", "ls", "list_dir") -> "reading code"
+        toolName in setOf("grep", "glob", "search", "find", "find_by_name", "grep_search") -> "searching code"
+        toolName in setOf("task", "subagent", "agent", "invoke_subagent") -> "running subagent"
+        toolName in setOf("webfetch", "websearch", "search_web", "web_search") -> "searching web"
+        else -> {
+            val clean = toolName.substringAfterLast('_').substringAfterLast('.').replace('-', ' ').trim()
+            if (clean.isEmpty()) "working" else "using ${clean.take(14)}"
         }
     }
 
@@ -1549,9 +1538,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         return TodoProgress(done, total)
     }
 
-    /** What a todo read settled: a landed answer (null = no usable list), or a read to retry. */
+    /** What a running-insight read settled: todo progress + live activity, or retry. */
     private sealed interface TodoOutcome {
-        data class Found(val progress: TodoProgress?) : TodoOutcome
+        data class Found(val progress: TodoProgress?, val activity: String?) : TodoOutcome
         data object Retry : TodoOutcome
     }
 
@@ -1601,22 +1590,15 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** An ask whose better timestamp a later tick still owes (brief sh-1f note 1). */
     private data class AskLookup(val askId: String, val tool: ToolRef)
 
-    /** A todo read's result and the session `time.updated` it was read at (brief ind-1). */
-    private data class TodoRead(val updatedMs: Long, val progress: TodoProgress?)
-
-    private data class FrontTaskRead(
-        val stamp: Long,
-        val readStamp: Long?,
-        val lastAttempt: Int?,
-        val task: FrontTask,
-        val lastGoodTask: FrontTask?,
+    /** A running root's cached todo progress + live activity at [updatedMs]. */
+    private data class RunningInsight(
+        val updatedMs: Long,
+        val progress: TodoProgress?,
+        val activity: String?,
     )
 
     companion object {
-        private const val AUTH_USER = "opencode"
         private const val RUNNING = "running"
-        private const val CONNECT_MS = 4_000
-        private const val READ_MS = 5_000
         private const val PARENT_GETS_MAX = 8
         private const val PARENT_CACHE_MAX = 400
         private const val MAX_IN_FLIGHT = 4
@@ -1634,15 +1616,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
         private const val ROOTS = "/api/session?parentID=null&archived=false&order=desc&limit=40"
         private const val ROOTS_LIMIT = 40
-        private const val FRONT_ROOTS_MAX = 4
-        private const val FRONT_TASKS_MAX = 12
-        private const val FRONT_TASK_DEADLINE_MS = 1_500L
-        private const val FRONT_TASK_GETS_MAX = 6
-        private const val FRONT_ROOT_WINDOW_MS = 24L * 60 * 60 * 1000
-        private const val ULTRA_TITLE_SUFFIX = " · ultra"
         private const val SESSION = "/api/session"
         private const val ACTIVE = "/api/session/active"
         private const val JOBS = "/api/experimental/job"
+        private const val EVENTS = "/api/event"
 
         /** Verified live 2026-11-30: the newest assistant message, reasoning and tool parts included. */
         private const val LAST_ASSISTANT = "type=assistant&limit=1&order=desc"

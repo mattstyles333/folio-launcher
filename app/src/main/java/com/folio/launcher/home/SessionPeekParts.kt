@@ -89,6 +89,7 @@ import com.folio.launcher.ui.DocketMetaStyle
 import com.folio.launcher.ui.DocketMonoStyle
 import com.folio.launcher.ui.DocketOptionStyle
 import com.folio.launcher.ui.DocketSmallStyle
+import com.folio.launcher.ui.PassFail
 import com.folio.launcher.ui.PassOrange
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
@@ -1062,6 +1063,190 @@ private fun HoldSlab(
             color = if (enabled) VoidBlack else PrintMute,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Hold-to-stop slab for a running session: 800 ms pointer-uptime hold (same anti-slip rules as
+ * approve-once, never a tap), styled in muted [PassFail] so [PassOrange] stays exclusively "needs you".
+ */
+@Composable
+internal fun StopHoldSlab(
+    label: String,
+    enabled: Boolean,
+    armed: (Long) -> Boolean,
+    modifier: Modifier = Modifier,
+    onHold: () -> Unit,
+) {
+    val holdNow = rememberUpdatedState(onHold)
+    var startedAt by remember { mutableStateOf<Long?>(null) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(startedAt) {
+        val start = startedAt
+        if (start == null) {
+            progress = 0f
+            return@LaunchedEffect
+        }
+        while (true) {
+            withFrameNanos { frame ->
+                progress = ((frame / 1_000_000L - start).toFloat() / HoldMs.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+    }
+    Box(
+        modifier
+            .heightIn(min = 52.dp)
+            .clip(RowShape)
+            .background(Color.Transparent)
+            .border(
+                width = 1.dp,
+                color = if (enabled) PassFail.copy(alpha = 0.72f) else PrintInk.copy(alpha = 0.22f),
+                shape = RowShape,
+            )
+            .drawBehind {
+                if (progress > 0f) {
+                    drawRect(color = PassFail.copy(alpha = 0.34f), size = Size(size.width * progress, size.height))
+                }
+            }
+            .semantics { contentDescription = label }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    if (!armed(down.uptimeMillis)) return@awaitEachGesture
+                    val bounds = { position: Offset ->
+                        position.x in 0f..size.width.toFloat() && position.y in 0f..size.height.toFloat()
+                    }
+                    if (!bounds(down.position)) return@awaitEachGesture
+                    val start = down.uptimeMillis
+                    startedAt = start
+                    var inside = true
+                    var cancelled = false
+                    var upAt = 0L
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || change.isConsumed) {
+                            cancelled = true
+                            break
+                        }
+                        var left = false
+                        for (sample in change.historical) {
+                            val position = sample.position
+                            if (!bounds(position) ||
+                                (position - down.position).getDistance() > viewConfiguration.touchSlop
+                            ) {
+                                left = true
+                                break
+                            }
+                        }
+                        if (!left) {
+                            val position = change.position
+                            if (!bounds(position) ||
+                                (position - down.position).getDistance() > viewConfiguration.touchSlop
+                            ) {
+                                left = true
+                            }
+                        }
+                        if (left) {
+                            cancelled = true
+                            inside = false
+                            break
+                        }
+                        if (!change.pressed) {
+                            upAt = change.uptimeMillis
+                            break
+                        }
+                    }
+                    startedAt = null
+                    if (!cancelled && inside && upAt - start >= HoldMs) holdNow.value()
+                }
+            }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = DocketButtonStyle,
+            color = if (enabled) PassFail else PrintMute,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Compact follow-up prompt row for an existing session in the docket: lets the owner steer a
+ * running session or continue a finished one without leaving Opagent.
+ */
+@Composable
+internal fun FollowUpBar(
+    enabled: Boolean,
+    sending: Boolean,
+    armed: (Long) -> Boolean,
+    onSend: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val focusManager = LocalFocusManager.current
+    var draft by remember { mutableStateOf("") }
+    val sendNow = rememberUpdatedState(onSend)
+    val canSend = enabled && !sending && draft.trim().isNotEmpty()
+    val submit = {
+        val text = draft.trim()
+        if (canSend && armed(SystemClock.uptimeMillis()) && text.isNotEmpty()) {
+            draft = ""
+            focusManager.clearFocus()
+            sendNow.value(text)
+        }
+    }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .weight(1f)
+                .heightIn(min = 44.dp)
+                .clip(RowShape)
+                .background(PrintInk.copy(alpha = 0.07f))
+                .border(1.dp, PrintInk.copy(alpha = 0.22f), RowShape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            BasicTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                enabled = enabled && !sending,
+                singleLine = true,
+                textStyle = DocketOptionStyle.copy(color = PrintInk),
+                cursorBrush = SolidColor(PrintInk),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submit() }),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    Box {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = "Reply to session…",
+                                style = DocketOptionStyle,
+                                color = PrintMute,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+        }
+        QuietSlab(
+            label = if (sending) "Sending…" else "Send",
+            enabled = canSend,
+            armed = armed,
+            modifier = Modifier.width(86.dp),
+            onOpen = submit,
         )
     }
 }

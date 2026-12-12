@@ -1,27 +1,27 @@
 # Opagent — OpenCode
 
-Opagent reads the owner's own OpenCode server and, on an explicit press, answers it. This is the whole
-edge: what is read, when the poll runs, the board and its docket, and the four writes.
+Opagent reads the owner's own OpenCode server and, on an explicit press, answers, steers or stops it.
+This is the whole edge: what is read, when the poll and SSE stream run, the board and its docket, and the five writes.
 
 ## Architecture
 
 ### The edge, the board and the docket
 
-- `data/OpenCodeClient.kt` (the edge: plain-https reads of the user's own server — the active map
-  and jobs every tick, the roots list every 6th tick and when the running ids change, then the forms
-  and permissions of the working sessions every 3rd, with at most four todo reads on that same 3rd
-  tick (a running root whose update moved, one or two newest-assistant-messages GETs each); Basic auth; 4 s
-  connect / 5 s read; plus a peek's three GETs — and exactly four POSTs: `form/<id>/reply` and
-  `permission/<id>/reply`, each
-  only on the docket's Send / Deny / approve-hold, and `/api/session` (create) +
-  `/api/session/<id>/prompt`, only on Ask's Send with OpenCode chosen — each sent once, never
-  retried; a lost create reply is settled by one `GET /api/session/<id>` and the client-made ids,
-  and no second POST), `data/SessionBoard.kt` (pure: rules 1–9, the summary line, and the projects
-  Ask offers), `data/SessionPeekData.kt` (pure: the peek's types, the text shaping, and the answer's
-  building and checking), `home/SessionRail.kt` (the Pulse Rail where the quote sits),
-  `home/SessionPeek.kt` and `home/SessionPeekParts.kt` (the docket: the sheet in the pass's look,
-  its ask blocks and pinned action bar, and the press handling) and `data/OpenCodeApp.kt` (a
-  session's `opencode://session/<id>`, the docket's button).
+- `data/OpenCodeClient.kt` (backed by `data/OpenCodeWire.kt` and `data/OpenCodeDtos.kt`: unified OkHttp
+  transport over plain-https — the active map and jobs every tick, the roots list every 6th tick and
+  when the running ids change, then the forms and permissions of the working sessions every 3rd, with
+  at most four running-insight reads on that same 3rd tick for both `todowrite` progress and live tool
+  activity such as "running command" / "editing files" / "thinking"; `/api/event` SSE wakeups while on
+  screen with automatic poll fallback; Basic auth; 4 s connect / 5 s read; plus a peek's three GETs —
+  and exactly five POSTs: `form/<id>/reply`, `permission/<id>/reply`, `/api/session` (create),
+  `/api/session/<id>/prompt` (Ask's first prompt or docket follow-up), and `/api/session/<id>/interrupt`
+  (hold-to-stop on a running docket), each sent once, never retried; a lost create reply is settled by
+  one `GET /api/session/<id>` and the client-made ids, and no second POST), `data/SessionBoard.kt` (pure:
+  rules 1–9, the summary line, and the projects Ask offers), `data/SessionPeekData.kt` (pure: the peek's
+  types, the text shaping, and the answer's building and checking), `home/SessionRail.kt` (the Pulse Rail
+  where the quote sits), `home/SessionPeek.kt` and `home/SessionPeekParts.kt` (the docket: the sheet in
+  the pass's look, its ask blocks, follow-up reply input, hold-to-stop, and pinned action bar) and
+  `data/OpenCodeApp.kt` (a session's `opencode://session/<id>`, the docket's button).
 - Settings → OpenCode opens an opaque form over Settings (address, password, Connect, Cancel, and
   Disconnect when either value is saved; `settings/OpenCodeConnect.kt`): Connect parses the address
   (https, host, optional port) and checks it with the typed values before anything is saved —
@@ -42,11 +42,10 @@ edge: what is read, when the poll runs, the board and its docket, and the four w
 - A board row that starts needing you buzzes once per process while Opagent is showing
   (`HomeViewModel.noteBuzz`), never twice for the same row until it stops needing you and asks
   again.
-- The board uses each front root's direct Ultra tasks when available, rolling running descendants
-  up to the task. A `running:` line can keep an idle task working for up to an hour. A pending
-  front ask opens from only the first task to go idle among those asking; other tasks open their
-  own sessions. Failed task reads fall back to the normal root row. These reads share a bounded
-  budget, with failed children reads retried after pending text reads.
+- Native OpenCode sessions (`build`/`plan` roots with `general`/`explore` subagents) roll running
+  subagents up to their root row, showing subagent dots, live tool activity (`nowLine`), and `todowrite`
+  progress. The retired `front`/`ultra` child-task expansion has been removed; `SessionProtocol` Report
+  parsing remains active in the docket for any session.
 - `data/BoardStore.kt` keeps the last good board in `filesDir` (`board.json`: schema, the server's
   normalised URL, the read's wall clock, the home style, the rail rows and the pass's three groups,
   including optional task status and owner-step lines, never a password). The ViewModel loads it

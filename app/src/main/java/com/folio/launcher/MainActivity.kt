@@ -445,6 +445,8 @@ class MainActivity : ComponentActivity() {
                             onSendPeekAnswer = viewModel::sendFormAnswer,
                             onDenyPeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = false) },
                             onApprovePeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = true) },
+                            onInterruptSession = viewModel::interruptSession,
+                            onSendFollowUp = viewModel::sendFollowUp,
                             onClosePeek = { viewModel.closePeek() },
                         )
                     }

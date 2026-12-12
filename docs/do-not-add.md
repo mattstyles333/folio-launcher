@@ -20,10 +20,11 @@ it plays, session data goes nowhere, and the probe carries fixed test text only.
   news/feed, accounts, ads, network beyond Bing wallpaper, GitHub's releases API and Opagent's own
   release APK (self-update only, Settings › Updates and its `update/` package), OpenRouter (Jev +
   DeepSeek, only with the user's own key), the user's own OpenCode server — only the https address
-  and password entered in Settings → OpenCode, plain-https GETs plus exactly four POSTs (a form
-  answer, a permission decision once or reject — never "always" — a session create and its prompt),
-  only on a press: Send, Deny or a full approve-hold on the docket, or Ask's Send with OpenCode
-  chosen, with Basic auth — and the diagnostics endpoint baked in
+  and password entered in Settings → OpenCode, plain-https GETs (plus `/api/event` SSE while on
+  screen) plus exactly five POSTs (a form answer, a permission decision once or reject — never
+  "always" — a session create, a prompt / follow-up prompt, and a hold-to-stop interrupt),
+  only on a press: Send, Deny, a full approve-hold or stop-hold on the docket, or Ask's Send with
+  OpenCode chosen, with Basic auth — and the diagnostics endpoint baked in
   by release CI (`FOLIO_DIAGNOSTICS_URL`; crash reports, errors and start-up time only, no content,
   no keys; off via Settings › Advanced › Diagnostics).
 - Never write that URL in code, tests, docs or commits. Never build an API key or server credential

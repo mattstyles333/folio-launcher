@@ -11,8 +11,8 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
   change is seen on the owner's phone after release; say "not seen on a device" in reports until then.
 - **Do not add** (full list and reasons: `docs/do-not-add.md`): widget host beyond the one Call OpenCode hold, icon packs,
   news/feed, accounts, ads, Android Auto templates or a microphone, network beyond Bing, GitHub releases and OpenCode.
-- **OpenCode is the only server Opagent writes to**, and only on a press: plain-https GETs plus exactly four POSTs
-  (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`), each sent once, never retried.
+- **OpenCode is the only server Opagent writes to**, and only on a press: plain-https GETs (plus `/api/event` SSE while on screen) plus exactly five POSTs
+  (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`, `/api/session/<id>/interrupt`), each sent once, never retried.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
 - **Nothing of a session's content is logged.** No titles, text, prompts or URLs; telemetry carries names, codes and statuses only.
 - **No secrets in the build, the repo or prose.** Never build an API key or server credential into the APK or CI; never write
