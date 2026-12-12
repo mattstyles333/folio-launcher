@@ -13,6 +13,7 @@ import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -84,6 +85,9 @@ class UpdateController(context: Context) {
     /** The release the tracked session was built from; null when no session was created here. */
     @Volatile
     private var sessionOrigin: SessionOrigin? = null
+
+    /** Serialises [job], [jobAutomatic] and [transient] transitions against rapid Off/On/Off. */
+    private val jobLock = Any()
 
     /** The one check, download or install under way (contract: one at a time). */
     @Volatile
@@ -198,13 +202,56 @@ class UpdateController(context: Context) {
         // Off stops the switch's own work where it stands (a check, a download, the screen-off
         // install); a finger's own step is never cancelled here, and every automatic install also
         // re-reads the switch under the gate before it commits.
-        if (!on && jobAutomatic) {
-            job?.cancel()
-            job = null
-            jobAutomatic = false
-            clearStep()
-            publish()
+        if (!on) {
+            val cancelled = synchronized(jobLock) {
+                if (!jobAutomatic) {
+                    false
+                } else {
+                    job?.cancel()
+                    job = null
+                    jobAutomatic = false
+                    clearStep()
+                    true
+                }
+            }
+            if (cancelled) publish()
         }
+    }
+
+    /**
+     * Starts at most one step at a time, assigning [job] before the coroutine can execute so its
+     * `finally` check (`job === thisJob`) can never race against launch or rapid Off/On/Off.
+     */
+    private fun launchStep(
+        automatic: Boolean,
+        initialPhase: UpdatePhase? = null,
+        block: suspend () -> Unit,
+    ): Boolean {
+        val created = synchronized(jobLock) {
+            if (job?.isActive == true) return false
+            jobAutomatic = automatic
+            if (initialPhase != null) transient = initialPhase
+            val launched = scope.launch(start = CoroutineStart.LAZY) {
+                val thisJob = coroutineContext[Job]
+                try {
+                    block()
+                } finally {
+                    synchronized(jobLock) {
+                        if (job === thisJob) {
+                            clearStep()
+                            jobAutomatic = false
+                            job = null
+                        }
+                    }
+                    publish()
+                }
+            }
+            job = launched
+            launched
+        }
+        publish()
+        created.start()
+        return true
     }
 
     /**
@@ -225,16 +272,11 @@ class UpdateController(context: Context) {
      */
     fun download() {
         statusNote = null
-        if (job?.isActive == true) return
         if (!UpdateRules.canDownload(currentState())) {
             publish()
             return
         }
-        jobAutomatic = false
-        transient = UpdatePhase.Downloading
-        publish()
-        job = scope.launch {
-            val thisJob = coroutineContext[Job]
+        launchStep(automatic = false, initialPhase = UpdatePhase.Downloading) {
             try {
                 startup?.join()
                 gate.withLock { downloadLocked() }
@@ -250,14 +292,6 @@ class UpdateController(context: Context) {
                         failedText = "",
                     )
                 }
-            } finally {
-                // Only this job clears its own markers: a cancelled job must never clear a newer
-                // job's spinner or its automatic flag (a rapid Off, On, Off).
-                if (job === thisJob) {
-                    clearStep()
-                    jobAutomatic = false
-                }
-                publish()
             }
         }
     }
@@ -288,11 +322,7 @@ class UpdateController(context: Context) {
             return
         }
         needsPermission = false
-        jobAutomatic = false
-        transient = UpdatePhase.Installing
-        publish()
-        job = scope.launch {
-            val thisJob = coroutineContext[Job]
+        launchStep(automatic = false, initialPhase = UpdatePhase.Installing) {
             try {
                 startup?.join()
                 gate.withLock {
@@ -311,14 +341,6 @@ class UpdateController(context: Context) {
                         failedText = "the phone wouldn't start the install",
                     )
                 }
-            } finally {
-                // Only this job clears its own markers: a cancelled job must never clear a newer
-                // job's spinner or its automatic flag (a rapid Off, On, Off).
-                if (job === thisJob) {
-                    clearStep()
-                    jobAutomatic = false
-                }
-                publish()
             }
         }
     }
@@ -344,13 +366,7 @@ class UpdateController(context: Context) {
             return false
         }
         // One check, download, install or recheck at a time: a tap during one leaves the row as is.
-        if (job?.isActive == true) {
-            publish()
-            return true
-        }
-        jobAutomatic = false
-        job = scope.launch {
-            val thisJob = coroutineContext[Job]
+        val started = launchStep(automatic = false) {
             var ready: Intent? = null
             try {
                 startup?.join()
@@ -362,16 +378,11 @@ class UpdateController(context: Context) {
                 val version = runCatching { store.read().candidateVersion }.getOrDefault("")
                 if (version.isNotEmpty()) confirmNotice = UpdateRules.confirmStatus(version, pulled = false)
                 Telemetry.warn("update.confirm_failed", null, mapOf("result" to e.javaClass.simpleName))
-            } finally {
-                // The recheck's step is done: the panel's three buttons are a person's again. Only
-                // this job clears them: a cancelled one must never clear a newer job's spinner.
-                if (job === thisJob) {
-                    clearStep()
-                    jobAutomatic = false
-                }
-                publish()
             }
-            val intent = ready ?: return@launch
+            val intent = ready ?: return@launchStep
+            // Clear the busy spinner before handing control to the system sheet.
+            clearStep()
+            publish()
             // A dead activity or a refused launch keeps the tap for later instead of losing it.
             val launched = withContext(Dispatchers.Main) { canLaunch() && onReady(intent) }
             if (launched && pendingConfirm === intent) {
@@ -379,6 +390,7 @@ class UpdateController(context: Context) {
                 publish()
             }
         }
+        if (!started) publish()
         return true
     }
 
@@ -525,9 +537,10 @@ class UpdateController(context: Context) {
                     origin.version == snapshot.candidateVersion &&
                     origin.digest == snapshot.candidateDigest
                 if (!sameFile) {
-                    // Whichever way the abandon went, no session of ours is installing any more: the
-                    // row and the panel must not stay on "Installing <v>…" until the next start.
+                    // Whichever way the abandon went, no session of ours is installing or waiting
+                    // any more: the row and panel must not stay disabled until the next start.
                     installing = false
+                    waiting = false
                     transient = null
                     if (!abandonSession()) {
                         // It can't be given up: no Intent may launch it, and the row says why.
@@ -536,7 +549,13 @@ class UpdateController(context: Context) {
                     publish()
                     return
                 }
-                if (confirm == null) return
+                if (confirm == null) {
+                    installing = false
+                    waiting = false
+                    transient = null
+                    publish()
+                    return
+                }
                 pendingConfirm = confirm
                 transient = null
                 installing = false
@@ -757,12 +776,7 @@ class UpdateController(context: Context) {
      * daily resume check re-reads the switch under the gate and stops if it was turned off.
      */
     private fun check(manual: Boolean, ignoreDailyBar: Boolean = false, discoverOnly: Boolean = false) {
-        if (job?.isActive == true) return
-        jobAutomatic = !manual
-        transient = UpdatePhase.Checking
-        publish()
-        job = scope.launch {
-            val thisJob = coroutineContext[Job]
+        launchStep(automatic = !manual, initialPhase = UpdatePhase.Checking) {
             try {
                 startup?.join()
                 gate.withLock {
@@ -774,20 +788,12 @@ class UpdateController(context: Context) {
                 Telemetry.warn("update.check_failed", null, mapOf("type" to e.javaClass.simpleName))
                 write {
                     it.copy(
-                        checkedDay = today(),
+                        checkedDay = if (discoverOnly) it.checkedDay else today(),
                         checkedAtMs = System.currentTimeMillis(),
                         failedKind = "check",
                         failedText = "",
                     )
                 }
-            } finally {
-                // Only this job clears its own markers: a cancelled job must never clear a newer
-                // job's spinner or its automatic flag (a rapid Off, On, Off).
-                if (job === thisJob) {
-                    clearStep()
-                    jobAutomatic = false
-                }
-                publish()
             }
         }
     }
@@ -883,9 +889,12 @@ class UpdateController(context: Context) {
                 transient = null
                 val onDisk = snapshot.candidateReady && snapshot.candidateVersion.isNotEmpty() &&
                     File(updatesDir(), UpdateRules.assetName(snapshot.candidateVersion)).isFile
+                // A discover-only manual refresh doesn't download a missing file, so leave checkedDay
+                // unstamped when a download is still owed for Automatic mode today.
+                val stampDay = !discoverOnly || onDisk
                 write {
                     it.copy(
-                        checkedDay = today,
+                        checkedDay = if (stampDay) today else it.checkedDay,
                         checkedAtMs = System.currentTimeMillis(),
                         latestVersion = UpdateRules.versionOfTag(latest.tag) ?: it.latestVersion,
                     )
@@ -900,9 +909,10 @@ class UpdateController(context: Context) {
                 // Rule 8: dropCandidate gives up the pending confirmation's session with the file.
                 dropCandidate()
                 noteSeen(verdict.version, verdict.asset.digest)
+                // Discover-only leaves checkedDay unstamped so Automatic still downloads today.
                 write {
                     it.copy(
-                        checkedDay = today,
+                        checkedDay = if (discoverOnly) it.checkedDay else today,
                         checkedAtMs = System.currentTimeMillis(),
                         latestVersion = verdict.version,
                     )
@@ -1120,10 +1130,7 @@ class UpdateController(context: Context) {
      * the stored session's state, and silence is the answer whenever any condition is missing.
      */
     private fun autoAttempt() {
-        if (job?.isActive == true) return
-        jobAutomatic = true
-        job = scope.launch {
-            val thisJob = coroutineContext[Job]
+        launchStep(automatic = true) {
             try {
                 startup?.join()
                 gate.withLock { installIfAutomatic() }
@@ -1131,14 +1138,6 @@ class UpdateController(context: Context) {
                 throw e
             } catch (e: Exception) {
                 autoEvent(e.javaClass.simpleName, warn = true)
-            } finally {
-                // Only this job clears its own markers: a cancelled job must never clear a newer
-                // job's spinner or its automatic flag (a rapid Off, On, Off).
-                if (job === thisJob) {
-                    clearStep()
-                    jobAutomatic = false
-                }
-                publish()
             }
         }
     }
@@ -1199,16 +1198,11 @@ class UpdateController(context: Context) {
         // The bare home's own press is newer news than any recheck's words.
         confirmNotice = null
         publish()
-        if (job?.isActive == true) return
         if (!canInstall()) {
             publish()
             return
         }
-        jobAutomatic = false
-        transient = UpdatePhase.Installing
-        publish()
-        job = scope.launch {
-            val thisJob = coroutineContext[Job]
+        launchStep(automatic = false, initialPhase = UpdatePhase.Installing) {
             try {
                 startup?.join()
                 gate.withLock {
@@ -1231,14 +1225,6 @@ class UpdateController(context: Context) {
                         failedText = "the phone wouldn't start the install",
                     )
                 }
-            } finally {
-                // Only this job clears its own markers: a cancelled job must never clear a newer
-                // job's spinner or its automatic flag (a rapid Off, On, Off).
-                if (job === thisJob) {
-                    clearStep()
-                    jobAutomatic = false
-                }
-                publish()
             }
         }
     }

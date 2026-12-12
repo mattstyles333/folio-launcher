@@ -672,12 +672,22 @@ object PeekText {
     }
 
     fun lastSaidSignal(messages: List<PeekMessage>): SessionSignal {
-        val newest = messages.firstOrNull { it.type.equals("assistant", ignoreCase = true) }
-            ?: return SessionSignal.None
-        val text = newest.parts.asSequence()
+        val assistants = messages.filter { it.type.equals("assistant", ignoreCase = true) }
+        if (assistants.isEmpty()) return SessionSignal.None
+        val newest = assistants.first().parts.asSequence()
             .filter { it.type.equals("text", ignoreCase = true) }
             .joinToString("\n") { it.text }
-        return SessionProtocol.parse(text)
+        val firstSignal = SessionProtocol.parse(newest)
+        if (firstSignal != SessionSignal.None) return firstSignal
+        // If the newest assistant turn is a short closing note, still surface an earlier Report.
+        for (earlier in assistants.drop(1)) {
+            val text = earlier.parts.asSequence()
+                .filter { it.type.equals("text", ignoreCase = true) }
+                .joinToString("\n") { it.text }
+            val signal = SessionProtocol.parse(text)
+            if (signal is SessionSignal.Final) return signal
+        }
+        return SessionSignal.None
     }
 
     /** Markdown as plain text: fences lose their marker lines, links keep their words. */

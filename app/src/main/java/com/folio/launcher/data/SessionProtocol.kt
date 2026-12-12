@@ -33,26 +33,32 @@ object SessionProtocol {
         val lines = text.lineSequence().map(String::trim)
             .filter(String::isNotEmpty)
             .toList()
+        val fenceState = fenceMask(lines)
         val lastContent = lines.indexOfLast { !isFence(it) }
-        val closingFences = closingFences(lines)
         for (index in lines.indices.reversed()) {
             val line = lines[index]
+            if (isFence(line)) continue
             val value = line.substringAfter(':', "").trim()
             when (key(line)) {
-                "running" -> if (index == lastContent && value.isNotEmpty()) {
+                "running" -> if (index == lastContent && !fenceState.inside[index] && value.isNotEmpty()) {
                     return SessionSignal.Running(value)
                 }
-                "needs-owner" -> return SessionSignal.NeedsOwner(questions(value, lines, index + 1))
-                "final" -> {
+                "needs-owner" -> if (!fenceState.inside[index]) {
+                    return SessionSignal.NeedsOwner(questions(value, lines, index + 1))
+                }
+                "final" -> if (!fenceState.inside[index]) {
                     val field = reportField(value)
                     if (field?.first == "done") {
-                        report(field.second, lines, index + 1, closingFences)?.let { return it }
+                        report(field.second, lines, index + 1, fenceState)?.let { return it }
                     }
                     return SessionSignal.Final(ReportDone.Unknown)
                 }
             }
             val field = reportField(line)
-            if (field?.first == "done") report(field.second, lines, index + 1, closingFences)?.let { return it }
+            if (field?.first == "done") {
+                report(field.second, lines, index + 1, fenceState, fromInsideFence = fenceState.inside[index])
+                    ?.let { return it }
+            }
         }
         return SessionSignal.None
     }
@@ -61,26 +67,39 @@ object SessionProtocol {
 
     private fun isFence(line: String): Boolean = line.startsWith("```") || line.startsWith("~~~")
 
-    private fun closingFences(lines: List<String>): BooleanArray {
+    private class FenceMask(
+        val inside: BooleanArray,
+        val opening: BooleanArray,
+        val closing: BooleanArray,
+    )
+
+    private fun fenceMask(lines: List<String>): FenceMask {
         var marker = '\u0000'
         var width = 0
-        return BooleanArray(lines.size) { index ->
+        val inside = BooleanArray(lines.size)
+        val opening = BooleanArray(lines.size)
+        val closing = BooleanArray(lines.size)
+        for (index in lines.indices) {
             val line = lines[index]
-            if (!isFence(line)) return@BooleanArray false
+            if (!isFence(line)) {
+                inside[index] = width > 0
+                continue
+            }
             val run = line.indexOfFirst { it != line[0] }.let { if (it < 0) line.length else it }
             when {
                 width == 0 -> {
                     marker = line[0]
                     width = run
-                    false
+                    opening[index] = true
                 }
                 line[0] == marker && run == line.length && run >= width -> {
                     width = 0
-                    true
+                    closing[index] = true
                 }
-                else -> false
+                else -> inside[index] = true
             }
         }
+        return FenceMask(inside, opening, closing)
     }
 
     private fun questions(value: String, lines: List<String>, start: Int): List<String> {
@@ -110,11 +129,20 @@ object SessionProtocol {
         return name to line.substring(match.range.last + 1).trim()
     }
 
-    private fun report(done: String, lines: List<String>, start: Int, closingFences: BooleanArray): SessionSignal.Final? {
+    private fun report(
+        done: String,
+        lines: List<String>,
+        start: Int,
+        fences: FenceMask,
+        fromInsideFence: Boolean = false,
+    ): SessionSignal.Final? {
         val fields = mutableMapOf<String, String>()
         for (index in start until lines.size) {
             val line = lines[index]
-            if (closingFences[index] || key(line) in setOf("final", "running", "needs-owner")) break
+            if (fences.closing[index] || key(line) in setOf("final", "running", "needs-owner")) break
+            // A real Report outside a fence stops before a later fenced code example so example
+            // keys inside the fence never overwrite the Report's own fields.
+            if (!fromInsideFence && (fences.opening[index] || fences.inside[index])) break
             if (isFence(line)) continue
             val (field, value) = reportField(line) ?: continue
             if (field == "done") break

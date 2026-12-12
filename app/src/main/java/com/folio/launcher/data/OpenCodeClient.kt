@@ -509,7 +509,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** The three GETs of one peek, each parsed into the values the card draws. */
     private suspend fun peekRead(sessionId: String, rootId: String): PeekFetch {
         val (message, form, permission) = coroutineScope {
-            val messageReply = async { getQuiet("/api/session/$sessionId/message?$LAST_ASSISTANT", "message") }
+            val messageReply = async { getQuiet("/api/session/$sessionId/message?$PEEK_MESSAGES", "message") }
             val formReply = async { getQuiet("/api/session/$sessionId/form", "form") }
             val permissionReply = async { getQuiet("/api/session/$sessionId/permission", "permission") }
             Triple(messageReply.await(), formReply.await(), permissionReply.await())
@@ -576,7 +576,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         return@withContext AnswerOutcome.Changed
                     }
                 }
-                Reply.Failed -> return@withContext AnswerOutcome.Unreachable
+                Reply.Failed, Reply.TooLarge -> return@withContext AnswerOutcome.Unreachable
             }
             val body = buildJsonObject { put("answer", answer) }.toString()
             when (val post = post("/api/session/$sessionId/form/$formId/reply", body)) {
@@ -630,7 +630,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                         return@withContext AnswerOutcome.Changed
                     }
                 }
-                Reply.Failed -> return@withContext AnswerOutcome.Unreachable
+                Reply.Failed, Reply.TooLarge -> return@withContext AnswerOutcome.Unreachable
             }
             val body = buildJsonObject {
                 put("decision", if (approve) "once" else "reject")
@@ -1242,7 +1242,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     }
                     Reply.Unauthorized -> throw AuthFailure()
                     // A 404 is an id still in the active map but gone: dropped, and never cached (contract §1).
-                    Reply.Gone, Reply.Failed -> Unit
+                    Reply.Gone, Reply.Failed, Reply.TooLarge -> Unit
                 }
             }
             frontier = next.toList()
@@ -1327,7 +1327,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                 out.write(buffer, 0, read)
                 if (out.size() > maxBytes) {
                     if (boardTick) lastFail = mapOf("call" to label, "type" to "body_too_large")
-                    return Reply.Failed
+                    return Reply.TooLarge
                 }
             }
         }
@@ -1644,6 +1644,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         data object Unauthorized : Reply
         /** 404: the id is gone. */
         data object Gone : Reply
+        /** Response exceeded the read's byte cap. */
+        data object TooLarge : Reply
         data object Failed : Reply
     }
 
@@ -1803,6 +1805,8 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
                     return TodoOutcome.Found(runCatching { todoProgressOf(part) }.getOrNull())
                 }
             }
+            // A 5-message page exceeding 1 MiB falls through to the 4 MiB page instead of failing.
+            Reply.TooLarge -> Unit
             else -> return TodoOutcome.Retry
         }
         val second = todoPage(sessionId, TODO_LARGE_LIMIT, TODO_BODY_BYTES, gate)
@@ -2002,6 +2006,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
         /** Verified live 2026-11-30: the newest assistant message, reasoning and tool parts included. */
         private const val LAST_ASSISTANT = "type=assistant&limit=1&order=desc"
+        private const val PEEK_MESSAGES = "type=assistant&limit=3&order=desc"
 
         /** A todo read's page (brief ind-1): the newest assistant messages, newest first. */
         private const val TODO_MESSAGES = "type=assistant&order=desc"

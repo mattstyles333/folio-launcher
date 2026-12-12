@@ -548,7 +548,7 @@ class MainActivity : ComponentActivity() {
                                 onBack = { beginCarLeave("back") },
                                 onOpenPeek = { session ->
                                     carPeek = true
-                                    viewModel.openPeek(session)
+                                    viewModel.openPeek(session, forCarBoard = true)
                                 },
                                 onClosePeek = { viewModel.closePeek() },
                                 onOpenSession = { viewModel.openSession(this@MainActivity, it) },

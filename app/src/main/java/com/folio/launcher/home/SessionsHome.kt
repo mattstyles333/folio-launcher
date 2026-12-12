@@ -269,6 +269,11 @@ private fun PassHeader(
 ) {
     val showAll = rememberUpdatedState(onShowAll)
     val boardButton = hasRows && !refused
+    val staleSpoken = when (homeLink) {
+        is HomeLink.Offline -> "OpenCode is offline"
+        is HomeLink.NotAnswering -> "OpenCode is not answering"
+        else -> ""
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -278,7 +283,11 @@ private fun PassHeader(
                     Modifier
                         .pointerInput(Unit) { detectTapGestures(onTap = { showAll.value() }) }
                         .clearAndSetSemantics {
-                            contentDescription = "Show all sessions"
+                            contentDescription = if (stale && staleSpoken.isNotEmpty()) {
+                                "$staleSpoken. Show all sessions"
+                            } else {
+                                "Show all sessions"
+                            }
                             role = Role.Button
                             onClick {
                                 showAll.value()
