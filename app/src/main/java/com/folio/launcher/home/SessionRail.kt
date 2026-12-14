@@ -161,7 +161,9 @@ fun SessionRail(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = stateWordColor(first.state, accent))) {
+                    // Dims with the rest of the line under Silent (the clock cluster's dim).
+                    val word = stateWordColor(first.state, accent)
+                    withStyle(SpanStyle(color = if (dim) word.copy(alpha = word.alpha * 0.67f) else word)) {
                         append(stateWord(first.state).uppercase())
                     }
                     append(" · ")

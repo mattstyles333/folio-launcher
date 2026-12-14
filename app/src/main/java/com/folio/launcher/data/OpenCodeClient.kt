@@ -858,6 +858,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             rootsFull = rootsFull,
             todos = todos,
             activities = activities,
+            seen = seen,
         )
         return SessionFetch(
             OpenCodeLink.Ok,

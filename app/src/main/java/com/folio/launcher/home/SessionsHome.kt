@@ -83,6 +83,7 @@ import com.folio.launcher.data.QuickAnswer
 import com.folio.launcher.data.SessionGroups
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
+import com.folio.launcher.ui.FrostMute
 import com.folio.launcher.ui.PassAskStyle
 import com.folio.launcher.ui.PassCapsStyle
 import com.folio.launcher.ui.PassCountStyle
@@ -480,7 +481,7 @@ private fun PassHeader(
                             },
                     )
                 }
-                stale -> LinkCue(homeLink, readAtMs, clock)
+                stale -> LinkCue(homeLink, readAtMs, clock, colour = FrostMute)
                 else -> CountsLine(groups, flip, motionSpeed)
             }
         }
@@ -519,7 +520,7 @@ private fun CountsLine(groups: SessionGroups, flip: Boolean, motionSpeed: Motion
     val parts = listOf(
         CountPart(groups.waiting.size, "NEED YOU", PassOrange),
         CountPart(groups.running.size, "RUNNING", PrintInk),
-        CountPart(groups.finished.size, "DONE", PrintMute),
+        CountPart(groups.finished.size, "DONE", FrostMute),
     ).filter { it.count > 0 }
     Row(
         Modifier.fillMaxWidth(),
@@ -530,7 +531,7 @@ private fun CountsLine(groups: SessionGroups, flip: Boolean, motionSpeed: Motion
                 Text(
                     text = "·",
                     style = PassCountStyle,
-                    color = PrintMute,
+                    color = FrostMute,
                     maxLines = 1,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )

@@ -40,16 +40,31 @@ private const val FROST_RADIUS = 3
 private const val FROST_PASSES = 3
 
 /**
- * How dark the scrim over the frosted print is, top to bottom. [Pass] keeps the counts line and the
- * rows readable on a pale print (snow, sky); [Page] is darker still for Settings' small grey words.
+ * The brightest a frosted pixel may be, as sRGB luma out of 255. A pixel above it is scaled down
+ * whole, so it keeps its hue and only loses light; a print of snow or sky becomes a dark tint of
+ * itself and the pass's muted words stay readable on it, while a dark print keeps its colour.
+ */
+private const val FROST_LUMA_CAP = 128
+
+/**
+ * How dark the scrim over the frosted print is, top to bottom. With [FROST_LUMA_CAP], on the worst
+ * case, a pure white print, [Pass] keeps PrintMute at 4.4:1 on a plate (5.5:1 on plain VoidBlack),
+ * [FrostMute] at 4.9:1 on the counts line and PrintInk above 8:1; [Page] keeps Settings'
+ * PrintInk-at-0.4 subtitles at 3.0:1, as on black (3.1:1). Real prints are darker than white.
  */
 enum class FrostScrim(val top: Float, val middle: Float, val bottom: Float) {
-    Pass(0.50f, 0.68f, 0.82f),
-    Page(0.66f, 0.78f, 0.88f),
+    Pass(0.48f, 0.60f, 0.78f),
+    Page(0.70f, 0.78f, 0.88f),
 }
 
 /** A ground of glass on the frosted print: tickets and row groups sit on it (brief fp-1). */
-val FrostGlass = Color(0xFF0E0F12).copy(alpha = 0.42f)
+val FrostGlass = Color(0xFF0E0F12).copy(alpha = 0.55f)
+
+/**
+ * The pass's muted ink where it stands on the frost itself, off any plate (the counts line's DONE
+ * and its dots, the link's quiet line): PrintMute is too faint there on a pale print.
+ */
+val FrostMute = PrintInk.copy(alpha = 0.70f)
 
 /** The glass's hairline: PrintInk at a twelfth, so a plate has an edge on a dark print too. */
 val FrostEdge = PrintInk.copy(alpha = 0.08f)
@@ -113,17 +128,15 @@ fun FrostedGround(
             colorFilter = grade,
             modifier = Modifier.fillMaxSize(),
         )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to VoidBlack.copy(alpha = scrim.top),
-                        0.55f to VoidBlack.copy(alpha = scrim.middle),
-                        1f to VoidBlack.copy(alpha = scrim.bottom),
-                    ),
-                ),
-        )
+        // Made once per scrim: the ground recomposes with the ringer's develop, frame by frame.
+        val shade = remember(scrim) {
+            Brush.verticalGradient(
+                0f to VoidBlack.copy(alpha = scrim.top),
+                0.55f to VoidBlack.copy(alpha = scrim.middle),
+                1f to VoidBlack.copy(alpha = scrim.bottom),
+            )
+        }
+        Box(Modifier.fillMaxSize().background(shade))
     }
 }
 
@@ -133,7 +146,16 @@ private fun frost(source: Bitmap): Bitmap {
     val readable = if (source.config == Bitmap.Config.HARDWARE) source.copy(Bitmap.Config.ARGB_8888, false) else source
     val width = FROST_WIDTH
     val height = max(1, (readable.height.toLong() * width / max(1, readable.width)).toInt())
-    val small = Bitmap.createScaledBitmap(readable, width, height, true)
+    // Two steps, not one: a bilinear shrink reads four pixels per output, so going 16× down at
+    // once samples a sixteenth of the print and a stray highlight can colour a whole patch.
+    val midWidth = width * 4
+    val mid = if (readable.width > midWidth * 2) {
+        Bitmap.createScaledBitmap(readable, midWidth, height * 4, true)
+    } else {
+        readable
+    }
+    val small = Bitmap.createScaledBitmap(mid, width, height, true)
+    if (mid !== readable && mid !== small) mid.recycle()
     val pixels = IntArray(width * height)
     small.getPixels(pixels, 0, width, 0, 0, width, height)
     if (small !== readable) small.recycle()
@@ -142,7 +164,25 @@ private fun frost(source: Bitmap): Bitmap {
         boxBlur(pixels, scratch, width, height, horizontal = true)
         boxBlur(scratch, pixels, width, height, horizontal = false)
     }
+    capLuma(pixels)
     return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+}
+
+/** Scales every pixel brighter than [FROST_LUMA_CAP] down to it, all three channels alike. */
+private fun capLuma(pixels: IntArray) {
+    for (i in pixels.indices) {
+        val p = pixels[i]
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        // Rec. 709 weights in 1/256ths (54 + 183 + 19 = 256).
+        val luma = (54 * r + 183 * g + 19 * b) shr 8
+        if (luma <= FROST_LUMA_CAP) continue
+        pixels[i] = (0xFF shl 24) or
+            ((r * FROST_LUMA_CAP / luma) shl 16) or
+            ((g * FROST_LUMA_CAP / luma) shl 8) or
+            (b * FROST_LUMA_CAP / luma)
+    }
 }
 
 /**
