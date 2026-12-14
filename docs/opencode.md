@@ -125,10 +125,16 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
 ### The Pulse Rail, the docket and its dismissal
 
 - While the OpenCode board has rows and no ringer look is on the print, the Pulse Rail takes the
-  quote's slot (`home/SessionRail.kt`): one PrintInk line `title · state · age` (a long title
-  ellipsises; the state and age after it never do) and up to eight 10×30 dp capsules in board order,
-  each a 48 dp touch target; a tap opens that session's docket from its capsule, and the line peeks
-  at the first.
+  quote's slot (`home/SessionRail.kt`), laid out as the quote and its author are (brief fp-2): the
+  first row's title in the quote's serif on a line of its own (ellipsised only when it alone is too
+  long), then a caps line in the author's place, `FAILED · 9H AGO` / `WORKING · 12M` /
+  `NEEDS YOU · 4M` / `FINISHED · JUST NOW`, its state word in the capsule's colour; then up to eight
+  10×30 dp capsules in board order, each a 48 dp touch target. A failed capsule is filled `PassFail`
+  red with a cross. A tap opens that session's docket from its capsule, and the headline peeks at
+  the first.
+- A failed row leaves the rail once it has been read — its docket opened in Opagent, or the session
+  viewed in OpenCode — not only when the server says viewed (`SessionRules.railShown`, the same
+  seen notes the pass's finished group reads); unread, it stays its 24 h.
 - The docket is a bottom sheet laid on the pass rather than a card over it: at most 88% of the
   screen, rounded top corners, the pass's paper, the home dimmed above it, a grab handle at its top
   and a ticket's orange edge only while the session needs you. It rises in 220 ms on the develop

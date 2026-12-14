@@ -232,6 +232,8 @@ object SessionRules {
         rootsFull: Boolean = false,
         todos: Map<String, TodoProgress> = emptyMap(),
         activities: Map<String, String> = emptyMap(),
+        /** The phone's own seen notes (rootId → finishedMs): a failed row read here leaves the rail. */
+        seen: Map<String, Long> = emptyMap(),
     ): SessionBoard {
         // Rule 1: every active id and every running job walks up to its root. A chain with a hop
         // nobody knows, a loop, or more than MAX_HOPS is dropped, never guessed.
@@ -340,7 +342,9 @@ object SessionRules {
                 )
                 all += base
                 val railKeeps = when (state) {
-                    SessionState.Failed -> row.viewedMs == null || row.viewedMs < idle
+                    // Brief fp-2: read in OpenCode (viewed) or here (its docket opened) is read;
+                    // filtered before the cap, so a read failure frees its place for the next row.
+                    SessionState.Failed -> (row.viewedMs == null || row.viewedMs < idle) && seen[row.id] != idle
                     SessionState.Done -> elapsed <= DONE_WINDOW_MS
                     else -> true
                 }
@@ -357,6 +361,16 @@ object SessionRules {
             more = rootsFull,
         )
     }
+
+    /**
+     * The rail as the photo shows it (brief fp-2): [rail] less every failed row already read here —
+     * its docket opened in Opagent — exactly as the pass's finished group already reads it. The
+     * server's own `time.viewed` was the only way off before, so a failure opened on the phone sat
+     * over the photo for its whole 24 h. [board] drops them before its cap at the next read; this
+     * takes them off at once, and off a board kept on disk from before they were read.
+     */
+    fun railShown(rail: List<BoardSession>, seen: Map<String, Long>): List<BoardSession> =
+        if (seen.isEmpty()) rail else rail.filterNot { it.state == SessionState.Failed && wasSeen(it, seen) }
 
     private fun wasSeen(row: BoardSession, seen: Map<String, Long>): Boolean {
         val finished = row.finishedMs ?: return false

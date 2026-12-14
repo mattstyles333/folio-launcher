@@ -2247,7 +2247,11 @@ class HomeViewModel(
             openCodeAddressSet = prefs.openCodeUrl.isNotEmpty(),
             openCodeSummary = if (openCode == OpenCodeLink.Ok) extraState.openCode?.summary.orEmpty() else "",
             // Contract §6: the rail takes the quote's slot only while there is a board to draw.
-            openCodeSessions = if (openCode == OpenCodeLink.NotSet) emptyList() else board?.sessions.orEmpty(),
+            openCodeSessions = if (openCode == OpenCodeLink.NotSet) {
+                emptyList()
+            } else {
+                SessionRules.railShown(board?.sessions.orEmpty(), prefs.openCodeSeen)
+            },
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else readAtMs,
             sessionGroups = sessionGroups,
             homeStyle = homeStyle,

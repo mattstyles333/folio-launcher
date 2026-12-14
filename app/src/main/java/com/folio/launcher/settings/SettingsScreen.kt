@@ -6,7 +6,6 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,11 +66,15 @@ import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.Ranking
+import com.folio.launcher.home.saturation
 import com.folio.launcher.search.AppPicker
+import com.folio.launcher.ui.FrostScrim
+import com.folio.launcher.ui.FrostedGround
 import com.folio.launcher.ui.PassCapsStyle
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.VoidBlack
+import com.folio.launcher.ui.rememberFrostedPrint
 import com.folio.launcher.update.UpdatePanel
 import com.folio.launcher.update.UpdateStep
 
@@ -189,7 +192,10 @@ fun SettingsScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(VoidBlack)) {
+    // Settings stands on the home's frosted print (brief fp-1), darker, for its small grey words.
+    val frost by rememberFrostedPrint(state.wallpaper)
+    Box(Modifier.fillMaxSize()) {
+    FrostedGround(frost = frost, saturation = state.mode.saturation(), scrim = FrostScrim.Page)
     Column(
         Modifier
             .fillMaxSize()

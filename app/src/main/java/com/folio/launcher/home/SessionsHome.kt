@@ -83,6 +83,7 @@ import com.folio.launcher.data.QuickAnswer
 import com.folio.launcher.data.SessionGroups
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
+import com.folio.launcher.ui.FrostMute
 import com.folio.launcher.ui.PassAskStyle
 import com.folio.launcher.ui.PassCapsStyle
 import com.folio.launcher.ui.PassCountStyle
@@ -94,13 +95,11 @@ import com.folio.launcher.ui.PassTitleStyle
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.QuoteStyle
+import com.folio.launcher.ui.frostPlate
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.abs
 import kotlinx.coroutines.delay
-
-/** The sessions home's ground: VoidBlack, lifting a touch at the top (drawn once, no layer). */
-internal val PassGroundTop = Color(0xFF0B0C0E)
 
 /** How long a read may be old before the pass is drawn as yesterday's news. */
 internal const val PASS_STALE_MS = 15_000L
@@ -482,7 +481,7 @@ private fun PassHeader(
                             },
                     )
                 }
-                stale -> LinkCue(homeLink, readAtMs, clock)
+                stale -> LinkCue(homeLink, readAtMs, clock, colour = FrostMute)
                 else -> CountsLine(groups, flip, motionSpeed)
             }
         }
@@ -495,7 +494,7 @@ private fun PassHeader(
             Text(
                 text = pillLabel,
                 style = PassCapsStyle,
-                color = if (passHeld) PassOrange else PrintMute,
+                color = if (passHeld) PassOrange else FrostMute,
                 maxLines = 1,
                 modifier = Modifier
                     .padding(start = 8.dp)
@@ -521,7 +520,7 @@ private fun CountsLine(groups: SessionGroups, flip: Boolean, motionSpeed: Motion
     val parts = listOf(
         CountPart(groups.waiting.size, "NEED YOU", PassOrange),
         CountPart(groups.running.size, "RUNNING", PrintInk),
-        CountPart(groups.finished.size, "DONE", PrintMute),
+        CountPart(groups.finished.size, "DONE", FrostMute),
     ).filter { it.count > 0 }
     Row(
         Modifier.fillMaxWidth(),
@@ -532,7 +531,7 @@ private fun CountsLine(groups: SessionGroups, flip: Boolean, motionSpeed: Motion
                 Text(
                     text = "·",
                     style = PassCountStyle,
-                    color = PrintMute,
+                    color = FrostMute,
                     maxLines = 1,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
@@ -615,7 +614,7 @@ private fun EmptyPass(quote: String, sizes: PassSizes) {
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Text("Nothing on the pass", style = PassAskStyle, color = PrintMute)
+            Text("Nothing on the pass", style = PassAskStyle, color = FrostMute)
         }
         if (quote.isNotEmpty()) {
             Text(
@@ -656,6 +655,10 @@ private fun PlanRows(
     var drawn = false
     Column(Modifier.fillMaxWidth()) {
         if (plan.waitingShown > 0 || plan.waitingMore > 0) {
+            // Each group sits on one plate of glass over the frosted print (brief fp-1). A plate
+            // only draws and clips: it adds no height, so the plan's fit is the rows' fit still.
+            // The tickets keep their own 12 dp inset, so their orange edge meets the plate's.
+            Column(Modifier.fillMaxWidth().frostPlate()) {
             for (session in groups.waiting.take(plan.waitingShown)) {
                 val stampAt = if (session.rootId in tickets.stamps) tickets.stampAt else 0L
                 key(session.openId) {
@@ -683,10 +686,12 @@ private fun PlanRows(
                     onTap = { onMore(PassGroup.Waiting) },
                 )
             }
+            }
             drawn = true
         }
         if (plan.runningShown > 0 || plan.runningMore > 0) {
             if (drawn) Spacer(Modifier.height(sizes.gap.dp))
+            Column(Modifier.fillMaxWidth().frostPlate().padding(horizontal = 12.dp)) {
             groups.running.take(plan.runningShown).forEachIndexed { index, session ->
                 key(session.openId) {
                     RunningRow(session, readAtMs, clock, onOpen, motion, index, sizes)
@@ -700,10 +705,12 @@ private fun PlanRows(
                     onTap = { onMore(PassGroup.Running) },
                 )
             }
+            }
             drawn = true
         }
         if (plan.finishedShown > 0 || plan.finishedMore > 0) {
             if (drawn) Spacer(Modifier.height(sizes.gap.dp))
+            Column(Modifier.fillMaxWidth().frostPlate().padding(horizontal = 12.dp)) {
             for (session in groups.finished.take(plan.finishedShown)) {
                 key(session.openId) {
                     FinishedRow(session, readAtMs, clock, onOpen, sizes)
@@ -716,6 +723,7 @@ private fun PlanRows(
                     sizes = sizes,
                     onTap = { onMore(PassGroup.Finished) },
                 )
+            }
             }
         }
     }

@@ -48,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -94,8 +93,11 @@ import com.folio.launcher.recents.ExpandingDock
 import com.folio.launcher.search.AppPicker
 import com.folio.launcher.search.AskOverlay
 import com.folio.launcher.search.SearchOverlay
+import com.folio.launcher.ui.FrostScrim
+import com.folio.launcher.ui.FrostedGround
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.VoidBlack
+import com.folio.launcher.ui.rememberFrostedPrint
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -253,6 +255,8 @@ fun HomeScreen(
     val passClock = rememberPassClock(passLive, state.homeLink to state.boardPreRead)
     val look = lookOverride ?: state.mode
     val developing = revealTarget != null
+    // The pass's frosted print (brief fp-1): made once per print, off the main thread.
+    val frost by rememberFrostedPrint(state.wallpaper)
     LaunchedEffect(state.mode) {
         if (lookOverride == state.mode) lookOverride = null
         if (!lookReady) {
@@ -497,12 +501,14 @@ fun HomeScreen(
         // gesture layer — or an instant swap under Remove animations. Nothing else is choreographed.
         HomeSwitch(showPass = showPass, instant = motion.still) { pass ->
             if (pass) {
-                // The pass's ground (brief sh-2a): no photo, VoidBlack lifting a touch at the top,
-                // drawn as one background, never as a layer per frame.
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack)),
+                // The pass's ground (brief fp-1): the day's print, frosted and dimmed, in the
+                // ringer's grade, so the pass carries the print's colour; VoidBlack lifting a touch
+                // at the top until the frost is made or when there is no print. One image and one
+                // gradient, never a layer per frame.
+                FrostedGround(
+                    frost = frost,
+                    saturation = look.saturation(),
+                    scrim = FrostScrim.Pass,
                 )
                 // The ringer's develop has no print to grade here, so it washes the ground instead
                 // (brief folio-sil-1): one circle from the finger, PrintInk at a tenth where it is
@@ -963,6 +969,8 @@ fun HomeScreen(
                 clock = passClock,
                 stale = linkStale,
                 preRead = state.boardPreRead,
+                frost = frost,
+                saturation = look.saturation(),
                 onOpen = { session ->
                     boardOpen = false
                     onOpenPeek(session)
