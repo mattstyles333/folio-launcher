@@ -48,7 +48,7 @@ private const val FROST_LUMA_CAP = 128
 
 /**
  * How dark the scrim over the frosted print is, top to bottom. With [FROST_LUMA_CAP], on the worst
- * case, a pure white print, [Pass] keeps PrintMute at 4.4:1 on a plate (5.5:1 on plain VoidBlack),
+ * case, a pure white print, [Pass] keeps PrintMute at 4.0–4.8:1 on a plate (5.5:1 on VoidBlack),
  * [FrostMute] at 4.9:1 on the counts line and PrintInk above 8:1; [Page] keeps Settings'
  * PrintInk-at-0.4 subtitles at 3.0:1, as on black (3.1:1). Real prints are darker than white.
  */
@@ -62,7 +62,8 @@ val FrostGlass = Color(0xFF0E0F12).copy(alpha = 0.55f)
 
 /**
  * The pass's muted ink where it stands on the frost itself, off any plate (the counts line's DONE
- * and its dots, the link's quiet line): PrintMute is too faint there on a pale print.
+ * and its dots, the link's quiet line, the HOLD pill, "Nothing on the pass"): PrintMute is too faint
+ * there on a pale print.
  */
 val FrostMute = PrintInk.copy(alpha = 0.70f)
 

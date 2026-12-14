@@ -494,7 +494,7 @@ private fun PassHeader(
             Text(
                 text = pillLabel,
                 style = PassCapsStyle,
-                color = if (passHeld) PassOrange else PrintMute,
+                color = if (passHeld) PassOrange else FrostMute,
                 maxLines = 1,
                 modifier = Modifier
                     .padding(start = 8.dp)
@@ -614,7 +614,7 @@ private fun EmptyPass(quote: String, sizes: PassSizes) {
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Text("Nothing on the pass", style = PassAskStyle, color = PrintMute)
+            Text("Nothing on the pass", style = PassAskStyle, color = FrostMute)
         }
         if (quote.isNotEmpty()) {
             Text(
