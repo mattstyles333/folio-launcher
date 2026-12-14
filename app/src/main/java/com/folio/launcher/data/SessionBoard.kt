@@ -358,6 +358,15 @@ object SessionRules {
         )
     }
 
+    /**
+     * The rail as the photo shows it (brief fp-2): [rail] less every failed row already read here —
+     * its docket opened in Opagent — exactly as the pass's finished group already reads it. The
+     * server's own `time.viewed` was the only way off before, so a failure opened on the phone sat
+     * over the photo for its whole 24 h.
+     */
+    fun railShown(rail: List<BoardSession>, seen: Map<String, Long>): List<BoardSession> =
+        if (seen.isEmpty()) rail else rail.filterNot { it.state == SessionState.Failed && wasSeen(it, seen) }
+
     private fun wasSeen(row: BoardSession, seen: Map<String, Long>): Boolean {
         val finished = row.finishedMs ?: return false
         return seen[row.rootId] == finished || row.viewedMs?.let { it >= finished } == true

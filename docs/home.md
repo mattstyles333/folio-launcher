@@ -73,6 +73,13 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   row heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
   under the clock one counts line, then waiting (orange-edged tickets, oldest first), running (rows
   with a teal progress line), finished (compact rows), and home never scrolls.
+- The pass's ground is the frosted print (brief fp-1, `ui/FrostedPrint.kt`): the day's print shrunk
+  to 72 px across and box-blurred three times, once per print off the main thread, drawn stretched
+  in the ringer's grade under a dark scrim (`FrostScrim.Pass`); VoidBlack lifting at the top until
+  it is made or when there is no print. Each group (waiting, running, finished) sits on one plate of
+  glass (`frostPlate`: `FrostGlass`, a PrintInk hairline, 12 dp corners) that draws and clips but
+  adds no height, so `PassLayout`'s fit is unchanged. The board behind "+N more" and Settings stand
+  on the same frost under the darker `FrostScrim.Page`. The docket keeps its own paper.
 - Front shows each Ultra task as its own row. A running task's short status replaces the project
   label when present; a report that leaves an owner step or says it is not done gets an orange
   ticket until opened or 24 hours old. A front question opens from the oldest waiting task, or
@@ -265,7 +272,8 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Long-press the print, the quote or the session rail: cycle Sound → Vibrate → Silent (applies the
   real ringer immediately, then the print develops). Vibrate buzzes. Hardware ringer still drives
   the look.
-- On the pass the develop has no print to grade, so it washes the pass's ground instead: a PrintInk
+- On the pass the develop has no sharp print to grade, so it washes the pass's ground instead (the
+  frost itself takes the new grade once the ringer has moved): a PrintInk
   circle from the finger (a tenth at its strongest, a hairline ring at its edge) that is gone by the
   end of the same 580 ms; a hardware or Quick Settings change draws no wash. In both looks the date
   line under the clock ends " · Vibrate" or " · Silent" in PrintMute until the ringer moves, and

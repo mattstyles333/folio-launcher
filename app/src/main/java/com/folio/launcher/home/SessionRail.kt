@@ -8,9 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,15 +40,22 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
+import com.folio.launcher.ui.PassFail
 import com.folio.launcher.ui.PassRun
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.PrintMute
+import com.folio.launcher.ui.QuoteAuthorStyle
 import com.folio.launcher.ui.QuoteStyle
 import com.folio.launcher.ui.printShadow
 import kotlin.math.abs
@@ -119,7 +124,11 @@ fun SessionRail(
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
+        // The headline reads as the quote it stands in for (brief fp-2): the session's name in the
+        // quote's serif, given the whole line, and under it in the author's place what became of
+        // it and when, its state word in the state's own colour. The old one line cut the name to
+        // make room for " · failed · 9h", and a failure read as quietly as a finished run.
+        Column(
             modifier = Modifier
                 .onGloballyPositioned { headlineAt.value = it.positionInRoot() }
                 .widthIn(max = 340.dp)
@@ -132,29 +141,34 @@ fun SessionRail(
                     )
                 }
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "${first.title} · ${stateWord(first.state)} · ${ageLabel(ageMs)}"
+                    contentDescription = "${first.title} · ${stateWord(first.state)} · ${whenWords(first.state, ageMs)}"
                     role = Role.Button
                     onClick {
                         openNow.value(firstNow.value)
                         true
                     }
                 },
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // The title gives way to the ellipsis; the state and age after it are never cut.
             Text(
                 text = first.title,
                 style = QuoteStyle.copy(shadow = shadow),
                 color = PrintInk.copy(alpha = if (dim) 0.78f else 1f),
+                textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
             )
+            Spacer(Modifier.height(4.dp))
             Text(
-                text = " · ${stateWord(first.state)} · ${ageLabel(ageMs)}",
-                style = QuoteStyle.copy(shadow = shadow),
-                color = PrintInk.copy(alpha = if (dim) 0.78f else 1f),
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = stateWordColor(first.state, accent))) {
+                        append(stateWord(first.state).uppercase())
+                    }
+                    append(" · ")
+                    append(whenWords(first.state, ageMs).uppercase())
+                },
+                style = RailMetaStyle.copy(shadow = shadow),
+                color = PrintInk.copy(alpha = if (dim) 0.52f else 0.78f),
                 maxLines = 1,
                 softWrap = false,
             )
@@ -245,18 +259,13 @@ private fun Capsule(
                     }
                     alpha = dimmed * faded * moving
                 }
-                .then(
-                    if (session.state == SessionState.Failed) {
-                        // Outline with a cross: a failure is marked, not filled.
-                        Modifier.border(1.dp, PrintInk, shape)
-                    } else {
-                        Modifier.background(stateColor(session.state, accent))
-                    },
-                ),
+                // A failure is filled red and marked with a cross (brief fp-2): the old outline
+                // with a cross read as a close button on the photo, not as a failure.
+                .background(stateColor(session.state, accent)),
             contentAlignment = Alignment.Center,
         ) {
             if (session.state == SessionState.Failed) {
-                Text(text = "×", color = PrintInk, fontSize = 10.sp)
+                Text(text = "×", color = PrintInk, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -294,12 +303,33 @@ private fun rememberRailMotion(live: Boolean): RailMotion? {
     return remember(sweep, pulse) { RailMotion(sweep, pulse) }
 }
 
-/** The rail's colours: the wallpaper accent for a question, teal for working, PrintInk failed, PrintMute done. */
+/** The rail's colours: the wallpaper accent for a question, teal for working, red failed, PrintMute done. */
 private fun stateColor(state: SessionState, accent: Color): Color = when (state) {
     SessionState.NeedsYou -> accent
     SessionState.Working -> PassRun
-    SessionState.Failed -> PrintInk
+    SessionState.Failed -> PassFail
     SessionState.Done -> PrintMute
+}
+
+/** The headline's state word: its capsule's colour, except done, which keeps the line's own ink. */
+private fun stateWordColor(state: SessionState, accent: Color): Color = when (state) {
+    SessionState.Done -> PrintInk
+    else -> stateColor(state, accent)
+}
+
+/** The headline's second line: the quote author's size, in caps with a little tracking. */
+private val RailMetaStyle = QuoteAuthorStyle.copy(letterSpacing = 1.2.sp)
+
+/**
+ * When, in the headline's words: how long a live row has been at it ("12m"), how long ago a
+ * finished one ended ("9h ago", "just now").
+ */
+internal fun whenWords(state: SessionState, ageMs: Long): String {
+    val age = ageLabel(ageMs)
+    return when (state) {
+        SessionState.NeedsYou, SessionState.Working -> age
+        SessionState.Failed, SessionState.Done -> if (age == "now") "just now" else "$age ago"
+    }
 }
 
 internal fun stateWord(state: SessionState): String = when (state) {

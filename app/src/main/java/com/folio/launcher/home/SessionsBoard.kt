@@ -1,8 +1,8 @@
 package com.folio.launcher.home
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,7 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
@@ -35,9 +35,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.SessionGroups
+import com.folio.launcher.ui.FrostScrim
+import com.folio.launcher.ui.FrostedGround
 import com.folio.launcher.ui.PassCapsStyle
 import com.folio.launcher.ui.PrintMute
-import com.folio.launcher.ui.VoidBlack
 
 /**
  * The full board behind a "+N more" (brief sh-2a): every waiting ticket, every running row and
@@ -57,13 +58,18 @@ fun SessionsBoard(
     stale: Boolean = false,
     /** An old board before this start's first read (brief fl-1b): the same still rows, undimmed. */
     preRead: Boolean = false,
+    /** The pass's frosted print and the ringer's grade (brief fp-1): the board's ground, as the pass's. */
+    frost: ImageBitmap? = null,
+    saturation: Float = 1f,
 ) {
     val rowClock: State<Long> =
         if ((stale || preRead) && readAtMs > 0L) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
+    Box(Modifier.fillMaxSize()) {
+    // The board is read row after row without plates, so its scrim is the darker page one.
+    FrostedGround(frost = frost, saturation = saturation, scrim = FrostScrim.Page)
     Column(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(0f to PassGroundTop, 1f to VoidBlack))
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Top + WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
@@ -119,6 +125,7 @@ fun SessionsBoard(
                 }
             }
         }
+    }
     }
 }
 
