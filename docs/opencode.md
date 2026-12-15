@@ -129,11 +129,12 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   first row's title in the quote's serif on a line of its own (ellipsised only when it alone is too
   long), then a caps line in the author's place, `FAILED · 9H AGO` / `WORKING · 12M` /
   `NEEDS YOU · 4M` / `FINISHED · JUST NOW`, its state word in the mark's colour; then up to eight
-  marks in board order (brief rail-3): 16 dp strokes in the playback glyphs' line (2.4 dp, round
-  caps, the hard drop) 14 dp down a 24×48 dp touch target, so they sit just under the headline.
-  Failed is `PassFail` red and broken in the middle (a shape as well as a colour), needs you the
-  wallpaper accent pulsing, working teal in the sweep, finished PrintInk at 0.7 fading with its
-  age. The old 10×30 dp filled capsules were the pause glyph when two stood together. A tap opens
+  marks in board order (brief rail-3): solid 14 dp strokes, 1.8 dp with the playback glyphs' round
+  caps and hard drop, 14 dp down a 24×48 dp touch target, so they sit just under the headline.
+  Failed is `PassFail` red and still, needs you the wallpaper accent pulsing, working teal in the
+  sweep, finished PrintInk at 0.7 fading with its age. The old 10×30 dp filled capsules were the
+  pause glyph when two stood together, and 2.7.2's failed mark broken in the middle read as two
+  marks (three failures looked like six), so a mark is one unbroken stroke. A tap opens
   that session's docket from its mark, and the headline peeks at
   the first.
 - A failed row leaves the rail once it has been read — its docket opened in Opagent, or the session
@@ -193,7 +194,7 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
 - A tap is a tap and a hold is a hold, never both, and a press on the rail is the rail's, never the
   print's taps, swipe or pull underneath.
 - Working is teal (`PassRun`) with a slow left-to-right sweep, needs you is the print's accent with
-  a gentle pulse, failed is `PassFail` red and broken in the middle, finished is PrintInk at 0.7
+  a gentle pulse, failed is `PassFail` red and still, finished is PrintInk at 0.7
   fading with its age; one shared `rememberInfiniteTransition`, none at all when nothing is working or waiting.
 - Empty board, no address or password: the quote exactly as before. While the server isn't
   answering, the last board stays on the rail, aged as of its last read (brief folio-off-2).

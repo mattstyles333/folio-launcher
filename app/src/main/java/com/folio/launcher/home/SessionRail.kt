@@ -59,16 +59,17 @@ import com.folio.launcher.ui.printShadow
 import kotlin.math.abs
 
 /**
- * A mark is a short stroke in the photo's own line (brief rail-3): the playback glyphs' 2.4 dp round
- * cap and hard drop, near the clock ring's weight. The 10×30 dp filled capsules it replaces were
- * heavier than anything else on the print, and two of them side by side were the pause glyph.
+ * A mark is a short solid stroke with the playback glyphs' round cap and hard drop (brief rail-3),
+ * finer than their 2.4 dp because it is a smaller glyph: near the meta line's own stem. The 10×30 dp
+ * filled capsules before it were the heaviest thing on the print and two side by side were the
+ * pause glyph; 2.7.2's failed mark broken in the middle read as two marks, so three failures looked
+ * like six. A failed mark is red and still, against a finished one's faded ink, and the headline
+ * names the state in words.
  */
-private val MarkLength = 16.dp
+private val MarkLength = 14.dp
+private val MarkStroke = 1.8.dp
 
-/** The gap in a failed mark, caps included: a broken line, so a failure is a shape as well as red. */
-private val MarkBreak = 4.dp
-
-/** The mark's pressable box: 8 dp of gap between neighbours, 48 dp high for the finger. */
+/** The mark's pressable box: 10 dp of gap between neighbours, 48 dp high for the finger. */
 private val MarkTouchWidth = 24.dp
 private val MarkTouchHeight = 48.dp
 
@@ -238,7 +239,6 @@ private fun Mark(
         else -> 1f
     }
     val colour = stateColor(session.state, accent)
-    val broken = session.state == SessionState.Failed
     Box(
         modifier = Modifier
             .width(MarkTouchWidth)
@@ -270,31 +270,23 @@ private fun Mark(
                 }
                 alpha = dimmed * quiet * moving
             }
-            .drawBehind { markGlyph(colour, broken) },
+            .drawBehind { markGlyph(colour) },
     )
 }
 
 /**
- * One mark across the middle of its box, [MarkLineY] down. A failed one is broken in the middle
- * (brief rail-3): a shape as well as red, where the capsule needed a cross crammed into it. The
- * caps are inside the length and the break, so both measure what the eye sees.
+ * One solid mark across the middle of its box, [MarkLineY] down. The caps are inside the length, so
+ * it measures what the eye sees.
  */
-private fun DrawScope.markGlyph(colour: Color, broken: Boolean) {
+private fun DrawScope.markGlyph(colour: Color) {
     val y = MarkLineY.toPx()
-    val cap = GlyphStroke.toPx() / 2f
+    val cap = MarkStroke.toPx() / 2f
     val cx = size.width / 2f
-    val start = cx - MarkLength.toPx() / 2f + cap
-    val end = cx + MarkLength.toPx() / 2f - cap
     val path = Path().apply {
-        moveTo(start, y)
-        if (broken) {
-            val half = MarkBreak.toPx() / 2f + cap
-            lineTo(cx - half, y)
-            moveTo(cx + half, y)
-        }
-        lineTo(end, y)
+        moveTo(cx - MarkLength.toPx() / 2f + cap, y)
+        lineTo(cx + MarkLength.toPx() / 2f - cap, y)
     }
-    strokeGlyph(colour, path)
+    strokeGlyph(colour, path, MarkStroke)
 }
 
 /** The rail's two animations, off one transition: the working sweep and the needs-you pulse. */

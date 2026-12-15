@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.folio.launcher.ui.PrintInk
@@ -184,13 +185,16 @@ internal fun DrawScope.nextGlyph(color: Color) {
     strokeGlyph(color, path)
 }
 
-/** The photo's line: the playback glyphs' stroke, and the Pulse Rail's marks. */
+/** The photo's line: the playback glyphs' stroke. */
 internal val GlyphStroke = 2.4.dp
 
-/** [path] in [GlyphStroke] with round caps, over PrintInk's hard drop (1.2 dp down, black 0.72). */
-internal fun DrawScope.strokeGlyph(color: Color, path: Path) {
+/**
+ * [path] in [width] (the photo's line unless a smaller glyph asks for a finer one) with round caps,
+ * over PrintInk's hard drop (1.2 dp down, black 0.72).
+ */
+internal fun DrawScope.strokeGlyph(color: Color, path: Path, width: Dp = GlyphStroke) {
     val stroke = Stroke(
-        width = GlyphStroke.toPx(),
+        width = width.toPx(),
         cap = StrokeCap.Round,
         join = StrokeJoin.Round,
     )
