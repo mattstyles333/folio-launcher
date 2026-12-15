@@ -30,7 +30,7 @@ val PassFail = Color(0xFFE2564E)
 
 /**
  * A run in progress, and only that (brief ind-2): a running row's line and its subagent dots, and
- * the rail's working capsules. Never a question, never a failure.
+ * the rail's working marks. Never a question, never a failure.
  */
 val PassRun = Color(0xFF4FD1C5)
 

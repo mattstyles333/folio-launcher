@@ -112,7 +112,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   and double-tap and "Next print" work as in Print style; on the pass they still do nothing, while
   triple-tap Ask, the ringer hold, the swipes and the sheet all stay. While the link is Offline or
   NotAnswering the rail's rows dim like the pass's and the same one-line cue sits directly under the
-  rail — with no rows, under the quote — and its capsules hold still; the cue goes when the server
+  rail — with no rows, under the quote — and its marks hold still; the cue goes when the server
   answers.
 - A tap on the Pulse Rail opens that session's docket (`home/SessionPeek.kt`, its parts in
   `home/SessionPeekParts.kt`): a bottom sheet in the pass's look over the dimmed home — the docket
