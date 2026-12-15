@@ -193,7 +193,7 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
 - A tap is a tap and a hold is a hold, never both, and a press on the rail is the rail's, never the
   print's taps, swipe or pull underneath.
 - Working is teal (`PassRun`) with a slow left-to-right sweep, needs you is the print's accent with
-  a gentle pulse, failed is a PrintInk outline with a cross, finished is PrintMute fading with its
-  age; one shared `rememberInfiniteTransition`, none at all when nothing is working or waiting.
+  a gentle pulse, failed is `PassFail` red and broken in the middle, finished is PrintInk at 0.7
+  fading with its age; one shared `rememberInfiniteTransition`, none at all when nothing is working or waiting.
 - Empty board, no address or password: the quote exactly as before. While the server isn't
   answering, the last board stays on the rail, aged as of its last read (brief folio-off-2).
