@@ -6,7 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 
 /**
- * The OpenCode app, for a tap on one of the home rail's capsules (contract folio-opencode-sessions
+ * The OpenCode app, for a tap on one of the home rail's marks (contract folio-opencode-sessions
  * §4): its own `opencode://session/<id>` scheme, its launcher entry when that doesn't resolve, and
  * nothing at all when the app isn't installed. Never throws, and never retries.
  *

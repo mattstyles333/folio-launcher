@@ -128,9 +128,13 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   quote's slot (`home/SessionRail.kt`), laid out as the quote and its author are (brief fp-2): the
   first row's title in the quote's serif on a line of its own (ellipsised only when it alone is too
   long), then a caps line in the author's place, `FAILED · 9H AGO` / `WORKING · 12M` /
-  `NEEDS YOU · 4M` / `FINISHED · JUST NOW`, its state word in the capsule's colour; then up to eight
-  10×30 dp capsules in board order, each a 48 dp touch target. A failed capsule is filled `PassFail`
-  red with a cross. A tap opens that session's docket from its capsule, and the headline peeks at
+  `NEEDS YOU · 4M` / `FINISHED · JUST NOW`, its state word in the mark's colour; then up to eight
+  marks in board order (brief rail-3): 16 dp strokes in the playback glyphs' line (2.4 dp, round
+  caps, the hard drop) 14 dp down a 24×48 dp touch target, so they sit just under the headline.
+  Failed is `PassFail` red and broken in the middle (a shape as well as a colour), needs you the
+  wallpaper accent pulsing, working teal in the sweep, finished PrintInk at 0.7 fading with its
+  age. The old 10×30 dp filled capsules were the pause glyph when two stood together. A tap opens
+  that session's docket from its mark, and the headline peeks at
   the first.
 - A failed row leaves the rail once it has been read — its docket opened in Opagent, or the session
   viewed in OpenCode — not only when the server says viewed (`SessionRules.railShown`, the same

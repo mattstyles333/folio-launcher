@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -28,9 +26,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -42,7 +42,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -54,26 +53,41 @@ import com.folio.launcher.data.SessionState
 import com.folio.launcher.ui.PassFail
 import com.folio.launcher.ui.PassRun
 import com.folio.launcher.ui.PrintInk
-import com.folio.launcher.ui.PrintMute
 import com.folio.launcher.ui.QuoteAuthorStyle
 import com.folio.launcher.ui.QuoteStyle
 import com.folio.launcher.ui.printShadow
 import kotlin.math.abs
 
-private val CapsuleWidth = 10.dp
-private val CapsuleHeight = 30.dp
+/**
+ * A mark is a short stroke in the photo's own line (brief rail-3): the playback glyphs' 2.4 dp round
+ * cap and hard drop, near the clock ring's weight. The 10×30 dp filled capsules it replaces were
+ * heavier than anything else on the print, and two of them side by side were the pause glyph.
+ */
+private val MarkLength = 16.dp
 
-/** The capsule's pressable box: 8 dp of the gap on each side, and 48 dp high for the finger. */
-private val CapsuleTouchWidth = 18.dp
-private val CapsuleTouchHeight = 48.dp
-private val CapsuleCorner = 5.dp
+/** The gap in a failed mark, caps included: a broken line, so a failure is a shape as well as red. */
+private val MarkBreak = 4.dp
 
-/** How far one working capsule trails the one before it in the sweep, as a share of the cycle. */
+/** The mark's pressable box: 8 dp of gap between neighbours, 48 dp high for the finger. */
+private val MarkTouchWidth = 24.dp
+private val MarkTouchHeight = 48.dp
+
+/**
+ * How far down its box the mark's line sits: just under the headline, which it belongs to, with
+ * the rest of the box below it as touch only.
+ */
+private val MarkLineY = 14.dp
+
+/** How far one working mark trails the one before it in the sweep, as a share of the cycle. */
 private const val SweepStagger = 0.12f
+
+/** A finished mark stays quieter than the live ones and fades with its age down to this floor. */
+private const val DoneAlpha = 0.7f
+private const val DoneFadeFloor = 0.35f
 
 /**
  * The Pulse Rail: where the quote sits, while there is a board to draw (contract folio-opencode-
- * sessions §6). One headline for the first row, then up to eight capsules in board order, each
+ * sessions §6). One headline for the first row, then up to eight marks in board order, each
  * taking the tap for its own session; the headline takes the tap for the first. A tap is the peek
  * card for that row (brief folio-7), never the OpenCode app: the card's own button opens the app.
  *
@@ -162,7 +176,7 @@ fun SessionRail(
             Text(
                 text = buildAnnotatedString {
                     // Dims with the rest of the line under Silent (the clock cluster's dim).
-                    val word = stateWordColor(first.state, accent)
+                    val word = stateColor(first.state, accent)
                     withStyle(SpanStyle(color = if (dim) word.copy(alpha = word.alpha * 0.67f) else word)) {
                         append(stateWord(first.state).uppercase())
                     }
@@ -175,14 +189,13 @@ fun SessionRail(
                 softWrap = false,
             )
         }
-        Spacer(Modifier.height(6.dp))
         Row {
             for ((index, session) in sessions.withIndex()) {
                 val age = remember(session, readAtMs) { SessionRules.ageMs(readAtMs, session.sinceMs) }
-                // Keyed by the session (brief fl-1): a board that reorders moves a capsule's
+                // Keyed by the session (brief fl-1): a board that reorders moves a mark's
                 // remembered position with its row, never onto its neighbour.
                 key(session.openId) {
-                    Capsule(
+                    Mark(
                         session = session,
                         index = index,
                         ageMs = age,
@@ -200,7 +213,7 @@ fun SessionRail(
 }
 
 @Composable
-private fun Capsule(
+private fun Mark(
     session: BoardSession,
     index: Int,
     ageMs: Long,
@@ -213,22 +226,25 @@ private fun Capsule(
 ) {
     val openNow = rememberUpdatedState(onOpen)
     val holdNow = rememberUpdatedState(onHold)
-    // The row on screen now, not the one this capsule was keyed on (brief ind-2c note 4).
+    // The row on screen now, not the one this mark was keyed on (brief ind-2c note 4).
     val shown = rememberUpdatedState(session)
     val at = remember { mutableStateOf(Offset.Zero) }
-    val shape = RoundedCornerShape(CapsuleCorner)
     val dimmed = if (dim) 0.78f else 1f
-    // Done fades with its age: still here, but quieter the longer ago it finished.
-    val faded = when (session.state) {
-        SessionState.Done -> (1f - ageMs.toFloat() / SessionRules.DONE_WINDOW_MS).coerceIn(0.25f, 1f)
+    // Done is quieter than the live marks and fades with its age: still here, but quieter the
+    // longer ago it finished. The whole layer fades, so the mark and its drop fade together.
+    val quiet = when (session.state) {
+        SessionState.Done ->
+            DoneAlpha * (1f - ageMs.toFloat() / SessionRules.DONE_WINDOW_MS).coerceIn(DoneFadeFloor, 1f)
         else -> 1f
     }
+    val colour = stateColor(session.state, accent)
+    val broken = session.state == SessionState.Failed
     Box(
         modifier = Modifier
-            .width(CapsuleTouchWidth)
-            .height(CapsuleTouchHeight)
+            .width(MarkTouchWidth)
+            .height(MarkTouchHeight)
             .onGloballyPositioned { at.value = it.positionInRoot() }
-            // Keyed on this row's session: a capsule whose row changed opens what it now shows.
+            // Keyed on this row's session: a mark whose row changed opens what it now shows.
             .pointerInput(session.openId) {
                 detectTapGestures(
                     onTap = { openNow.value(shown.value) },
@@ -242,35 +258,43 @@ private fun Capsule(
                     openNow.value(shown.value)
                     true
                 }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .width(CapsuleWidth)
-                .height(CapsuleHeight)
-                .clip(shape)
-                .graphicsLayer {
-                    // Read in draw, not in composition: the sweep moves every frame while it runs.
-                    val wave = motion?.sweep?.value ?: 0f
-                    val pulse = motion?.pulse?.value ?: 1f
-                    val moving = when (session.state) {
-                        SessionState.Working -> sweepAlpha(wave, index)
-                        SessionState.NeedsYou -> 0.6f + 0.4f * pulse
-                        SessionState.Failed, SessionState.Done -> 1f
-                    }
-                    alpha = dimmed * faded * moving
-                }
-                // A failure is filled red and marked with a cross (brief fp-2): the old outline
-                // with a cross read as a close button on the photo, not as a failure.
-                .background(stateColor(session.state, accent)),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (session.state == SessionState.Failed) {
-                Text(text = "×", color = PrintInk, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
+            .graphicsLayer {
+                // Read in draw, not in composition: the sweep moves every frame while it runs.
+                val wave = motion?.sweep?.value ?: 0f
+                val pulse = motion?.pulse?.value ?: 1f
+                val moving = when (session.state) {
+                    SessionState.Working -> sweepAlpha(wave, index)
+                    SessionState.NeedsYou -> 0.6f + 0.4f * pulse
+                    SessionState.Failed, SessionState.Done -> 1f
+                }
+                alpha = dimmed * quiet * moving
+            }
+            .drawBehind { markGlyph(colour, broken) },
+    )
+}
+
+/**
+ * One mark across the middle of its box, [MarkLineY] down. A failed one is broken in the middle
+ * (brief rail-3): a shape as well as red, where the capsule needed a cross crammed into it. The
+ * caps are inside the length and the break, so both measure what the eye sees.
+ */
+private fun DrawScope.markGlyph(colour: Color, broken: Boolean) {
+    val y = MarkLineY.toPx()
+    val cap = GlyphStroke.toPx() / 2f
+    val cx = size.width / 2f
+    val start = cx - MarkLength.toPx() / 2f + cap
+    val end = cx + MarkLength.toPx() / 2f - cap
+    val path = Path().apply {
+        moveTo(start, y)
+        if (broken) {
+            val half = MarkBreak.toPx() / 2f + cap
+            lineTo(cx - half, y)
+            moveTo(cx + half, y)
         }
+        lineTo(end, y)
     }
+    strokeGlyph(colour, path)
 }
 
 /** The rail's two animations, off one transition: the working sweep and the needs-you pulse. */
@@ -305,18 +329,16 @@ private fun rememberRailMotion(live: Boolean): RailMotion? {
     return remember(sweep, pulse) { RailMotion(sweep, pulse) }
 }
 
-/** The rail's colours: the wallpaper accent for a question, teal for working, red failed, PrintMute done. */
+/**
+ * The rail's colours, for a mark and the headline's state word alike: the wallpaper accent for a
+ * question, teal for working, red failed, and the print's own ink for done (its mark fades instead).
+ * PrintMute read as a dead slot on the photo.
+ */
 private fun stateColor(state: SessionState, accent: Color): Color = when (state) {
     SessionState.NeedsYou -> accent
     SessionState.Working -> PassRun
     SessionState.Failed -> PassFail
-    SessionState.Done -> PrintMute
-}
-
-/** The headline's state word: its capsule's colour, except done, which keeps the line's own ink. */
-private fun stateWordColor(state: SessionState, accent: Color): Color = when (state) {
     SessionState.Done -> PrintInk
-    else -> stateColor(state, accent)
 }
 
 /** The headline's second line: the quote author's size, in caps with a little tracking. */
@@ -350,8 +372,8 @@ internal fun ageLabel(ageMs: Long): String = when {
 }
 
 /**
- * The working capsules' slow wave left to right: capsule [index] peaks a beat after the one before
- * it. 0.45 is as faint as PrintInk gets, so every capsule stays legible.
+ * The working marks' slow wave left to right: mark [index] peaks a beat after the one before
+ * it. 0.45 is as faint as it gets, so every mark stays legible.
  */
 internal fun sweepAlpha(progress: Float, index: Int): Float {
     val phase = ((progress - index * SweepStagger) % 1f + 1f) % 1f

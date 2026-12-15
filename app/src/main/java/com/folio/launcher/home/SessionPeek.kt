@@ -162,7 +162,7 @@ private val Perforation = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
  *
  * Presses on the sheet are the sheet's: its tap detector consumes the down, so the scrim's tap and
  * drag never see a press that started on it. A scrim tap in the first [ScrimTapGraceMs] after the
- * sheet appears is ignored: the second tap of a double tap on a capsule lands there, and must not
+ * sheet appears is ignored: the second tap of a double tap on a mark lands there, and must not
  * close the sheet the first tap opened. The same grace, restarted whenever the asks change, guards
  * every control, so that second tap can never pick an option, open the app, focus a field, land on
  * Send, Deny or the hold. Controls act only while [live]: once the sheet is leaving, all of it is

@@ -1120,7 +1120,7 @@ private fun switchSpec(): FiniteAnimationSpec<Float> = tween(
 
 /**
  * A branch of the switch that is leaving (brief ip-1f note 5): it draws out, but takes no press, so a
- * fading pass row or rail capsule can't open anything while the other side takes over.
+ * fading pass row or rail mark can't open anything while the other side takes over.
  */
 private fun Modifier.inert(): Modifier = pointerInput("inert") {
     awaitPointerEventScope {

@@ -184,9 +184,13 @@ internal fun DrawScope.nextGlyph(color: Color) {
     strokeGlyph(color, path)
 }
 
-private fun DrawScope.strokeGlyph(color: Color, path: Path) {
+/** The photo's line: the playback glyphs' stroke, and the Pulse Rail's marks. */
+internal val GlyphStroke = 2.4.dp
+
+/** [path] in [GlyphStroke] with round caps, over PrintInk's hard drop (1.2 dp down, black 0.72). */
+internal fun DrawScope.strokeGlyph(color: Color, path: Path) {
     val stroke = Stroke(
-        width = 2.4.dp.toPx(),
+        width = GlyphStroke.toPx(),
         cap = StrokeCap.Round,
         join = StrokeJoin.Round,
     )
