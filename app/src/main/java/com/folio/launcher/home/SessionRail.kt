@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -90,7 +91,9 @@ private const val DoneFadeFloor = 0.35f
  * The Pulse Rail: where the quote sits, while there is a board to draw (contract folio-opencode-
  * sessions §6). One headline for the first row, then up to eight marks in board order, each
  * taking the tap for its own session; the headline takes the tap for the first. A tap is the peek
- * card for that row (brief folio-7), never the OpenCode app: the card's own button opens the app.
+ * card for that row (brief folio-7); a hold on a mark or the headline is that session straight in
+ * the OpenCode app ([onHoldSession]), skipping the card. Without [onHoldSession] they keep the
+ * ringer's hold, as a gap does.
  *
  * One gesture per target, as `PlaybackStrip` does: `detectTapGestures` decides tap or hold in the
  * same coroutine, so a hold never also opens and there is no second hold to fire. The rail's root
@@ -112,6 +115,8 @@ fun SessionRail(
     modifier: Modifier = Modifier,
     /** The link is down (brief folio-off-3): the rows hold still as well as dim. */
     still: Boolean = false,
+    /** A hold on a mark or the headline: that session in the OpenCode app. Null: the ringer's hold. */
+    onHoldSession: ((BoardSession) -> Unit)? = null,
 ) {
     if (sessions.isEmpty()) return
     val shadow = printShadow()
@@ -121,6 +126,7 @@ fun SessionRail(
     val motion = rememberRailMotion(live && !still)
     val openNow = rememberUpdatedState(onOpen)
     val holdNow = rememberUpdatedState(onHold)
+    val holdSessionNow = rememberUpdatedState(onHoldSession)
     // The row on screen now, never the one this target was keyed on: a board read can change a
     // row's counts between two taps (brief ind-2c note 4).
     val firstNow = rememberUpdatedState(first)
@@ -152,7 +158,14 @@ fun SessionRail(
                 .pointerInput(first.openId) {
                     detectTapGestures(
                         onTap = { openNow.value(firstNow.value) },
-                        onLongPress = { down -> holdNow.value(headlineAt.value - railAt.value + down) },
+                        onLongPress = { down ->
+                            val holdSession = holdSessionNow.value
+                            if (holdSession != null) {
+                                holdSession(firstNow.value)
+                            } else {
+                                holdNow.value(headlineAt.value - railAt.value + down)
+                            }
+                        },
                     )
                 }
                 .semantics(mergeDescendants = true) {
@@ -161,6 +174,12 @@ fun SessionRail(
                     onClick {
                         openNow.value(firstNow.value)
                         true
+                    }
+                    if (onHoldSession != null) {
+                        onLongClick(label = OPEN_IN_OPENCODE) {
+                            holdSessionNow.value?.invoke(firstNow.value)
+                            true
+                        }
                     }
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -206,6 +225,7 @@ fun SessionRail(
                         railAt = railAt,
                         onOpen = onOpen,
                         onHold = onHold,
+                        onHoldSession = onHoldSession,
                     )
                 }
             }
@@ -224,9 +244,11 @@ private fun Mark(
     railAt: State<Offset>,
     onOpen: (BoardSession) -> Unit,
     onHold: (Offset) -> Unit,
+    onHoldSession: ((BoardSession) -> Unit)?,
 ) {
     val openNow = rememberUpdatedState(onOpen)
     val holdNow = rememberUpdatedState(onHold)
+    val holdSessionNow = rememberUpdatedState(onHoldSession)
     // The row on screen now, not the one this mark was keyed on (brief ind-2c note 4).
     val shown = rememberUpdatedState(session)
     val at = remember { mutableStateOf(Offset.Zero) }
@@ -248,7 +270,10 @@ private fun Mark(
             .pointerInput(session.openId) {
                 detectTapGestures(
                     onTap = { openNow.value(shown.value) },
-                    onLongPress = { down -> holdNow.value(at.value - railAt.value + down) },
+                    onLongPress = { down ->
+                        val holdSession = holdSessionNow.value
+                        if (holdSession != null) holdSession(shown.value) else holdNow.value(at.value - railAt.value + down)
+                    },
                 )
             }
             .semantics {
@@ -257,6 +282,12 @@ private fun Mark(
                 onClick {
                     openNow.value(shown.value)
                     true
+                }
+                if (onHoldSession != null) {
+                    onLongClick(label = OPEN_IN_OPENCODE) {
+                        holdSessionNow.value?.invoke(shown.value)
+                        true
+                    }
                 }
             }
             .graphicsLayer {

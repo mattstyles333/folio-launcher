@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,6 +147,8 @@ fun HomeScreen(
     onOpenPeek: (BoardSession) -> Unit = {},
     /** The peek card's button: that session in the OpenCode app. */
     onOpenInOpenCode: (String) -> Unit = {},
+    /** A hold on a session (rail, pass or board): that session straight in the OpenCode app. */
+    onHoldSession: ((BoardSession) -> Unit)? = null,
     /** Send on the peek card's question: its id, the fingerprint shown at touch-down, and the fields. */
     onSendPeekAnswer: (String, String, Map<Int, FieldInput>) -> Unit = { _, _, _ -> },
     /** Deny, or approve once, the peek card's permission: its id and the fingerprint shown. */
@@ -180,6 +183,17 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val context = LocalContext.current
+    // A hold on a session buzzes as the home's other holds do, then opens it in OpenCode; one
+    // lambda for the rail, the pass and the board, null (no hold at all) when nobody handles it.
+    val holdSessionNow = rememberUpdatedState(onHoldSession)
+    val buzzThenHold = remember(view) {
+        { session: BoardSession ->
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            holdSessionNow.value?.invoke(session)
+            Unit
+        }
+    }
+    val holdSession: ((BoardSession) -> Unit)? = if (onHoldSession != null) buzzThenHold else null
     val pull = remember { SheetPull() }
     // The sheet pulled off its rest, derived so a drag's frame never recomposes the home itself
     // (brief sh-2b item 6: the pass holds still while the sheet is open).
@@ -657,6 +671,7 @@ fun HomeScreen(
                             sessionSlot = !pass,
                             accent = state.accent,
                             onOpenSession = onOpenPeek,
+                            onHoldSession = holdSession,
                             // The date's tail while the ringer is off Sound (brief folio-sil-1): the
                             // develop's label comes and goes, this stays until the ringer moves.
                             ringerMark = if (state.mode == RingerVisual.Sound) null else state.mode.label(),
@@ -745,6 +760,7 @@ fun HomeScreen(
                                     onToggleHold = onTogglePassHeld,
                                     onServicePlayed = onServicePlayed,
                                     onQuickAnswer = onQuickAnswer,
+                                    onHold = holdSession,
                                     modifier = Modifier
                                         .padding(horizontal = 20.dp)
                                         .graphicsLayer {
@@ -976,6 +992,12 @@ fun HomeScreen(
                     onOpenPeek(session)
                 },
                 onClose = { boardOpen = false },
+                onHold = holdSession?.let { hold ->
+                    { session: BoardSession ->
+                        boardOpen = false
+                        hold(session)
+                    }
+                },
             )
         }
 

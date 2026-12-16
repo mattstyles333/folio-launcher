@@ -120,6 +120,10 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   For a question its foot pins **Open in OpenCode** and Send; for a permission, Deny and the
   approve control (and **Open in OpenCode** sits in the scrolling request instead). Detail:
   `docs/opencode.md`.
+- A hold on a session — a rail mark, the rail's headline, a pass row or a board row — skips the
+  docket and opens that session in the OpenCode app (`opencode://session/<id>`), with the long-press
+  buzz; TalkBack offers it as "Open in OpenCode". With no OpenCode app installed the hold opens the
+  docket instead. A hold in the rail's gaps is still the ringer's.
 
 ### State owner, prefs and the ringer policy
 
