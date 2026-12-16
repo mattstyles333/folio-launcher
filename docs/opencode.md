@@ -21,7 +21,7 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   types, the text shaping, and the answer's building and checking), `home/SessionRail.kt` (the Pulse Rail
   where the quote sits), `home/SessionPeek.kt` and `home/SessionPeekParts.kt` (the docket: the sheet in
   the pass's look, its ask blocks, follow-up reply input, hold-to-stop, and pinned action bar) and
-  `data/OpenCodeApp.kt` (a session's `opencode://session/<id>`, the docket's button).
+  `data/OpenCodeApp.kt` (a session's `opencode://session/<id>`, the docket's button and a hold on a session).
 - Settings → OpenCode opens an opaque form over Settings (address, password, Connect, Cancel, and
   Disconnect when either value is saved; `settings/OpenCodeConnect.kt`): Connect parses the address
   (https, host, optional port) and checks it with the typed values before anything is saved —
@@ -56,9 +56,12 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   that change is dropped), and a board under another server, or under a schema this build doesn't
   know, is ignored (brief fl-1/fl-1b).
 - A tap on the rail opens that session's docket instead: a bottom sheet in the pass's look over the
-  dimmed home. REPORT replaces LAST SAID when the newest assistant message contains a recognised
-  Report: Your step, Done, Reach it and Deployed, when present, as plain text (up to 300 characters
-  each). ASKS YOU shows numbered questions from a needs-owner message if no form is shown.
+  dimmed home. A hold on a mark, the headline, a pass row or a board row skips the docket and opens
+  the session in the OpenCode app (`OpenCodeApp.open`, the docket button's own route), marking a
+  finished run seen; with no app it opens the docket. The car board has no hold.
+  REPORT replaces LAST SAID when the newest assistant message contains a recognised Report: Your
+  step, Done, Reach it and Deployed, when present, as plain text (up to 300 characters each).
+  ASKS YOU shows numbered questions from a needs-owner message if no form is shown.
   Otherwise LAST SAID shows the message as plain text (about 1,200 characters). Pending question
   forms and permissions still appear above this section under ASKS when the row needs you. The
   three GETs repeat every 5 s only while the sheet is open.

@@ -442,6 +442,7 @@ class MainActivity : ComponentActivity() {
                                 viewModel.openPeek(session)
                             },
                             onOpenInOpenCode = { viewModel.openSession(this@MainActivity, it) },
+                            onHoldSession = { viewModel.openInOpenCode(this@MainActivity, it) },
                             onSendPeekAnswer = viewModel::sendFormAnswer,
                             onDenyPeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = false) },
                             onApprovePeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = true) },

@@ -1012,6 +1012,20 @@ class HomeViewModel(
     }
 
     /**
+     * A hold on a session (a rail mark or headline, a pass row, a board row): that session straight
+     * in the OpenCode app, no docket. Opening it is reading it, so a finished run is marked seen
+     * (brief sh-1, behaviour 8), as the docket's button does. With no OpenCode app to take it the
+     * hold opens the docket instead, so it never does nothing.
+     */
+    fun openInOpenCode(host: Context, session: BoardSession) {
+        if (!OpenCodeApp.open(host, session.openId)) {
+            openPeek(session)
+            return
+        }
+        session.finishedMs?.let { markSeen(session.rootId, it) }
+    }
+
+    /**
      * Marks one finished run read (brief sh-1, behaviour 8): the pair rootId + finishedMs, kept for
      * [SessionRules.SEEN_KEEP_MS] so the store can't grow, and a re-run that finishes again has a
      * new finishedMs and is unread again. Only ever a local note: nothing is sent to the server.

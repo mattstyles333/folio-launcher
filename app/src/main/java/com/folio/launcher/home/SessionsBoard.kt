@@ -45,7 +45,7 @@ import com.folio.launcher.ui.PrintMute
  * every finished row, in the same shapes as the pass, scrollable where the pass never is. It is an
  * overlay of its own: Back, its Close line or Home close it; while it is open the home's own
  * gestures are off. A row here closes the board and opens that session's peek card, exactly as the
- * row on the pass would.
+ * row on the pass would; a hold closes it and opens the session in the OpenCode app.
  */
 @Composable
 fun SessionsBoard(
@@ -61,6 +61,8 @@ fun SessionsBoard(
     /** The pass's frosted print and the ringer's grade (brief fp-1): the board's ground, as the pass's. */
     frost: ImageBitmap? = null,
     saturation: Float = 1f,
+    /** A hold on a row: that session straight in the OpenCode app, as on the pass. */
+    onHold: ((BoardSession) -> Unit)? = null,
 ) {
     val rowClock: State<Long> =
         if ((stale || preRead) && readAtMs > 0L) remember(readAtMs) { mutableLongStateOf(readAtMs) } else clock
@@ -109,19 +111,19 @@ fun SessionsBoard(
             if (groups.waiting.isNotEmpty()) {
                 item { BoardLabel("WAITING", groups.waiting.size) }
                 items(groups.waiting, key = { "w-${it.openId}" }) { session ->
-                    WaitingTicket(session, readAtMs, rowClock, lines = 2, onOpen = onOpen)
+                    WaitingTicket(session, readAtMs, rowClock, lines = 2, onOpen = onOpen, onHold = onHold)
                 }
             }
             if (groups.running.isNotEmpty()) {
                 item { BoardLabel("RUNNING", groups.running.size) }
                 items(groups.running, key = { "r-${it.openId}" }) { session ->
-                    RunningRow(session, readAtMs, rowClock, onOpen)
+                    RunningRow(session, readAtMs, rowClock, onOpen, onHold = onHold)
                 }
             }
             if (groups.finished.isNotEmpty()) {
                 item { BoardLabel("DONE", groups.finished.size) }
                 items(groups.finished, key = { "f-${it.openId}" }) { session ->
-                    FinishedRow(session, readAtMs, rowClock, onOpen)
+                    FinishedRow(session, readAtMs, rowClock, onOpen, onHold = onHold)
                 }
             }
         }

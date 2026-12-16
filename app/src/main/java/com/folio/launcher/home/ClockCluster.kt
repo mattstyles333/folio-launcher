@@ -87,6 +87,8 @@ fun ClockCluster(
     accent: Color = PrintInk,
     /** A tap on the rail: the peek card for that row (the card's button opens the app). */
     onOpenSession: (BoardSession) -> Unit = {},
+    /** A hold on a mark or the headline: that session straight in the OpenCode app. */
+    onHoldSession: ((BoardSession) -> Unit)? = null,
     /**
      * Whether the quote's slot is this cluster's at all (brief sh-2a): the sessions home draws no
      * quote and no rail above the clock — its own header and rows sit below it instead.
@@ -115,8 +117,9 @@ fun ClockCluster(
         // Contract §6: a board is live, so it takes the quote's slot — but only where the quote
         // would show: a ringer look hides both (the label sits under the clock).
         if (lookName == null && sessionSlot && sessions.isNotEmpty()) {
-            // Contract §6: the rail takes the quote's slot, and its long press is the print's hold,
-            // reported at the cluster's origin, exactly as the quote's own hold is below.
+            // Contract §6: the rail takes the quote's slot, and a long press in its gaps is the
+            // print's hold, reported at the cluster's origin, exactly as the quote's own hold is
+            // below; a hold on a mark or the headline opens that session in OpenCode.
             SessionRail(
                 sessions = sessions,
                 readAtMs = sessionsReadAtMs,
@@ -126,6 +129,7 @@ fun ClockCluster(
                 onOpen = onOpenSession,
                 onHold = { local -> onPrintLongPress(originInParent + local) },
                 modifier = if (linkStale) Modifier.alpha(0.6f) else Modifier,
+                onHoldSession = onHoldSession,
             )
             if (linkStale) {
                 Spacer(Modifier.height(6.dp))
