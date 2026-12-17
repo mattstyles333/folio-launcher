@@ -148,8 +148,8 @@ client-MCP phone socket, and the five writes.
   per tool (off). A tool that needs an Android permission asks for exactly that list when its switch
   is turned on, stays off if that is refused, and is neither listed nor callable until granted.
   Tapping a row that says it needs a permission asks again; when Android will no longer show the
-  dialog, it opens the app's App info page instead. More tools are listed in Settings › OpenCode ›
-  Phone tools.
+  dialog, it opens the app's App info page instead. The tools are `status`, `location`,
+  `calendar`, `notifications` and `clipboard`, described below.
 - The socket is `GET /api/experimental/client-mcp?name=phone&location[directory]=…` upgraded to a
   wss WebSocket on the saved server with the saved Basic pair (`OpenCodeClient.openClientMcp` over
   the `data/OpenCodeWire.kt` transport).
@@ -175,6 +175,19 @@ client-MCP phone socket, and the five writes.
   (local ISO offset time), `zone`, `battery_percent`, `charging`, `ringer` (`sound`/`vibrate`/
   `silent`), `network` (`wifi`/`cellular`/`other`/`none`) and `screen_on`; a field the system won't
   answer is left out.
+- `location` (no arguments; `ACCESS_COARSE_LOCATION` + `ACCESS_FINE_LOCATION`) returns `latitude`,
+  `longitude`, `accuracy_m`, `age_s`, `provider`, `fresh` and `speed_mps` when the fix has it. It
+  reads the platform `LocationManager` with a 10 s limit and falls back to the last known fix
+  (`fresh: false`); the age is always given. No geocoding and no request of its own.
+- `calendar` (`hours` 1–72, default 24; `READ_CALENDAR`) returns `now`, `hours` and up to 20
+  `events` from visible calendars: `title`, `start`, `end`, `all_day`, `location`, `calendar`. No
+  attendees or descriptions.
+- `notifications` (no arguments; needs the notification access Settings › Now playing grants)
+  returns `count` and up to 20 `notifications`, newest first: `app`, `title`, `text` (200
+  characters each), `posted`. Opagent's own, ongoing, group-summary and secret notifications are
+  skipped. Nothing is kept: the listener only hands over what is in the shade at that moment.
+- `clipboard` (no arguments, no permission) returns `text` (2,000 characters at most) and
+  `truncated`. A clip marked sensitive is refused, never returned.
 
 ### Ask with OpenCode chosen
 
