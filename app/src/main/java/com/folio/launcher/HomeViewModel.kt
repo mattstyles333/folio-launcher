@@ -162,6 +162,7 @@ class HomeViewModel(
         onFollowUpSent = { line ->
             viewModelScope.launch { replyChipsStore.record(line, System.currentTimeMillis()) }
         },
+        onSeenChanged = { openCode.seenChanged(it) },
     )
 
     private val ask: AskCoordinator = AskCoordinator(

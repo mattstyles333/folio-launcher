@@ -57,7 +57,8 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   serial writer off the main thread after a read that changed the board or moved the clock 5+
   minutes; a 401, a damaged file, or a change of server or password deletes it (a save older than
   that change is dropped), and a board under another server, or under a schema this build doesn't
-  know, is ignored (brief fl-1/fl-1b).
+  know, is ignored (brief fl-1/fl-1b). The saved rail is rewritten when a row is read here, so a
+  cold start never quotes (or shows a failed row) the owner already read.
 - A tap on the rail opens that session's docket instead: a bottom sheet in the pass's look over the
   dimmed home. A hold on a mark, the headline, a pass row or a board row skips the docket and opens
   the session in the OpenCode app (`OpenCodeApp.open`, the docket button's own route), marking a

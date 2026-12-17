@@ -300,6 +300,22 @@ internal class OpenCodeCoordinator(
     }
 
     /**
+     * A row just read here changed the seen map: re-save the kept rail as [SessionRules.railShown]
+     * shows it now (a read row loses its quote, a read failed row leaves the rail), so a cold
+     * start's first frame, drawn from disk before prefs load, never shows it. Nothing changes the
+     * saved board when that leaves the stored rail alike; a dropped board (null here) is left gone.
+     */
+    fun seenChanged(seen: Map<String, Long>) {
+        val saved = savedBoard ?: return
+        val rail = SessionRules.railShown(saved.rail, seen)
+        if (rail.persisted() == saved.rail.persisted()) return
+        val snapshot = saved.copy(rail = rail)
+        boardStore.save(snapshot, boardStore.generation()) { written ->
+            if (written) savedBoard = snapshot
+        }
+    }
+
+    /**
      * A row as [BoardStore] keeps it (brief ind-1b note 6): tokens, cost and todo counts are not
      * in the stored form, so they must not count as a change when deciding to write.
      */
