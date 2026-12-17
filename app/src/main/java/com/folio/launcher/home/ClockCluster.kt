@@ -1,6 +1,7 @@
 package com.folio.launcher.home
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.launcher.data.BoardSession
+import com.folio.launcher.data.HomeLine
 import com.folio.launcher.data.HomeLink
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.ui.ChargeGreen
@@ -89,6 +91,20 @@ fun ClockCluster(
     onOpenSession: (BoardSession) -> Unit = {},
     /** A hold on a mark or the headline: that session straight in the OpenCode app. */
     onHoldSession: ((BoardSession) -> Unit)? = null,
+    /** Agent-set lines under the clock: at most three, drawn in the given order. */
+    homeLines: List<HomeLine> = emptyList(),
+    /** What a tap on a line does, for its accessibility click label; null: no click action. */
+    homeLineActionLabel: (HomeLine) -> String? = { null },
+    /** A tap on a line (records it and carries out its action). */
+    onHomeLineTap: (HomeLine) -> Unit = {},
+    /** A line swiped away or dismissed from TalkBack. */
+    onHomeLineDismiss: (String) -> Unit = {},
+    /** A hint pill under the clock is pending: the hint wins the place, no lines. */
+    hintShowing: Boolean = false,
+    /** Remove animations or power saving: a dismissed line simply goes, no slide-out. */
+    motionStill: Boolean = false,
+    /** The sheet pull for the lines' own surface, so a vertical drag on a row still opens it. */
+    homeLinesDrag: Modifier = Modifier,
     /**
      * Whether the quote's slot is this cluster's at all (brief sh-2a): the sessions home draws no
      * quote and no rail above the clock — its own header and rows sit below it instead.
@@ -110,6 +126,17 @@ fun ClockCluster(
     // Still and dim are different things (brief fl-1b): an old board before its first read holds
     // the rail's motion, while only the link's Offline/NotAnswering dims it and adds the cue.
     val railStill = linkStale || boardPreRead
+    val captionVisible = lookName == null && caption.isNotEmpty()
+    // Tracks the caption's entrance and exit, so lines wait for a fading caption to finish leaving
+    // before they take the space under the clock (still no animation of their own).
+    val captionState = remember { MutableTransitionState(false) }
+    captionState.targetState = captionVisible
+    var lastCaption by remember { mutableStateOf(caption) }
+    SideEffect {
+        if (caption.isNotEmpty()) lastCaption = caption
+    }
+    val showLines = homeLines.isNotEmpty() && sessionSlot && lookName == null && !hintShowing &&
+        !captionState.targetState && !captionState.currentState
     Column(
         modifier.onGloballyPositioned { originInParent = it.positionInParent() },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -210,6 +237,17 @@ fun ClockCluster(
                     ),
             )
         }
+        if (showLines) {
+            Spacer(Modifier.height(10.dp))
+            HomeLinesStack(
+                lines = homeLines,
+                actionLabel = homeLineActionLabel,
+                onTap = onHomeLineTap,
+                onDismiss = onHomeLineDismiss,
+                still = motionStill,
+                modifier = homeLinesDrag,
+            )
+        }
         if (lookName != null) {
             Spacer(Modifier.height(10.dp))
             Text(
@@ -221,12 +259,8 @@ fun ClockCluster(
         }
         // The caption fades as it clears (two seconds after it shows), keeping its last words while
         // it goes; the hint below slides up rather than jumps.
-        var lastCaption by remember { mutableStateOf(caption) }
-        SideEffect {
-            if (caption.isNotEmpty()) lastCaption = caption
-        }
         AnimatedVisibility(
-            visible = lookName == null && caption.isNotEmpty(),
+            visibleState = captionState,
             exit = fadeOut(tween(400)) + shrinkVertically(),
         ) {
             Text(

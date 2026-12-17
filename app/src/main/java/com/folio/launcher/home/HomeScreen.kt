@@ -76,6 +76,7 @@ import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
+import com.folio.launcher.data.HomeLine
 import com.folio.launcher.data.HomeLink
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
@@ -147,6 +148,10 @@ fun HomeScreen(
     onOpenPeek: (BoardSession) -> Unit = {},
     /** The peek card's button: that session in the OpenCode app. */
     onOpenInOpenCode: (String) -> Unit = {},
+    /** A tap on an agent-set home line: records it and runs its action. */
+    onHomeLineTap: (HomeLine) -> Unit = {},
+    /** An agent-set home line swiped away or dismissed from TalkBack. */
+    onHomeLineDismiss: (String) -> Unit = {},
     /** A hold on a session (rail, pass or board): that session straight in the OpenCode app. */
     onHoldSession: ((BoardSession) -> Unit)? = null,
     /** Send on the peek card's question: its id, the fingerprint shown at touch-down, and the fields. */
@@ -632,6 +637,15 @@ fun HomeScreen(
                 "Tap so Opagent can see what’s playing." to onMediaHint
             else -> null
         }
+        // An agent's quote takes the daily quote's slot in the same styles; state.quote stays the
+        // daily quote for Ask's suggestions and the pass.
+        val agentQuote = state.agentQuote
+        val shownQuote = agentQuote?.text ?: state.quote
+        val shownQuoteAuthor = if (agentQuote != null) {
+            agentQuote.detail?.takeIf { it.isNotBlank() }.orEmpty()
+        } else {
+            state.quoteAuthor
+        }
         // The hint stacks under the clock: on the clock's own top anchor it covered the quote.
         // This column is the whole screen's trunk while the pass is home (brief sh-2a): the clock,
         // then the pass in the room the strip and dock leave. With the photo it is as it always was.
@@ -659,8 +673,8 @@ fun HomeScreen(
                             showCharge = chargeHairlineVisible(state.charging, state.charge),
                             charge = state.charge,
                             chargeColor = chargeOvalColor(state.charging, namedLook),
-                            quote = state.quote,
-                            quoteAuthor = state.quoteAuthor,
+                            quote = shownQuote,
+                            quoteAuthor = shownQuoteAuthor,
                             sessions = state.openCodeSessions,
                             sessionsReadAtMs = state.openCodeReadAtMs,
                             homeLink = state.homeLink,
@@ -672,6 +686,13 @@ fun HomeScreen(
                             accent = state.accent,
                             onOpenSession = onOpenPeek,
                             onHoldSession = holdSession,
+                            homeLines = state.homeLines,
+                            homeLineActionLabel = { line -> homeLineTapLabel(line, state.apps) },
+                            onHomeLineTap = onHomeLineTap,
+                            onHomeLineDismiss = onHomeLineDismiss,
+                            hintShowing = hint != null,
+                            motionStill = motion.still,
+                            homeLinesDrag = sheetDrag(),
                             // The date's tail while the ringer is off Sound (brief folio-sil-1): the
                             // develop's label comes and goes, this stays until the ringer moves.
                             ringerMark = if (state.mode == RingerVisual.Sound) null else state.mode.label(),
@@ -1157,6 +1178,20 @@ private fun RingerVisual.nextRinger(): RingerVisual = when (this) {
     RingerVisual.Sound -> RingerVisual.Vibrate
     RingerVisual.Vibrate -> RingerVisual.Silent
     RingerVisual.Silent -> RingerVisual.Sound
+}
+
+/** What a home line's tap does, for TalkBack's click label; null when it has no action. */
+private fun homeLineTapLabel(line: HomeLine, apps: List<LaunchableApp>): String? {
+    val action = line.action ?: return null
+    return when {
+        action.startsWith("open_app:") -> {
+            val pkg = action.removePrefix("open_app:")
+            apps.firstOrNull { it.packageName == pkg }?.label?.let { "Open $it" } ?: "Open app"
+        }
+        action.startsWith("open_session:") -> "Open the session"
+        action.startsWith("open_url:") -> "Open the link"
+        else -> null
+    }
 }
 
 private fun RingerVisual.label(): String = when (this) {
