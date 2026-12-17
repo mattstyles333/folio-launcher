@@ -149,7 +149,7 @@ client-MCP phone socket, and the five writes.
   is turned on, stays off if that is refused, and is neither listed nor callable until granted.
   Tapping a row that says it needs a permission asks again; when Android will no longer show the
   dialog, it opens the app's App info page instead. The tools are `status`, `location`,
-  `calendar`, `notifications` and `clipboard`, described below.
+  `calendar`, `notifications`, `clipboard`, `home_show` and `home_read`, described below.
 - The socket is `GET /api/experimental/client-mcp?name=phone&location[directory]=…` upgraded to a
   wss WebSocket on the saved server with the saved Basic pair (`OpenCodeClient.openClientMcp` over
   the `data/OpenCodeWire.kt` transport).
@@ -170,7 +170,8 @@ client-MCP phone socket, and the five writes.
   stop that link for good and show on Settings' Phone tools row ("OpenCode refused the connection" /
   "this OpenCode has no phone tools yet").
 - Only each tool's name and last call time are stored, in `Prefs` (`phoneTools`, `phoneToolsOn`,
-  `phoneToolReads`). Arguments and results are never logged, telemetered or stored.
+  `phoneToolReads`). Arguments and results are never logged, telemetered or stored, except the
+  lines an agent sends with `home_show`, kept on the phone to be drawn (see Home lines below).
 - `status` (no arguments, no permission) returns JSON with the fields the system gives up: `time`
   (local ISO offset time), `zone`, `battery_percent`, `charging`, `ringer` (`sound`/`vibrate`/
   `silent`), `network` (`wifi`/`cellular`/`other`/`none`) and `screen_on`; a field the system won't
@@ -188,6 +189,25 @@ client-MCP phone socket, and the five writes.
   skipped. Nothing is kept: the listener only hands over what is in the shade at that moment.
 - `clipboard` (no arguments, no permission) returns `text` (2,000 characters at most) and
   `truncated`. A clip marked sensitive is refused, never returned.
+- `home_show` (`lines`: array of line objects, at most six kept; no permission) replaces the
+  owner's home lines with the set and returns `accepted`, `shown_now`, `dropped` (index and
+  reason) and `notes`. Each line has `kind` (`nudge`, `quote`, `session`, `weather` or `info`),
+  `text` (one line, 80 characters at most), optional `detail` (120 characters, a quote's author),
+  optional `action` (`open_app:<package>`, `open_session:<session id>` or `open_url:<https url>`),
+  optional `priority` (0–100) and an expiry (`expires_at` ISO-8601 with offset or Z, or
+  `ttl_min`; default 120 minutes, clamped to between 1 minute and 24 hours from now). Text and
+  detail are trimmed and their whitespace collapsed, and cut with an ellipsis when over-long; an
+  unknown kind rejects the line and a bad action is dropped with a note. An empty array clears
+  the set. It only stores lines: it opens nothing and performs no action.
+- `home_read` (no arguments, no permission) returns `now`, `current` (each line's `id`, `kind`,
+  `text`, `detail`, `action`, `priority`, `expires_at` and `state`) and `recent` (the last tapped
+  or dismissed lines with `state` and `at`) so the agent can see what is showing and what was
+  tapped or swiped away.
+- **Home lines.** The lines are kept on the phone in `filesDir/tidbits.json`: up to six current
+  lines and the last twenty tapped or dismissed, kept 48 hours. The print draws up to three lines
+  and one quote, loaded synchronously at start so the next unlock draws them at once; expired
+  lines drop off by themselves. A line dismissed on the home cannot be re-sent for 24 hours (its
+  same id stays dismissed). Line text, detail and action never reach logs, telemetry or prefs.
 
 ### Ask with OpenCode chosen
 
