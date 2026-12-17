@@ -369,6 +369,7 @@ class MainActivity : ComponentActivity() {
                             phonePermissionsDeniedForGood = phonePermissionsDeniedForGood,
                             onOpenUsageAccess = { viewModel.openAccess(AccessScreen.Usage) },
                             onOpenNotificationAccess = { viewModel.openAccess(AccessScreen.Media) },
+                            onUndoAgentChange = viewModel::undoAgentChange,
                             updatePanel = updatePanel,
                             onUpdateAutomatic = { app.updates.setAutomatic(it) },
                             onUpdateCheck = { app.updates.checkNow() },

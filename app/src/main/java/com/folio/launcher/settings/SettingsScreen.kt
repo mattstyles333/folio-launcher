@@ -123,6 +123,8 @@ fun SettingsScreen(
     /** Phone tools: the system page for usage access / notification access while either is missing. */
     onOpenUsageAccess: () -> Unit = {},
     onOpenNotificationAccess: () -> Unit = {},
+    /** Settings › Phone tools: undo one agent-made change. */
+    onUndoAgentChange: (String) -> Unit = {},
     /** Settings › Updates: the switch, the status line and the three buttons (the updater's panel). */
     updatePanel: UpdatePanel = UpdatePanel(),
     onUpdateAutomatic: (Boolean) -> Unit = {},
@@ -435,6 +437,7 @@ fun SettingsScreen(
                 onRequestPermissions = onRequestPhonePermissions,
                 onOpenUsageAccess = onOpenUsageAccess,
                 onOpenNotificationAccess = onOpenNotificationAccess,
+                onUndoAgentChange = onUndoAgentChange,
                 onBackToSettings = { page = SettingsPage.Main },
             )
         }

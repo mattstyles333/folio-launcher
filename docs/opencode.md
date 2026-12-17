@@ -151,8 +151,9 @@ client-MCP phone socket, the five writes and the home refresh.
 
 ### Phone tools
 
-- With the owner's OpenCode saved, Opagent can offer the owner's agents a few read-only phone
-  tools. On by default: Settings › OpenCode › Phone tools has a master switch (on) and one switch
+- With the owner's OpenCode saved, Opagent can offer the owner's agents phone tools that mostly
+  read, plus two that change Opagent's own settings and layout through an allowlist. On by
+  default: Settings › OpenCode › Phone tools has a master switch (on) and one switch
   per tool (on); a tool is off only when its switch is turned off. A tool that needs an Android
   permission asks for exactly that list when its switch is turned on, stays off if that is refused,
   and is neither listed nor callable until granted. When the master is on and any switched-on tool
@@ -162,7 +163,7 @@ client-MCP phone socket, the five writes and the home refresh.
   and `media` need notification access). Tapping a row that says it needs a permission asks again;
   when Android will no longer show the dialog, it opens the app's App info page instead. The tools
   are `status`, `location`, `calendar`, `notifications`, `clipboard`, `apps`, `settings`,
-  `media`, `screen`, `home_show` and `home_read`, described below.
+  `media`, `screen`, `home_show`, `home_read`, `settings_set` and `layout_set`, described below.
 - The socket is `GET /api/experimental/client-mcp?name=phone&location[directory]=…` upgraded to a
   wss WebSocket on the saved server with the saved Basic pair (`OpenCodeClient.openClientMcp` over
   the `data/OpenCodeWire.kt` transport).
@@ -188,7 +189,8 @@ client-MCP phone socket, the five writes and the home refresh.
   `phoneToolsOff`, `phoneToolReads`; the 2.10.0 `phoneTools` / `phoneToolsOn` keys are ignored, so a
   phone that saved "off" under 2.10.0 comes up on). Arguments and results are never logged,
   telemetered or stored, except the lines an agent sends with `home_show`, kept on the phone to be
-  drawn (see Home lines below).
+  drawn (see Home lines below), and the change log `settings_set` and `layout_set` keep (setting
+  names and app labels only; see Changed by an agent below).
 - `status` (no arguments, no permission) returns JSON with the fields the system gives up: `time`
   (local ISO offset time), `zone`, `battery_percent`, `charging`, `ringer` (`sound`/`vibrate`/
   `silent`), `network` (`wifi`/`cellular`/`other`/`none`), `screen_on`, `app_version` (Opagent's
@@ -245,6 +247,35 @@ client-MCP phone socket, the five writes and the home refresh.
   and one quote, loaded synchronously at start so the next unlock draws them at once; expired
   lines drop off by themselves. A line dismissed on the home cannot be re-sent for 24 hours (its
   same id stays dismissed). Line text, detail and action never reach logs, telemetry or prefs.
+- `settings_set` (`key`, `value`: string or boolean; no permission) changes one allowlisted
+  Opagent setting per call and returns `key`, `from`, `to` and `changed` (`changed: false` is not
+  an error). The allowlist is `home_style` (`print` or `sessions`; `sessions` is refused with a
+  plain sentence until an OpenCode server is saved), `motion_speed` (`calm`, `normal` or
+  `lively`), `show_clock` (boolean), `ask_provider` (the name of an installed provider the
+  Settings › Ask row offers; anything else is refused and lists the valid names) and `pass_held`
+  (boolean). Never settable by any tool, now or later: the OpenCode address or password, any key,
+  `automatic_updates` and anything under Updates, diagnostics, the phone-tools master switch and
+  per-tool switches, and every home-refresh field (`homeRefresh`, its counters and timestamps) —
+  a tool that could write a refresh counter would defeat its cap. Each key is its own branch
+  calling the ViewModel setter Settings uses; the tool writes no prefs itself.
+- `layout_set` (`pins`, `hide`, `unhide`, all optional, at least one; no permission) changes the
+  dock and hidden apps. `pins` is exactly four installed, launchable package names from Opagent's
+  app repository, in order, with no duplicates; `hide` and `unhide` are arrays of installed
+  package names. A package cannot be both pinned and hidden in the same call (or left pinned while
+  hidden). Everything is validated first; an invalid request changes nothing and returns an error
+  naming each problem (unknown package, not four pins, duplicate, pinned and hidden, or in both
+  hide and unhide). On success it returns `pins` (the resulting dock), `hidden_count` and
+  `changed` (`pins`, `hide:<package>`, `unhide:<package>`).
+- **Changed by an agent.** Every successful `settings_set` or `layout_set` change appends one
+  entry to its own DataStore (`folio_agent_changes`): time, tool, a short human line (`motion →
+  calm`, `dock: WhatsApp, Chrome, Camera, Spotify`, `hid Facebook`) and what undo needs (the
+  previous value, or the previous slots and hidden packages). The last twenty are kept. Settings ›
+  OpenCode › Phone tools shows the five newest under "Changed by an agent" (Show all expands in
+  place), each with its time and an Undo action: undo restores exactly the previous value through
+  the same setters and marks the entry undone, once; it adds no new log entry. Lines carry setting
+  names and app labels only, never session content, and nothing in the log reaches logs or
+  telemetry. A change that makes no difference (`changed: false`, or `layout_set` with nothing
+  changed) logs nothing, and a failed change logs nothing.
 
 ### The agent dresses the home
 
