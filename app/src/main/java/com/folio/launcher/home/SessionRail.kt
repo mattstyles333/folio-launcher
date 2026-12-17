@@ -123,12 +123,13 @@ fun SessionRail(
     val shadow = printShadow()
     val first = sessions.first()
     val ageMs = remember(first, readAtMs) { SessionRules.ageMs(readAtMs, first.sinceMs) }
-    // "Since you left": an unread finished (or failed) first row quotes the agent's own kept line.
-    // Read rows, working rows, waiting rows and rows with no line draw exactly as before.
+    // "Since you left": a finished (or failed) first row with a kept line quotes the agent's own
+    // words; railShown clears the line once the row is read. Working, waiting and blank rows draw
+    // exactly as before, and beyond 2.0x neither the drawn quote nor TalkBack has it.
+    val quoteLines = railQuoteLines(LocalDensity.current.fontScale)
     val quote = first.saidLine?.takeIf {
-        first.unread && (first.state == SessionState.Done || first.state == SessionState.Failed) && it.isNotBlank()
+        quoteLines > 0 && (first.state == SessionState.Done || first.state == SessionState.Failed) && it.isNotBlank()
     }
-    val quoteLines = if (quote == null) 0 else railQuoteLines(LocalDensity.current.fontScale)
     val live = sessions.any { it.state == SessionState.Working || it.state == SessionState.NeedsYou }
     val motion = rememberRailMotion(live && !still)
     val openNow = rememberUpdatedState(onOpen)
@@ -204,7 +205,7 @@ fun SessionRail(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (quote != null && quoteLines > 0) {
+            if (quote != null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "“$quote”",

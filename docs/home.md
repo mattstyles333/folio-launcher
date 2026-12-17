@@ -125,10 +125,10 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   NotAnswering the rail's rows dim like the pass's and the same one-line cue sits directly under the
   rail — with no rows, under the quote — and its marks hold still; the cue goes when the server
   answers. The rail's headline shows the first row's title, then the existing state and age caps
-  line; when that row is a finished or failed session still unread and it has a kept line, the
-  agent's own words sit between them in serif quotation marks, two lines at most (one at larger
-  font sizes, none beyond 2.0x). It is the agent's own words or nothing — no made-up summary — and
-  the quote goes as soon as the row is read, opens or changes.
+  line; when that row is a finished or failed session not yet read here or on the server and it has
+  a kept line, the agent's own words sit between them in serif quotation marks, two lines at most
+  (one at larger font sizes, none beyond 2.0x). It is the agent's own words or nothing — no made-up
+  summary — and the quote goes as soon as the row is read here or on the server, opens or changes.
 - A tap on the Pulse Rail opens that session's docket (`home/SessionPeek.kt`, its parts in
   `home/SessionPeekParts.kt`): a bottom sheet in the pass's look over the dimmed home — the docket
   number, the name in serif, the ticking meta line, ASKS as full-width option rows then LAST SAID.
