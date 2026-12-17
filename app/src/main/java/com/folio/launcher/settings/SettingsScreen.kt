@@ -93,6 +93,7 @@ fun SettingsScreen(
     onShowClock: (Boolean) -> Unit,
     onDiagnostics: (Boolean) -> Unit = {},
     onResetPins: () -> Unit,
+    onClearReplyChips: () -> Unit = {},
     onSetDefault: () -> Unit,
     onUnhideApp: (LaunchableApp) -> Unit,
     onCycleAi: () -> Unit,
@@ -383,6 +384,7 @@ fun SettingsScreen(
                 onJevLongClick = jevOnLongClick,
                 onDiagnostics = onDiagnostics,
                 onResetPins = onResetPins,
+                onClearReplyChips = onClearReplyChips,
                 onBackToSettings = { page = SettingsPage.Main },
             )
         }

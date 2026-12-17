@@ -256,6 +256,7 @@ class MainActivity : ComponentActivity() {
                             onShowClock = { viewModel.setShowClock(it) },
                             onDiagnostics = { viewModel.setDiagnostics(it) },
                             onResetPins = { viewModel.resetPins() },
+                            onClearReplyChips = { viewModel.clearReplyChips() },
                             onSetDefault = { openHomeRole() },
                             onUnhideApp = { viewModel.unhideApp(it) },
                             onCycleAi = { viewModel.cycleAi() },

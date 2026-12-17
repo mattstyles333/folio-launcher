@@ -327,7 +327,7 @@ private data class PendingQuickAnswer(
     val decline: Boolean,
 )
 
-private const val QUICK_UNDO_MS = 3_000L
+internal const val QUICK_UNDO_MS = 3_000L
 private const val SERVICE_MOMENT_MS = 1_600L
 
 @Composable
@@ -373,7 +373,7 @@ private fun ServiceClearBanner(sizes: PassSizes) {
 }
 
 @Composable
-private fun QuickUndoBar(label: String, onUndo: () -> Unit) {
+internal fun QuickUndoBar(label: String, onUndo: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()

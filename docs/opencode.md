@@ -123,6 +123,19 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   **Hold to stop** is an 800 ms pointer-uptime hold (same armed grace and anti-slip rule, no click
   action so TalkBack or a key can't stop it, says "Stopping…" while in flight) that sends one
   interrupt POST and says "Stopped." / "Already idle."
+- A docket that shows the follow-up field offers up to three reply chips above it while the
+  field is empty: learned lines first, then the seeds “Continue” and “Yes, go ahead” until three
+  are learned; typing hides the row, clearing brings it back, and a waiting question or
+  permission docket has none. A tap never sends at once: chips and field give way to the 3 s undo
+  bar (“Sending “<line>”…  UNDO”), and when it lapses the line follows the Send button's own
+  follow-up POST, guards and notices. UNDO, closing the docket or a card changed to another
+  session cancels; a press during the docket's first 350 ms does nothing.
+- Only a follow-up that comes back Sent is learned, and only on the phone: one line of 1–60
+  characters, trimmed, matched case-insensitively with the first-typed casing kept, send times
+  kept 30 days, at most 24 lines (least recently sent dropped). Chips are lines sent at least
+  twice, scored 7-day sends ×4 plus 30-day sends, ties to the most recent send, top three. Form
+  answers, permissions, stop and Ask are never learned, and nothing on another outcome is.
+  Settings › Advanced › Clear reply chips shows how many lines are kept and clears them.
 
 ### Ask with OpenCode chosen
 

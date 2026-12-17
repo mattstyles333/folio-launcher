@@ -83,6 +83,7 @@ class HomeViewModel(
     private val app = application as FolioApp
     private val prefsStore = app.prefsStore
     private val usageStore = app.usageStore
+    private val replyChipsStore = app.replyChipsStore
     private val appsRepo = app.appRepository
     private val ringer = app.ringer
 
@@ -158,6 +159,9 @@ class HomeViewModel(
         prefsStore = prefsStore,
         extra = extra,
         openCode = openCode,
+        onFollowUpSent = { line ->
+            viewModelScope.launch { replyChipsStore.record(line, System.currentTimeMillis()) }
+        },
     )
 
     private val ask: AskCoordinator = AskCoordinator(
@@ -198,9 +202,15 @@ class HomeViewModel(
         // The presence tick rides with the board (brief ip-1): a rebuild at least every 5 s while
         // Opagent is up, so the pass's 30 s release lands on time even when nothing else changes.
         // The link tick does the same for the label's 3 s offline debounce (brief folio-off-1).
-        combine(print.state, extra, openCode.presenceTick, openCode.linkTick) { p, e, _, _ -> p to e },
-    ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState) ->
-        buildState(prefs, usage, apps, visual, needsDnd, printState, extraState)
+        combine(
+            print.state,
+            extra,
+            openCode.presenceTick,
+            openCode.linkTick,
+            combine(replyChipsStore.chips, replyChipsStore.count) { chips, kept -> chips to kept },
+        ) { p, e, _, _, replies -> Triple(p, e, replies) },
+    ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState, replies) ->
+        buildState(prefs, usage, apps, visual, needsDnd, printState, extraState, replies)
     }
         .flowOn(Dispatchers.Default)
         .stateIn(
@@ -307,6 +317,11 @@ class HomeViewModel(
     fun reorderRail(from: Int, to: Int) = appsRail.reorderRail(from, to)
 
     fun resetPins() = appsRail.resetPins()
+
+    /** Settings › Advanced: forget every learned reply chip line. */
+    fun clearReplyChips() {
+        viewModelScope.launch { replyChipsStore.clear() }
+    }
 
     fun setShowClock(show: Boolean) {
         viewModelScope.launch { prefsStore.update { it.copy(showClock = show) } }
@@ -489,6 +504,7 @@ class HomeViewModel(
         needsDnd: Boolean,
         printState: PrintState,
         extraState: ExtraState,
+        replies: Pair<List<String>, Int>,
     ): HomeUiState {
         val index = AppIndex(apps)
         val hidden = prefs.hiddenPackages.toSet()
@@ -640,6 +656,8 @@ class HomeViewModel(
             askSending = extraState.askSending,
             askOutcome = extraState.askOutcome,
             peek = extraState.peek,
+            replyChips = replies.first,
+            replyChipsKept = replies.second,
         )
     }
 

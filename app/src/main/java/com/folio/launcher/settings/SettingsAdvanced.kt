@@ -31,6 +31,7 @@ internal fun ColumnScope.SettingsAdvancedPage(
     onJevLongClick: (() -> Unit)?,
     onDiagnostics: (Boolean) -> Unit,
     onResetPins: () -> Unit,
+    onClearReplyChips: () -> Unit,
     onBackToSettings: () -> Unit,
 ) {
     Text(
@@ -72,6 +73,14 @@ internal fun ColumnScope.SettingsAdvancedPage(
             onChange = onDiagnostics,
         )
         SettingsRow("Reset pins", "Four slots fill from use") { onResetPins() }
+        SettingsRow(
+            "Clear reply chips",
+            when (val kept = state.replyChipsKept) {
+                0 -> "Nothing kept"
+                1 -> "1 line kept"
+                else -> "$kept lines kept"
+            },
+        ) { onClearReplyChips() }
     }
     Spacer(Modifier.height(12.dp))
     Text(
