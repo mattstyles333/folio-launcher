@@ -12,6 +12,7 @@ import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AiKind
 import com.folio.launcher.data.AppIndex
 import com.folio.launcher.data.AppShortcut
+import com.folio.launcher.data.AppsRailCoordinator
 import com.folio.launcher.data.AnswerOutcome
 import com.folio.launcher.data.AskOutcome
 import com.folio.launcher.data.AskStart
@@ -28,6 +29,7 @@ import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.LinkDecision
 import com.folio.launcher.data.LinkPolicy
+import com.folio.launcher.data.MediaCoordinator
 import com.folio.launcher.data.MotionSpeed
 import com.folio.launcher.data.Net
 import com.folio.launcher.data.OnboardingStep
@@ -52,9 +54,9 @@ import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.PrintState
 import com.folio.launcher.data.QuickAnswer
 import com.folio.launcher.data.QuoteBank
-import com.folio.launcher.data.QuoteFit
 import com.folio.launcher.data.RailSlot
 import com.folio.launcher.data.Ranking
+import com.folio.launcher.data.RingerAccessCoordinator
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.RingerVisual
 import com.folio.launcher.data.resolvedHomeStyle
@@ -67,14 +69,12 @@ import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
 import com.folio.launcher.data.SlotPref
-import com.folio.launcher.data.Spotify
 import com.folio.launcher.data.StoredBoard
 import com.folio.launcher.data.UsageData
 import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
-import com.folio.launcher.onboarding.AccessWalk
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.abs
@@ -97,7 +97,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -128,10 +127,19 @@ class HomeViewModel(
     @Volatile
     private var savedBoard: StoredBoard? = storedBoard
 
+    private val access = RingerAccessCoordinator(
+        app = app,
+        scope = viewModelScope,
+        saved = saved,
+        ringer = ringer,
+        prefsStore = prefsStore,
+        refreshSystemState = ::refreshSystemState,
+    )
+
     private val extra = MutableStateFlow(
         ExtraState(
             isDefaultHome = RingerController.isDefaultHome(app),
-            grants = grants(),
+            grants = access.grants(),
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
         ),
     )
@@ -157,15 +165,26 @@ class HomeViewModel(
         network = app.connectivity.network,
     )
 
-    private val railLock = Mutex()
+    private val appsRail = AppsRailCoordinator(
+        app = app,
+        scope = viewModelScope,
+        prefsStore = prefsStore,
+        usageStore = usageStore,
+        appsRepo = appsRepo,
+        extra = extra,
+        todayNow = { today() },
+    )
+
+    private val media = MediaCoordinator(
+        app = app,
+        scope = viewModelScope,
+        extra = extra,
+    )
 
     private val _idleTick = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val idleTick = _idleTick.asSharedFlow()
 
-    private val _accessRequests = Channel<AccessScreen>(Channel.BUFFERED)
-
-    /** Settings screens the activity should open; it reports back with [onAccessReturned]. */
-    val accessRequests: Flow<AccessScreen> = _accessRequests.receiveAsFlow()
+    val accessRequests: Flow<AccessScreen> = access.accessRequests
 
     /** Jev's route (and DeepSeek's line) for what's typed in search. Empty without a key. */
     val searchHint: StateFlow<SearchHint> = search.searchHint
@@ -297,14 +316,6 @@ class HomeViewModel(
 
     private var started = false
 
-    /** Screen currently open in Settings, and whether it's part of the onboarding walk. */
-    private var pendingAccess: AccessScreen?
-        get() = saved.get<String>(KEY_PENDING_ACCESS)?.let { name -> AccessScreen.entries.find { it.name == name } }
-        set(value) = saved.set(KEY_PENDING_ACCESS, value?.name)
-    private var walking: Boolean
-        get() = saved.get<Boolean>(KEY_WALKING) ?: false
-        set(value) = saved.set(KEY_WALKING, value)
-
     /**
      * The first frame (brief fl-1): the board on disk, in its own style, so home opens on the last
      * sessions rather than the photo. [PassPresence] is stepped here too, with the link still
@@ -339,89 +350,26 @@ class HomeViewModel(
             app.connectivity.network.collect { net -> onNetChanged(net) }
         }
         search.start()
-        viewModelScope.launch {
-            combine(prefsStore.data, usageStore.data, appsRepo.apps) { p, u, a -> Triple(p, u, a) }
-                .collect { (prefs, usage, apps) ->
-                    noteFirstSeen(apps, prefs)
-                    recomputeRail(prefs, usage, apps, force = false)
-                }
-        }
-        viewModelScope.launch {
-            // A Silent the system refused (no DND access) lasts only until the ringer moves; its hint
-            // goes with it, or it would come back over a later Silent that took.
-            ringer.visual.collect { visual ->
-                if (visual == RingerVisual.Silent || !prefsStore.data.first().silentHint) return@collect
-                prefsStore.update { p ->
-                    if (p.silentHint && ringer.visual.value != RingerVisual.Silent) p.copy(silentHint = false) else p
-                }
-            }
-        }
-        viewModelScope.launch {
-            // Straight into a real Silent (One UI's Mute, a mode) the look stays Silent and says nothing:
-            // the refused one ending does, and takes its hint with it.
-            ringer.refusedSilent.collect { refused ->
-                if (refused || !prefsStore.data.first().silentHint) return@collect
-                prefsStore.update { p -> if (p.silentHint && !ringer.refusedSilent.value) p.copy(silentHint = false) else p }
-            }
-        }
-        viewModelScope.launch {
-            combine(app.signals.charge, app.signals.musicPlaying) { charge, playing -> charge to playing }
-                .collect { (charge, playing) ->
-                    extra.value = extra.value.copy(
-                        charging = charge.charging,
-                        charge = charge.fraction,
-                        musicPlaying = playing,
-                    )
-                }
-        }
+        appsRail.start()
+        access.start()
+        media.start()
     }
 
-    fun skipTrack() {
-        app.signals.skip()
-    }
+    fun skipTrack() = media.skipTrack()
 
-    fun previousTrack() {
-        app.signals.previous()
-    }
+    fun previousTrack() = media.previousTrack()
 
-    fun playPause(host: Context) {
-        app.signals.playPause(host)
-    }
+    fun playPause(host: Context) = media.playPause(host)
 
-    fun openPlayer(host: Context) {
-        app.signals.openSession(host)
-    }
+    fun openPlayer(host: Context) = media.openPlayer(host)
 
-    fun hideApp(target: LaunchableApp) {
-        viewModelScope.launch {
-            prefsStore.update { prefs ->
-                prefs.copy(
-                    hiddenPackages = (prefs.hiddenPackages + target.packageName).distinct(),
-                    slots = prefs.slots.map { slot ->
-                        if (slot.packageName == target.packageName) SlotPref() else slot
-                    },
-                )
-            }
-        }
-    }
+    fun hideApp(target: LaunchableApp) = appsRail.hideApp(target)
 
-    fun unhideApp(app: LaunchableApp) {
-        viewModelScope.launch {
-            prefsStore.update {
-                it.copy(hiddenPackages = it.hiddenPackages.filterNot { pkg -> pkg == app.packageName })
-            }
-        }
-    }
+    fun unhideApp(app: LaunchableApp) = appsRail.unhideApp(app)
 
     fun requestIdle() {
         _idleTick.tryEmit(Unit)
     }
-
-    private fun grants() = AccessGrants(
-        dnd = ringer.hasPolicyAccess(),
-        usage = RingerController.hasUsageAccess(app),
-        media = app.signals.hasNowPlayingAccess(),
-    )
 
     fun refreshSystemState() {
         ringer.refresh()
@@ -429,7 +377,7 @@ class HomeViewModel(
         // OpenCode again at once, cancelling any pending backoff (brief folio-off-1b note 2).
         app.connectivity.refresh()
         pollNow()
-        val grants = grants()
+        val grants = access.grants()
         val wasGranted = extra.value.grants.usage
         extra.value = extra.value.copy(
             isDefaultHome = RingerController.isDefaultHome(app),
@@ -453,7 +401,7 @@ class HomeViewModel(
                 usageTimestamps = stats,
                 usageReadAt = if (readUsage) readAt else extra.value.usageReadAt,
             )
-            recomputeRail(
+            appsRail.recomputeRail(
                 prefsStore.data.first(),
                 usageStore.data.first(),
                 appsRepo.apps.value,
@@ -469,133 +417,33 @@ class HomeViewModel(
         }
     }
 
-    /** Onboarding "Allow": walk DND → usage → notification access, skipping what's granted. */
-    fun startAccessWalk() {
-        val next = AccessWalk.next(null, grants())
-        if (next == null) {
-            skipAccess()
-            return
-        }
-        walking = true
-        requestAccess(next)
-    }
+    fun startAccessWalk() = access.startAccessWalk()
 
-    /** A single screen, from a hint. */
-    fun openAccess(screen: AccessScreen) {
-        walking = false
-        requestAccess(screen)
-    }
+    fun openAccess(screen: AccessScreen) = access.openAccess(screen)
 
-    private fun requestAccess(screen: AccessScreen) {
-        pendingAccess = screen
-        _accessRequests.trySend(screen)
-    }
+    fun onAccessReturned() = access.onAccessReturned()
 
-    fun onAccessReturned() {
-        val returned = pendingAccess
-        pendingAccess = null
-        if (returned == AccessScreen.Dnd) onDndAccessReturned()
-        refreshSystemState()
-        if (returned == AccessScreen.Media) {
-            walking = false
-            skipAccess()
-            return
-        }
-        if (!walking || returned == null) return
-        val next = AccessWalk.next(returned, grants())
-        if (next == null) {
-            walking = false
-            skipAccess()
-        } else {
-            requestAccess(next)
-        }
-    }
+    fun consumeDndRequest() = access.consumeDndRequest()
 
-    fun consumeDndRequest() = ringer.consumeDndRequest()
+    fun dismissSilentHint() = access.dismissSilentHint()
 
-    private fun onDndAccessReturned() {
-        ringer.onDndAccessReturned()
-        viewModelScope.launch {
-            val granted = ringer.hasPolicyAccess()
-            prefsStore.update { it.copy(silentHint = if (granted) false else it.silentHint) }
-        }
-    }
+    fun dismissMediaHint() = access.dismissMediaHint()
 
-    fun dismissSilentHint() {
-        viewModelScope.launch { prefsStore.update { it.copy(silentHint = false) } }
-    }
+    fun setRinger(visual: RingerVisual) = access.setRinger(visual)
 
-    fun dismissMediaHint() {
-        viewModelScope.launch { prefsStore.update { it.copy(mediaHintDismissed = true) } }
-    }
+    fun launch(app: LaunchableApp, bounds: Rect? = null): Boolean = appsRail.launch(app, bounds)
 
-    fun setRinger(visual: RingerVisual) {
-        ringer.set(visual)
-        if (visual == RingerVisual.Vibrate) FolioBuzz.play(app)
-        viewModelScope.launch {
-            val hint = visual == RingerVisual.Silent && !ringer.hasPolicyAccess()
-            prefsStore.update { it.copy(silentHint = hint) }
-        }
-    }
+    fun openAppInfo(app: LaunchableApp, bounds: Rect? = null): Boolean = appsRail.openAppInfo(app, bounds)
 
-    fun launch(app: LaunchableApp, bounds: Rect? = null): Boolean {
-        val ok = appsRepo.launch(app, bounds)
-        // A paused app (app timer, Focus mode) only shows the system's "App paused": that isn't an open.
-        if (ok && !appsRepo.isPaused(app.packageName)) {
-            viewModelScope.launch { usageStore.record(app.packageName) }
-        }
-        return ok
-    }
+    suspend fun shortcuts(app: LaunchableApp): List<AppShortcut> = appsRail.shortcuts(app)
 
-    fun openAppInfo(app: LaunchableApp, bounds: Rect? = null): Boolean {
-        return appsRepo.openAppInfo(app, bounds)
-    }
+    fun startShortcut(shortcut: AppShortcut, bounds: Rect? = null): Boolean = appsRail.startShortcut(shortcut, bounds)
 
-    /** A held app's shortcuts for its menu: none unless Opagent is Home. Binder calls, read off the main thread. */
-    suspend fun shortcuts(app: LaunchableApp): List<AppShortcut> =
-        withContext(Dispatchers.IO) { appsRepo.shortcuts(app) }
+    fun pin(slotIndex: Int, app: LaunchableApp) = appsRail.pin(slotIndex, app)
 
-    /** A shortcut from an app's long-press menu: an open of that app, as a tap on its icon is. */
-    fun startShortcut(shortcut: AppShortcut, bounds: Rect? = null): Boolean {
-        val ok = appsRepo.startShortcut(shortcut, bounds)
-        // A paused app (app timer, Focus mode) only shows the system's "App paused": that isn't an open.
-        if (ok && !appsRepo.isPaused(shortcut.packageName)) {
-            viewModelScope.launch { usageStore.record(shortcut.packageName) }
-        }
-        return ok
-    }
+    fun reorderRail(from: Int, to: Int) = appsRail.reorderRail(from, to)
 
-    fun pin(slotIndex: Int, app: LaunchableApp) {
-        viewModelScope.launch {
-            prefsStore.update { prefs ->
-                val slots = Ranking.railSlots(prefs.slots).map { slot ->
-                    if (slot.packageName == app.packageName) SlotPref() else slot
-                }.toMutableList()
-                slots[slotIndex] = SlotPref(app.packageName, app.activityName, pinned = true)
-                prefs.copy(slots = slots)
-            }
-        }
-    }
-
-    fun reorderRail(from: Int, to: Int) {
-        val last = Ranking.RAIL_SLOTS - 1
-        if (from == to || from !in 0..last || to !in 0..last) return
-        viewModelScope.launch {
-            prefsStore.update { prefs ->
-                val slots = Ranking.railSlots(prefs.slots).toMutableList()
-                val item = slots.removeAt(from)
-                slots.add(to, item)
-                prefs.copy(slots = slots, lastRailDay = today())
-            }
-        }
-    }
-
-    fun resetPins() {
-        viewModelScope.launch {
-            prefsStore.update { it.copy(slots = Ranking.railSlots(emptyList()), lastRailDay = -1) }
-            recomputeRail(prefsStore.data.first(), usageStore.data.first(), appsRepo.apps.value, force = true)
-        }
-    }
+    fun resetPins() = appsRail.resetPins()
 
     fun setShowClock(show: Boolean) {
         viewModelScope.launch { prefsStore.update { it.copy(showClock = show) } }
@@ -1949,23 +1797,11 @@ class HomeViewModel(
         return OpenCodeClient(url, password).also { openCodeClient = it }
     }
 
-    fun skipRole() {
-        viewModelScope.launch {
-            prefsStore.update { it.copy(skippedRole = true) }
-        }
-    }
+    fun skipRole() = access.skipRole()
 
-    fun skipWallpaper() {
-        viewModelScope.launch {
-            prefsStore.update { it.copy(skippedWallpaper = true) }
-        }
-    }
+    fun skipWallpaper() = access.skipWallpaper()
 
-    fun skipAccess() {
-        viewModelScope.launch {
-            prefsStore.update { it.copy(accessOffered = true) }
-        }
-    }
+    fun skipAccess() = access.skipAccess()
 
     fun setWallpaper(uri: Uri) = print.setFromUri(uri)
 
@@ -1983,62 +1819,6 @@ class HomeViewModel(
     fun previousPrint() = print.previous()
 
     fun ensureTodaysPrint() = print.ensureToday()
-
-    private suspend fun noteFirstSeen(apps: List<LaunchableApp>, prefs: Prefs) {
-        if (apps.isEmpty()) return
-        val known = prefs.firstSeen
-        val isInitial = known.isEmpty()
-        val now = System.currentTimeMillis()
-        val added = HashMap<String, Long>()
-        for (item in apps) {
-            if (item.packageName !in known && item.packageName !in added) {
-                added[item.packageName] = if (isInitial) 0L else now
-            }
-        }
-        if (added.isNotEmpty()) {
-            prefsStore.update { it.copy(firstSeen = it.firstSeen + added) }
-        }
-    }
-
-    private suspend fun recomputeRail(
-        prefs: Prefs,
-        usage: UsageData,
-        apps: List<LaunchableApp>,
-        force: Boolean,
-    ) {
-        if (apps.isEmpty() || !railLock.tryLock()) return
-        try {
-            val today = today()
-            val index = AppIndex(apps)
-            val currentSlots = Ranking.railSlots(prefs.slots)
-            val stale = currentSlots.any { slot ->
-                slot.packageName != null && (
-                    index.find(slot.packageName, slot.activityName) == null ||
-                        slot.packageName in prefs.hiddenPackages
-                    )
-            }
-            if (!force && !stale && prefs.lastRailDay == today && currentSlots.all { it.packageName != null }) return
-            val ranked = withContext(Dispatchers.Default) {
-                Ranking.rankForRail(
-                    apps,
-                    Ranking.combinedLaunches(usage.launches, extra.value.usageTimestamps, extra.value.usageReadAt),
-                    prefs.firstSeen,
-                    DefaultApps.pick(apps, app.packageManager),
-                    hidden = prefs.hiddenPackages.toSet(),
-                )
-            }
-            val next = Ranking.fillRail(
-                current = currentSlots,
-                ranked = ranked.map { SlotPref(it.packageName, it.activityName) },
-                resolveKey = { slot -> slot.packageName?.let { index.find(it, slot.activityName)?.key } },
-            )
-            if (next != currentSlots || prefs.lastRailDay != today) {
-                prefsStore.update { it.copy(slots = next, lastRailDay = today) }
-            }
-        } finally {
-            railLock.unlock()
-        }
-    }
 
     /**
      * The first frame's state, from the board on disk alone (brief fl-1): its rows, its style, its
@@ -2248,7 +2028,7 @@ class HomeViewModel(
         )
     }
 
-    private data class ExtraState(
+    internal data class ExtraState(
         val isDefaultHome: Boolean = false,
         val grants: AccessGrants = AccessGrants(dnd = false, usage = false, media = false),
         val systemWallpaperReadable: Boolean = false,
@@ -2283,10 +2063,7 @@ class HomeViewModel(
     )
 
     companion object {
-        private const val KEY_PENDING_ACCESS = "pending_access"
-        private const val KEY_WALKING = "access_walking"
         private const val USAGE_RECHECK_MS = 60_000L
-        private const val JEV_PAUSE_MS = 60_000L
 
         /** Contract §3: a tick every 5 s; the last board is held for as long as the link is down. */
         private const val OPENCODE_TICK_MS = 5_000L
@@ -2337,24 +2114,5 @@ class HomeViewModel(
             prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty() -> OpenCodeLink.NotSet
             else -> checked ?: OpenCodeLink.Checking
         }
-
-        /** Jev asks with [savedKey] until a call finds it refused or out of credit ([checked]); a refused paste was never saved. */
-        internal fun jevMayAsk(savedKey: String, checked: BrainStatus?): Boolean =
-            savedKey.isNotEmpty() && checked != BrainStatus.Rejected && checked != BrainStatus.NoCredit
-
-        /**
-         * A pasted key after OpenRouter's check ([check]: accepted, refused, or null when OpenRouter
-         * didn't answer). A refused key isn't saved (after a restart it would read as Ready again) and
-         * says nothing about the key already saved: what was known of that one ([brain]) stays, and
-         * Jev goes on asking with it. Any other key is saved, with what the check said.
-         */
-        internal fun pasteChecked(check: Boolean?, brain: BrainStatus?): PastedKey = when (check) {
-            false -> PastedKey(save = false, brain = brain, pasted = BrainStatus.Rejected)
-            true -> PastedKey(save = true, brain = BrainStatus.Ready, pasted = null)
-            null -> PastedKey(save = true, brain = BrainStatus.Unverified, pasted = null)
-        }
     }
-
-    /** What [pasteChecked] leaves: whether the pasted key is saved, and the two statuses Settings' Jev row reads. */
-    internal data class PastedKey(val save: Boolean, val brain: BrainStatus?, val pasted: BrainStatus?)
 }
