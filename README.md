@@ -66,7 +66,7 @@ Opagent reads only while it is on screen, and writes only on a press — five ki
 
 If Opagent dies twice in a row while starting, the next start opens a bare safe-mode home with app search, **Update Opagent**, **App info**, **System settings** and **Try normal mode**. Safe mode ends when a start stays up or an update installs. A bad release can be pulled on GitHub (mark prerelease or delete); a phone drops it at its next check. Detail: [docs/system.md](docs/system.md).
 
-Phone tools (Settings → OpenCode → Phone tools, on by default) let your agents ask this phone for its status, location, calendar, notifications, clipboard, apps, settings or media, see Opagent's own screen, and set short lines for the home. Each tool has its own switch, and they are reachable only while Opagent is on screen.
+Phone tools (Settings → OpenCode → Phone tools, on by default) let your agents ask this phone for its status, location, calendar, notifications, clipboard, apps, settings or media, see Opagent's own screen, set short lines for the home, and change Opagent's own settings and layout through an allowlist. Each tool has its own switch, every change is logged in Settings with an undo, and tools are reachable only while Opagent is on screen.
 
 ## Permissions
 

@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.folio.launcher.data.AgentChange
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AiKind
 import com.folio.launcher.data.AppIndex
@@ -60,8 +61,12 @@ import com.folio.launcher.data.UsageData
 import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
+import com.folio.launcher.phone.AgentChangeEntry
+import com.folio.launcher.phone.AgentHands
 import com.folio.launcher.phone.HomeRefresh
+import com.folio.launcher.phone.PhoneTools
 import com.folio.launcher.phone.PhoneToolsCoordinator
+import com.folio.launcher.phone.SettingsSetTool
 import com.folio.launcher.phone.Tidbit
 import com.folio.launcher.phone.TidbitKind
 import com.folio.launcher.phone.TidbitRules
@@ -85,6 +90,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class HomeViewModel(
@@ -96,6 +103,7 @@ class HomeViewModel(
     private val usageStore = app.usageStore
     private val replyChipsStore = app.replyChipsStore
     private val tidbitsStore = app.tidbitsStore
+    private val agentChangesStore = app.agentChangesStore
     private val appsRepo = app.appRepository
     private val ringer = app.ringer
 
@@ -245,9 +253,14 @@ class HomeViewModel(
                 replyChipsStore.chips,
                 replyChipsStore.count,
                 phone.state,
-                tidbitsStore.state,
-                homeRefresh.state,
-            ) { chips, kept, phoneTools, tidbits, home -> HomeAux(chips, kept, phoneTools, tidbits, home) },
+                combine(
+                    tidbitsStore.state,
+                    homeRefresh.state,
+                    agentChangesStore.changes,
+                ) { tidbits, home, changes -> Triple(tidbits, home, changes) },
+            ) { chips, kept, phoneTools, (tidbits, home, changes) ->
+                HomeAux(chips, kept, phoneTools, tidbits, home, changes)
+            },
         ) { p, e, _, _, aux -> Triple(p, e, aux) },
     ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState, aux) ->
         buildState(prefs, usage, apps, visual, needsDnd, printState, extraState, aux)
@@ -259,7 +272,26 @@ class HomeViewModel(
             firstFrame,
         )
 
+    private val agentHands = object : AgentHands {
+        override suspend fun setHomeStyle(style: HomeStyle): Boolean = applyHomeStyle(style)
+        override suspend fun setMotionSpeed(speed: MotionSpeed) = applyMotionSpeed(speed)
+        override suspend fun setShowClock(show: Boolean) = applyShowClock(show)
+        override suspend fun setAskProvider(kind: AiKind): Boolean = applyAskProvider(kind)
+        override fun passHeld(): Boolean = extra.value.passHeld
+        override suspend fun setPassHeld(held: Boolean) = withContext(Dispatchers.Main.immediate) {
+            applyPassHeld(held)
+        }
+        override suspend fun setPins(pins: List<LaunchableApp>) = applyPins(pins)
+        override suspend fun hidePackage(app: LaunchableApp) = applyHide(app)
+        override suspend fun unhidePackage(app: LaunchableApp) = applyUnhide(app)
+        override suspend fun restoreLayout(slots: List<SlotPref>, hidden: List<String>) =
+            applyRestoreLayout(slots, hidden)
+    }
+
+    private val agentUndoLock = Mutex()
+
     init {
+        PhoneTools.bindHands(agentHands)
         print.start()
         openCode.start()
         phone.start()
@@ -278,9 +310,13 @@ class HomeViewModel(
 
     fun openPlayer(host: Context) = media.openPlayer(host)
 
-    fun hideApp(target: LaunchableApp) = appsRail.hideApp(target)
+    fun hideApp(target: LaunchableApp) {
+        viewModelScope.launch { applyHide(target) }
+    }
 
-    fun unhideApp(app: LaunchableApp) = appsRail.unhideApp(app)
+    fun unhideApp(app: LaunchableApp) {
+        viewModelScope.launch { applyUnhide(app) }
+    }
 
     fun requestIdle() {
         _idleTick.tryEmit(Unit)
@@ -368,7 +404,7 @@ class HomeViewModel(
     }
 
     fun setShowClock(show: Boolean) {
-        viewModelScope.launch { prefsStore.update { it.copy(showClock = show) } }
+        viewModelScope.launch { applyShowClock(show) }
     }
 
     /**
@@ -378,11 +414,7 @@ class HomeViewModel(
      * nothing to switch: the row says so and a tap stores nothing.
      */
     fun setHomeStyle(style: HomeStyle) {
-        viewModelScope.launch {
-            val prefs = prefsStore.data.first()
-            if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@launch
-            prefsStore.update { it.copy(homeStyle = style) }
-        }
+        viewModelScope.launch { applyHomeStyle(style) }
     }
 
     fun setDiagnostics(on: Boolean) {
@@ -393,17 +425,127 @@ class HomeViewModel(
     /** Settings › Home: cycles motion pacing Calm → Normal → Lively. */
     fun cycleMotionSpeed() {
         viewModelScope.launch {
-            prefsStore.update { prefs ->
-                val entries = MotionSpeed.entries
-                val next = entries[(entries.indexOf(prefs.motionSpeed) + 1) % entries.size]
-                prefs.copy(motionSpeed = next)
-            }
+            val entries = MotionSpeed.entries
+            val current = prefsStore.data.first().motionSpeed
+            applyMotionSpeed(entries[(entries.indexOf(current) + 1) % entries.size])
         }
     }
 
     /** Focus clip on the pass header: pauses non-rush buzzes and tucks waiting tickets under a clip. */
     fun togglePassHeld() {
-        extra.update { it.copy(passHeld = !it.passHeld) }
+        setPassHeld(!extra.value.passHeld)
+    }
+
+    fun setPassHeld(held: Boolean) = applyPassHeld(held)
+
+    private suspend fun applyShowClock(show: Boolean) = withContext(Dispatchers.Main.immediate) {
+        prefsStore.update { it.copy(showClock = show) }
+    }
+
+    /** False when no OpenCode server is configured (the same guard as the Settings › Home row). */
+    private suspend fun applyHomeStyle(style: HomeStyle): Boolean = withContext(Dispatchers.Main.immediate) {
+        val prefs = prefsStore.data.first()
+        if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@withContext false
+        prefsStore.update { it.copy(homeStyle = style) }
+        true
+    }
+
+    private suspend fun applyMotionSpeed(speed: MotionSpeed) = withContext(Dispatchers.Main.immediate) {
+        prefsStore.update { it.copy(motionSpeed = speed) }
+    }
+
+    private suspend fun applyAskProvider(kind: AiKind): Boolean = withContext(Dispatchers.Main.immediate) {
+        val installed = AiApps.installed(appsRepo.apps.value)
+        if (kind !in installed) return@withContext false
+        prefsStore.update { it.copy(aiPackage = kind.packages.first()) }
+        true
+    }
+
+    private fun applyPassHeld(held: Boolean) {
+        extra.update { it.copy(passHeld = held) }
+    }
+
+    private suspend fun applyPins(pins: List<LaunchableApp>) = withContext(Dispatchers.Main.immediate) {
+        prefsStore.update { prefs ->
+            prefs.copy(slots = Ranking.railSlots(pins.map { SlotPref(it.packageName, it.activityName, pinned = true) }))
+        }
+    }
+
+    private suspend fun applyHide(target: LaunchableApp) = withContext(Dispatchers.Main.immediate) {
+        prefsStore.update { prefs ->
+            prefs.copy(
+                hiddenPackages = (prefs.hiddenPackages + target.packageName).distinct(),
+                slots = prefs.slots.map { slot ->
+                    if (slot.packageName == target.packageName) SlotPref() else slot
+                },
+            )
+        }
+    }
+
+    private suspend fun applyUnhide(app: LaunchableApp) = withContext(Dispatchers.Main.immediate) {
+        prefsStore.update {
+            it.copy(hiddenPackages = it.hiddenPackages.filterNot { pkg -> pkg == app.packageName })
+        }
+    }
+
+    private suspend fun applyRestoreLayout(slots: List<SlotPref>, hidden: List<String>) =
+        withContext(Dispatchers.Main.immediate) {
+            prefsStore.update {
+                it.copy(slots = Ranking.railSlots(slots), hiddenPackages = hidden.distinct())
+            }
+        }
+
+    /** Undoes one logged agent change once, through the same setters; never logs another entry. */
+    fun undoAgentChange(id: String) {
+        viewModelScope.launch {
+            agentUndoLock.withLock {
+                val entry = runCatching { agentChangesStore.entries().firstOrNull { it.id == id } }
+                    .getOrNull() ?: return@withLock
+                if (entry.undone) return@withLock
+                val restored = runCatching { undoEntry(entry) }.getOrDefault(false)
+                if (restored) runCatching { agentChangesStore.markUndone(id) }
+            }
+        }
+    }
+
+    private suspend fun undoEntry(entry: AgentChangeEntry): Boolean = when (entry.tool) {
+        SettingsSetTool.NAME -> when (entry.settingKey) {
+            "home_style" -> when (entry.previousString) {
+                "print" -> applyHomeStyle(HomeStyle.Print)
+                "sessions" -> applyHomeStyle(HomeStyle.Sessions)
+                else -> false
+            }
+            "motion_speed" -> {
+                val speed = MotionSpeed.entries.firstOrNull { it.label.lowercase() == entry.previousString }
+                    ?: return false
+                applyMotionSpeed(speed)
+                true
+            }
+            "show_clock" -> {
+                val show = entry.previousBool ?: return false
+                applyShowClock(show)
+                true
+            }
+            "ask_provider" -> {
+                val label = entry.previousString ?: return false
+                val kind = AiApps.installed(appsRepo.apps.value).firstOrNull { it.label == label }
+                    ?: return false
+                applyAskProvider(kind)
+            }
+            "pass_held" -> {
+                val held = entry.previousBool ?: return false
+                applyPassHeld(held)
+                true
+            }
+            else -> false
+        }
+        "layout_set" -> {
+            val slots = entry.previousSlots ?: return false
+            val hidden = entry.previousHidden ?: return false
+            applyRestoreLayout(slots, hidden)
+            true
+        }
+        else -> false
     }
 
     /** Stamps today's epoch day once the "Service." inbox-zero moment plays so it runs at most once/day. */
@@ -720,6 +862,7 @@ class HomeViewModel(
             homeLines = homeLines,
             agentQuote = agentQuote,
             homeRefresh = aux.homeRefresh,
+            agentChanges = aux.agentChanges,
         )
     }
 
@@ -729,6 +872,7 @@ class HomeViewModel(
         val phoneTools: PhoneToolsState,
         val tidbits: TidbitsSnapshot,
         val homeRefresh: HomeRefreshState,
+        val agentChanges: List<AgentChange>,
     )
 
     private fun Tidbit.toHomeLine(): HomeLine = HomeLine(
@@ -778,6 +922,11 @@ class HomeViewModel(
         /** Session-scoped focus clip: pauses non-rush buzzing and tucks waiting tickets. */
         val passHeld: Boolean = false,
     )
+
+    override fun onCleared() {
+        PhoneTools.unbindHands(agentHands)
+        super.onCleared()
+    }
 
     companion object {
         private const val USAGE_RECHECK_MS = 60_000L

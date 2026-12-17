@@ -13,6 +13,7 @@ import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.UsageStore
 import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
+import com.folio.launcher.phone.AgentChangesStore
 import com.folio.launcher.phone.TidbitsStore
 import com.folio.launcher.safemode.START_WINDOW_MS
 import com.folio.launcher.safemode.StartDecision
@@ -57,6 +58,8 @@ class FolioApp : Application() {
     internal lateinit var replyChipsStore: ReplyChipsStore
         private set
     internal lateinit var tidbitsStore: TidbitsStore
+        private set
+    internal lateinit var agentChangesStore: AgentChangesStore
         private set
     lateinit var appRepository: AppRepository
         private set
@@ -109,6 +112,7 @@ class FolioApp : Application() {
         usageStore = UsageStore(this)
         replyChipsStore = ReplyChipsStore(this)
         tidbitsStore = TidbitsStore(this)
+        agentChangesStore = AgentChangesStore(this)
         appRepository = AppRepository(this)
         ringer = RingerController(this)
         wallpaper = WallpaperRepository(this)

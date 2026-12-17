@@ -6,20 +6,35 @@ import android.net.Uri
 import android.provider.Settings
 import android.text.format.DateFormat as SystemDateFormat
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.launcher.data.AgentChange
 import com.folio.launcher.data.HomeRefreshState
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.ui.PrintInk
@@ -45,6 +60,7 @@ internal fun ColumnScope.SettingsPhoneToolsPage(
     onRequestPermissions: (List<String>) -> Unit,
     onOpenUsageAccess: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
+    onUndoAgentChange: (String) -> Unit = {},
     onBackToSettings: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -155,6 +171,22 @@ internal fun ColumnScope.SettingsPhoneToolsPage(
                 },
             )
         }
+        val changes = state.agentChanges
+        if (changes.isNotEmpty()) {
+            SectionLabel("Changed by an agent")
+            var showAll by remember { mutableStateOf(false) }
+            val visible = if (showAll) changes else changes.take(5)
+            for (change in visible) {
+                AgentChangeRow(change, context, state.accent, onUndoAgentChange)
+            }
+            if (changes.size > 5) {
+                if (showAll) {
+                    SettingsRow("Show less", "Newest first") { showAll = false }
+                } else {
+                    SettingsRow("Show all", "${changes.size - 5} more") { showAll = true }
+                }
+            }
+        }
         if (!state.hasUsageAccess) {
             SettingsRow("Usage access", "Lets apps report screen time") { onOpenUsageAccess() }
         }
@@ -191,6 +223,70 @@ private fun homeRefreshDetail(context: Context, refresh: HomeRefreshState, homeS
     val time = Instant.ofEpochMilli(lastMs).atZone(zone)
         .format(DateTimeFormatter.ofPattern(timePattern, locale))
     return "On · ${refresh.sentToday} refreshes today · last $time"
+}
+
+/** One logged agent change: its line, quiet time line and an Undo action (48 dp) unless undone. */
+@Composable
+private fun AgentChangeRow(
+    change: AgentChange,
+    context: Context,
+    accent: Color,
+    onUndo: (String) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                change.line,
+                color = PrintInk.copy(alpha = if (change.undone) 0.4f else 1f),
+                fontSize = 16.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+            val time = remember(change.atMs, context) { changeTimeLabel(context, change.atMs) }
+            Text(
+                if (change.undone) "$time · undone" else time,
+                color = PrintInk.copy(alpha = 0.4f),
+                fontSize = 12.sp,
+            )
+        }
+        if (!change.undone) {
+            Spacer(Modifier.width(12.dp))
+            Box(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
+                    .clickable(role = Role.Button) { onUndo(change.id) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Undo", color = accent, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+/** "14:02" today, "yesterday 18:40", or "12 Dec 18:40", in the phone's locale. */
+private fun changeTimeLabel(context: Context, atMs: Long): String {
+    val zone = ZoneId.systemDefault()
+    val locale = Locale.getDefault()
+    val at = Instant.ofEpochMilli(atMs).atZone(zone)
+    val today = LocalDate.now(zone)
+    val timePattern = if (SystemDateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a"
+    val time = at.format(DateTimeFormatter.ofPattern(timePattern, locale))
+    return when (at.toLocalDate()) {
+        today -> time
+        today.minusDays(1) -> "yesterday $time"
+        else -> {
+            val date = runCatching {
+                val pattern = SystemDateFormat.getBestDateTimePattern(locale, "dMMM")
+                at.format(DateTimeFormatter.ofPattern(pattern, locale))
+            }.getOrNull()
+            if (date != null) "$date $time" else time
+        }
+    }
 }
 
 /** "Last read 14:02", "Last read yesterday 18:40", or "Never read", in the phone's locale. */

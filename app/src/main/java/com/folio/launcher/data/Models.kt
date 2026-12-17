@@ -129,6 +129,14 @@ data class HomeRefreshState(
     val lastSentAtMs: Long? = null,
 )
 
+/** One setting or layout change an agent made, as Settings › Phone tools shows it. */
+data class AgentChange(
+    val id: String,
+    val atMs: Long,
+    val line: String,
+    val undone: Boolean = false,
+)
+
 /** What kind of agent-set line a [HomeLine] is, for the home's own styling. */
 enum class HomeLineKind { Nudge, Quote, Session, Weather, Info }
 
@@ -247,4 +255,6 @@ data class HomeUiState(
     val agentQuote: HomeLine? = null,
     /** Settings › OpenCode › Phone tools: the agent-dressed home switch and today's sends. */
     val homeRefresh: HomeRefreshState = HomeRefreshState(),
+    /** Settings › OpenCode › Phone tools: changes an agent made, newest first (at most 20). */
+    val agentChanges: List<AgentChange> = emptyList(),
 )
