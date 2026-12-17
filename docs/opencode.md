@@ -50,7 +50,8 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   parsing remains active in the docket for any session.
 - `data/BoardStore.kt` keeps the last good board in `filesDir` (`board.json`: schema, the server's
   normalised URL, the read's wall clock, the home style, the rail rows and the pass's three groups,
-  including optional task status and owner-step lines, never a password). The ViewModel loads it
+  including optional task status and owner-step lines and the finished row's one-line `saidLine`,
+  never a password). The ViewModel loads it
   synchronously at init alongside one read of the prefs, so
   the first frame is this server's board in the current style, and writes it atomically through one
   serial writer off the main thread after a read that changed the board or moved the clock 5+
@@ -89,7 +90,11 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   the running ids change and every 6th, the forms and permissions of the working sessions on the
   first and every 3rd, and on that same first-and-every-3rd cadence at most four todo reads (the
   newest assistant messages of a running root whose `time.updated` moved since its last read, one
-  or two GETs each, cached per session id); nothing at all until both are set. The only path sent
+  or two GETs each, cached per session id). On that same probe cadence, for at most the four newest
+  finished unread roots (inside the unread window, not seen here or viewed since they finished), at
+  most two quiet GETs of the newest assistant message (`?type=assistant&limit=1&order=desc`), each
+  cached once per root id and finish time as a line or nothing (a failed read is retried on at most
+  two later passes, then cached as nothing); nothing at all until both are set. The only path sent
   is the picked project's directory, in the session create, alongside Opagent's own client-made id.
 - GETs per tick, on top of the two every tick already costs:
 
@@ -97,7 +102,7 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   |---|---|
   | Ordinary tick (every 5 s) | active map, jobs — 2 |
   | Roots refresh (first tick, running ids changed, every 6th) | + roots list — 1 |
-  | Probe tick (first tick, every 3rd, after an answer) | + forms and permissions for up to 8 sessions (2 each), plus up to 4 todo reads (a 5-message page, then a 20-message page under a 4 MiB cap when the newest completed `todowrite` isn't in the first) |
+  | Probe tick (first tick, every 3rd, after an answer) | + forms and permissions for up to 8 sessions (2 each), plus up to 4 todo reads (a 5-message page, then a 20-message page under a 4 MiB cap when the newest completed `todowrite` isn't in the first), plus up to 2 said-line reads of the newest assistant message for unread finished roots |
 
   Parent-edge lookups (at most 8 GETs) and an ask's one timestamp GET ride the same gate; at most
   four requests are in flight at once.

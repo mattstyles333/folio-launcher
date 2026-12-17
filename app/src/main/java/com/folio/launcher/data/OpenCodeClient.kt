@@ -75,6 +75,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** Where the last todo pass stopped in the sorted stale roots, the same round robin (brief ind-1). */
     internal var todoCursor = 0
 
+    /**
+     * Each finished root run's said line, or the failures so far, by root id and finish time
+     * (brief f2a): a settled entry keeps a line or "nothing", so the read never repeats per run.
+     */
+    internal val saidCache = HashMap<SaidKey, SaidEntry>()
+
     /** True while the roots list last read was at its limit: there may be older sessions. */
     internal var rootsFull = false
 
@@ -598,7 +604,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * the parent cache and schedule flags belong to the board tick alone, and the directory cache
      * the card reads is a [ConcurrentHashMap].
      */
-    private suspend fun getQuiet(path: String, label: String): WireReply = request(path, label, boardTick = false)
+    internal suspend fun getQuiet(path: String, label: String): WireReply = request(path, label, boardTick = false)
 
     private suspend fun request(
         path: String,
@@ -655,6 +661,18 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
         /** A todo entry is kept per running root, bounded, and only while the root is listed. */
         internal const val TODO_CACHE_MAX = 64
+
+        /** At most this many finished roots are considered for a said line, newest finished first. */
+        internal const val SAID_CANDIDATES_MAX = 4
+
+        /** At most this many said-line GETs a probe pass (brief f2a). */
+        internal const val SAID_READS_MAX = 2
+
+        /** A failed said-line GET is retried on at most this many later passes, then cached as nothing. */
+        internal const val SAID_RETRY_MAX = 2
+
+        /** Said-line cache entries kept per finished run, bounded like the todo cache. */
+        internal const val SAID_CACHE_MAX = 64
 
         /** A children list's pages follow this far, then it is null rather than partial (note 1). */
         private const val TOTALS_PAGES_MAX = 5

@@ -91,9 +91,14 @@ data class BoardSession(
     /** Live activity label (e.g. "editing files", "running command") or short status shown on running rows. */
     val nowLine: String? = null,
     val stepLine: String? = null,
+    /** Finished: one line of the newest assistant message, read once per finished run; null when none. */
+    val saidLine: String? = null,
     /** Live-only quick swipe answer for a simple Yes/No or single-choice question; never persisted. */
     val quickAnswer: QuickAnswer? = null,
 )
+
+/** One finished root run: its root id and finish time, the cache key for its said line. */
+data class SaidKey(val rootId: String, val finishedMs: Long)
 
 /** One `todowrite` call's progress: [done] counts completed, [total] excludes cancelled (brief ind-1). */
 data class TodoProgress(val done: Int, val total: Int)
@@ -234,6 +239,8 @@ object SessionRules {
         activities: Map<String, String> = emptyMap(),
         /** The phone's own seen notes (rootId → finishedMs): a failed row read here leaves the rail. */
         seen: Map<String, Long> = emptyMap(),
+        /** Finished rows' one-line said cache, by root id and finish time. */
+        saidLines: Map<SaidKey, String?> = emptyMap(),
     ): SessionBoard {
         // Rule 1: every active id and every running job walks up to its root. A chain with a hop
         // nobody knows, a loop, or more than MAX_HOPS is dropped, never guessed.
@@ -339,6 +346,7 @@ object SessionRules {
                     viewedMs = row.viewedMs,
                     tokensTotal = row.tokensTotal,
                     costUsd = row.costUsd,
+                    saidLine = saidLines[SaidKey(row.id, idle)],
                 )
                 all += base
                 val railKeeps = when (state) {

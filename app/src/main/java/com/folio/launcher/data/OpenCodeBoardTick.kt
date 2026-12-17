@@ -12,6 +12,7 @@ import com.folio.launcher.data.OpenCodeClient.Companion.ROOTS
 import com.folio.launcher.data.OpenCodeClient.Companion.ROOTS_EVERY
 import com.folio.launcher.data.OpenCodeClient.Companion.ROOTS_LIMIT
 import com.folio.launcher.data.OpenCodeClient.Companion.RUNNING
+import com.folio.launcher.data.OpenCodeClient.Companion.SAID_CACHE_MAX
 import com.folio.launcher.data.OpenCodeClient.Companion.TODO_CACHE_MAX
 import com.folio.launcher.data.OpenCodeClient.Companion.json
 import com.folio.launcher.data.OpenCodeClient.ReadFailure
@@ -91,6 +92,8 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         // refresh, and the cache stays small.
         todoCache.keys.retainAll(rootRows.keys)
         while (todoCache.size > TODO_CACHE_MAX) todoCache.remove(todoCache.keys.first())
+        saidCache.keys.retainAll { it.rootId in rootRows.keys }
+        while (saidCache.size > SAID_CACHE_MAX) saidCache.remove(saidCache.keys.first())
     } else {
         if (!rootsReady) {
             // Contract §3: never a board off a roots list that hasn't been read since the start.
@@ -257,12 +260,19 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
                 quickAnswer = ask.quickAnswer,
             )
         }
+        // Brief f2a: the finished unread roots' one-line said read, at most two GETs on a probe
+        // pass, under the same gate, quiet (a failure never touches the link or its back-off).
+        val notFinished = (runningRoots + pendingAsks.keys.mapNotNull { SessionRules.rootOf(it, parents) }).toSet()
+        readSaidLines(rows, notFinished, seen, baselineMs, System.currentTimeMillis(), gate)
+            .forEach { (key, entry) -> saidCache[key] = entry }
         probesDue = false
     }
     // Every known-pending id, probed this tick or not: skipping a probe keeps a waiting
     // question on the board rather than dropping it for a tick.
     val pending = HashMap(pendingAsks)
     val nowMs = System.currentTimeMillis()
+    val saidLines = HashMap<SaidKey, String?>()
+    for ((key, entry) in saidCache) if (entry.settled) saidLines[key] = entry.line
     // Brief sh-1f note 3: the settled times are kept by the store, pruned to asks still pending
     // or younger than a day, and handed back only when they differ from what it already has.
     val pendingAskIds = pendingAsks.values.mapTo(HashSet()) { it.askId }
@@ -282,6 +292,7 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         todos = todos,
         activities = activities,
         seen = seen,
+        saidLines = saidLines,
     )
     return SessionFetch(
         OpenCodeLink.Ok,
