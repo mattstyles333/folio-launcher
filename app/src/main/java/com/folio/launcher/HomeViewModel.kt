@@ -52,7 +52,6 @@ import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.PrintState
 import com.folio.launcher.data.QuickAnswer
 import com.folio.launcher.data.QuoteBank
-import com.folio.launcher.data.QuoteFit
 import com.folio.launcher.data.RailSlot
 import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.RingerController
@@ -67,7 +66,6 @@ import com.folio.launcher.data.SessionPeek
 import com.folio.launcher.data.SessionRules
 import com.folio.launcher.data.SessionState
 import com.folio.launcher.data.SlotPref
-import com.folio.launcher.data.Spotify
 import com.folio.launcher.data.StoredBoard
 import com.folio.launcher.data.UsageData
 import com.folio.launcher.data.WallpaperRepository
@@ -2286,7 +2284,6 @@ class HomeViewModel(
         private const val KEY_PENDING_ACCESS = "pending_access"
         private const val KEY_WALKING = "access_walking"
         private const val USAGE_RECHECK_MS = 60_000L
-        private const val JEV_PAUSE_MS = 60_000L
 
         /** Contract §3: a tick every 5 s; the last board is held for as long as the link is down. */
         private const val OPENCODE_TICK_MS = 5_000L
@@ -2337,24 +2334,5 @@ class HomeViewModel(
             prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty() -> OpenCodeLink.NotSet
             else -> checked ?: OpenCodeLink.Checking
         }
-
-        /** Jev asks with [savedKey] until a call finds it refused or out of credit ([checked]); a refused paste was never saved. */
-        internal fun jevMayAsk(savedKey: String, checked: BrainStatus?): Boolean =
-            savedKey.isNotEmpty() && checked != BrainStatus.Rejected && checked != BrainStatus.NoCredit
-
-        /**
-         * A pasted key after OpenRouter's check ([check]: accepted, refused, or null when OpenRouter
-         * didn't answer). A refused key isn't saved (after a restart it would read as Ready again) and
-         * says nothing about the key already saved: what was known of that one ([brain]) stays, and
-         * Jev goes on asking with it. Any other key is saved, with what the check said.
-         */
-        internal fun pasteChecked(check: Boolean?, brain: BrainStatus?): PastedKey = when (check) {
-            false -> PastedKey(save = false, brain = brain, pasted = BrainStatus.Rejected)
-            true -> PastedKey(save = true, brain = BrainStatus.Ready, pasted = null)
-            null -> PastedKey(save = true, brain = BrainStatus.Unverified, pasted = null)
-        }
     }
-
-    /** What [pasteChecked] leaves: whether the pasted key is saved, and the two statuses Settings' Jev row reads. */
-    internal data class PastedKey(val save: Boolean, val brain: BrainStatus?, val pasted: BrainStatus?)
 }
