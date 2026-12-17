@@ -15,6 +15,13 @@
     <!-- Brief folio-off-1: Opagent reads the default network (ConnectivityManager) to stop polling a
          dead OpenCode link. Declared here so the read is explicit and does not depend on a library. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Phone tools: the `location` tool (off by default) reads where the phone is only when an
+         agent calls it while Opagent is on screen; no background location. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Phone tools: the `calendar` tool (off by default) reads the owner's events only when an
+         agent calls it while Opagent is on screen. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- Opagent updates itself from its own GitHub Release (Settings › Updates): the one-time
          "install unknown apps" allow, and silent installs for an app updating itself. -->
