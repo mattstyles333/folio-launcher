@@ -207,10 +207,11 @@ class HomeViewModel(
     private var usageQueriedAt: Long? = null
 
     /**
-     * The first frame (brief fl-1): the board on disk, in its own style, so home opens on the last
-     * sessions rather than the photo. [PassPresence] is stepped here too, with the link still
-     * Checking, so the first frame is already the pass (or the photo when nothing was live). Every
-     * later rebuild replaces all of it once prefs and the first read land.
+     * The first frame (brief fl-1): the board on disk, in its own style, so the pass page already
+     * has its rows when swiped to (or started on for a refused password). [PassPresence] is stepped
+     * here too, with the link still Checking, so the first frame starts on the photograph (brief
+     * b5: the pass never takes over the home by itself). Every later rebuild replaces all of it once
+     * prefs and the first read land.
      */
     private val firstFrame: HomeUiState = initialFrame(openCode.storedBoard)
 
@@ -521,13 +522,7 @@ class HomeViewModel(
         ).homeLink
         val style = stored.style
         val groups = stored.groups
-        val live = groups.waiting.isNotEmpty() || groups.running.isNotEmpty()
-        val stepped = openCode.presence.step(
-            style = style,
-            link = link,
-            live = live,
-            nowMs = SystemClock.elapsedRealtime(),
-        )
+        val stepped = openCode.presence.step(style = style, link = link)
         openCode.presence = stepped
         return HomeUiState(
             versionName = BuildConfig.VERSION_NAME,
@@ -538,7 +533,7 @@ class HomeViewModel(
             openCodeSessions = stored.rail,
             sessionGroups = groups,
             homeStyle = style,
-            showPass = stepped.showPass,
+            startOnPass = stepped.startOnPass,
             openCodeReadAtMs = stored.readAtMs,
             boardPreRead = now - stored.readAtMs > BOARD_OLD_MS,
             homeLines = firstLines,
@@ -627,19 +622,12 @@ class HomeViewModel(
             )
         }
         val homeStyle = prefs.resolvedHomeStyle()
-        // Brief fl-1: the one decision the home reads, from the held board as of its last read in
-        // every link state — a waiting or running row is the pass, nothing live the photograph. A
-        // return applies at once and a failed read never switches it. Brief fl-1b: an old board's
-        // rows stand still — timers at the read, no motion — until this start's first read lands
-        // (2 min is young enough to play on); that is styling only, never a reason to hide the pass.
-        val live = sessionGroups.waiting.isNotEmpty() || sessionGroups.running.isNotEmpty()
-        val presenceNow = this.openCode.presence.step(
-            style = homeStyle,
-            link = openCode,
-            live = live,
-            nowMs = SystemClock.elapsedRealtime(),
-            startedTag = this.openCode.presenceStart,
-        )
+        // Brief b5: the pass is a page to the right, so the presence only decides the one start
+        // state that still opens on it — a refused password. The photograph is home on every other
+        // start and the pass never takes over by itself. Brief fl-1b: an old board's rows stand
+        // still — timers at the read, no motion — until this start's first read lands (2 min is
+        // young enough to play on); that is styling only.
+        val presenceNow = this.openCode.presence.step(style = homeStyle, link = openCode)
         this.openCode.presence = presenceNow
         val boardAgeMs = if (readAtMs > 0L) System.currentTimeMillis() - readAtMs else 0L
         val boardPreRead = this.openCode.firstReadPending && board != null && boardAgeMs > BOARD_OLD_MS
@@ -695,7 +683,7 @@ class HomeViewModel(
             motionSpeed = prefs.motionSpeed,
             passHeld = extraState.passHeld,
             serviceDay = prefs.serviceDay,
-            showPass = presenceNow.showPass,
+            startOnPass = presenceNow.startOnPass,
             boardPreRead = boardPreRead,
             // Brief folio-9: only OpenCode chosen, an address and password saved (so a link), and
             // the last board read Ok. Anything else and Ask is exactly as it was.

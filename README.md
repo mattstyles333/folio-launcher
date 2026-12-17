@@ -1,6 +1,6 @@
 # Opagent
 
-An Android 12+ (API 31) home-screen launcher, sideload only. Idle is a print: a Bing photograph or your own, with a quote above the clock. With your own OpenCode server connected, the pass of its sessions shows while something waits or runs. Apps are four icons, a Search pill and a pull-up grid. The ringer is the theme: **Sound** is full colour, **Vibrate** half saturation, **Silent** black and white. No ads, no feed, no account.
+An Android 12+ (API 31) home-screen launcher, sideload only. Idle is a print: a Bing photograph or your own, with a quote above the clock. With your own OpenCode server connected, the pass of its sessions is one swipe to the right of the photograph. Apps are four icons, a Search pill and a pull-up grid. The ringer is the theme: **Sound** is full colour, **Vibrate** half saturation, **Silent** black and white. No ads, no feed, no account.
 
 Primary device: Galaxy S23 on Android 14+ (6.1", 1080×2340, 120 Hz AMOLED, centre punch-hole); requires Android 12+.
 
@@ -33,7 +33,7 @@ export ANDROID_HOME
 |---|---|
 | Tap Search | Spotlight finds apps, forgives one typo, answers maths, units and time zones offline. With a key, Jev routes to app, web, answer, Ask or Spotify. |
 | Triple-tap print, or long-press Search | Ask: Grok, ChatGPT, Gemini, Claude or OpenCode. Settings → Ask picks one. With OpenCode chosen, pick a project and Send starts a session there. |
-| Swipe left / right on print | Open the chosen AI app / Google Search. |
+| Swipe left / right on home | Print style: AI app / Google Search. Sessions style: left for pass, right for Google; on pass, right returns. |
 | Drag the four icons up | App sheet, most-used first. Short swipe peeks; pull further to scroll. Swipe an icon right to hide; long-press for shortcuts and App info. |
 | Long-press one of the four icons | Pin an app in that slot; drag to reorder. Settings → Advanced → Reset pins fills the four from use again. |
 | Swipe down on print | Android notification shade. |
@@ -46,19 +46,19 @@ export ANDROID_HOME
 | Long-press the clock | Settings: choose a photo or up to 30 rotating Your photos. |
 | Plug in | Charge oval around the clock fills; green on Sound, closed at 100%, also shown at 15% or below unplugged. |
 | Music strip | Previous, play, next above the four icons. Play starts Spotify if nothing is playing; long-press play opens the player. |
-| Settings → Home | Print or Sessions; the pass comes on while sessions wait or run, the photo when idle. |
+| Settings → Home | Print or Sessions; Sessions makes the pass a second page one swipe right, Print the photograph only. |
 | Settings → Motion | Cycle Calm, Normal or Lively pass motion. |
 | Settings → Hidden apps / Advanced | Unhide apps; Advanced has Jev, Diagnostics and Reset pins. |
 
 A session that starts needing you while Opagent is showing buzzes once; it won't buzz again for the same session until it stops needing you and asks again.
 
-Quotes sit above the clock, one line a day from an on-device bank; with a key, Jev picks one to suit a new Bing print. While the server is offline or not answering, the last board stays dimmed with "last seen". Sessions returns to the photograph 30 s after the last session finishes.
+Quotes sit above the clock, one line a day from an on-device bank; with a key, Jev picks one to suit a new Bing print. While the server is offline or not answering, the last board stays dimmed with "last seen". In Sessions style the pass is one swipe to the right of the photograph; the photograph is home on every start, and a refused password opens on the pass.
 
 ## OpenCode
 
-Connect your own OpenCode server in Settings → OpenCode. While something waits or runs, home is the pass: waiting tickets, running rows with live tool activity and to-do progress, finished rows. The Pulse Rail sits where the quote was, with a line for the first session and up to eight solid marks; tap a mark for its docket or hold it to open straight in OpenCode.
+Connect your own OpenCode server in Settings → OpenCode. In Sessions style the pass is one page to the right: waiting tickets, running rows with live tool activity and to-do progress, finished rows. The Pulse Rail sits where the quote was, with a line for the first session and up to eight solid marks; tap a mark for its docket or hold it to open straight in OpenCode.
 
-The docket is a bottom sheet showing ASKS and LAST SAID. Answer questions, Deny, or hold to approve once (never "always"); send a follow-up, hold to stop a running session, or open it in OpenCode. A waiting ticket's simple question can be swiped, with 3 s Undo. When the last waiting or running session clears, the pass shows "Service." once a day.
+The docket is a bottom sheet showing ASKS and LAST SAID. Answer questions, Deny, or hold to approve once (never "always"); send a follow-up, hold to stop a running session, or open it in OpenCode. A waiting ticket's simple question can be swiped, with 3 s Undo. When the last waiting or running session clears while the pass page is on screen, it shows "Service." once a day.
 
 Opagent reads only while it is on screen, and writes only on a press: five kinds of POST (form reply, permission reply, session create, prompt or follow-up, interrupt), each sent once and never retried. Detail: [docs/opencode.md](docs/opencode.md).
 

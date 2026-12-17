@@ -157,6 +157,8 @@ fun SessionsHome(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     paused: Boolean = false,
+    /** Page 1 is the settled page (brief b5): no motion and no "Service." moment while off screen. */
+    visible: Boolean = true,
     preRead: Boolean = false,
     onShowAll: () -> Unit = {},
     motionSpeed: MotionSpeed = MotionSpeed.Normal,
@@ -192,7 +194,13 @@ fun SessionsHome(
     var hadLive by remember { mutableStateOf(false) }
     var showService by remember { mutableStateOf(false) }
     val servicePlayedNow = rememberUpdatedState(onServicePlayed)
-    LaunchedEffect(hasLive, link, frozen, serviceDay) {
+    LaunchedEffect(hasLive, link, frozen, serviceDay, visible) {
+        if (!visible) {
+            // The pass page is not the settled page: no "Service." moment starts or plays here.
+            hadLive = false
+            showService = false
+            return@LaunchedEffect
+        }
         if (hasLive && link == OpenCodeLink.Ok && !frozen) {
             hadLive = true
         } else if (hadLive && !hasLive && link == OpenCodeLink.Ok && !frozen) {
@@ -237,7 +245,7 @@ fun SessionsHome(
     )
 
     val allowed = rememberPassMotionAllowed()
-    val motionOn = !allowed.still && !frozen && !paused
+    val motionOn = visible && !allowed.still && !frozen && !paused
     val motion = rememberPassMotion(
         live = (plan.waitingShown > 0 || plan.runningShown > 0) && motionOn,
         speed = motionSpeed,
