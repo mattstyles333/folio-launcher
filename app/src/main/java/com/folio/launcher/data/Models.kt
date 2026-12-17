@@ -100,6 +100,26 @@ data class AskOutcome(val token: Long, val start: AskStart)
 fun projectName(directory: String): String =
     directory.trim().trimEnd('/').substringAfterLast('/')
 
+/** One phone tool as Settings shows it: its copy, its switch, permissions and last read time. */
+data class PhoneToolRow(
+    val name: String,
+    val title: String,
+    val description: String,
+    val on: Boolean,
+    val needs: List<String>,
+    val granted: Boolean,
+    val lastReadAtMs: Long? = null,
+)
+
+/** Settings › OpenCode › Phone tools: the master switch, every tool, and the live sockets. */
+data class PhoneToolsState(
+    val on: Boolean = false,
+    val tools: List<PhoneToolRow> = emptyList(),
+    val connectedLinks: Int = 0,
+    /** "refused" (401/403), "unsupported" (404), or null. */
+    val linkStatus: String? = null,
+)
+
 data class HomeUiState(
     val apps: List<LaunchableApp> = emptyList(),
     val rail: List<RailSlot> = List(Ranking.RAIL_SLOTS) { RailSlot() },
@@ -197,4 +217,6 @@ data class HomeUiState(
     val replyChips: List<String> = emptyList(),
     /** How many learned follow-up lines the phone keeps (Settings › Advanced). */
     val replyChipsKept: Int = 0,
+    /** Phone tools state: off and nothing attached by default. */
+    val phoneTools: PhoneToolsState = PhoneToolsState(),
 )

@@ -33,6 +33,7 @@ import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.data.OpenRouter
 import com.folio.launcher.data.Prefs
+import com.folio.launcher.data.PhoneToolsState
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.PrintState
 import com.folio.launcher.data.QuickAnswer
@@ -56,6 +57,7 @@ import com.folio.launcher.data.UsageData
 import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
+import com.folio.launcher.phone.PhoneToolsCoordinator
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -151,6 +153,14 @@ class HomeViewModel(
         closePeek = { docket.closePeek() },
         noteBuzz = { docket.noteBuzz(it) },
         syncPeekHeader = { docket.syncPeekHeader(it) },
+        onLinkLive = { client, directories -> phone.linkLive(client, directories) },
+        onLinkDown = { phone.linkDown() },
+    )
+
+    private val phone = PhoneToolsCoordinator(
+        app = app,
+        scope = viewModelScope,
+        prefsStore = prefsStore,
     )
 
     private val docket: DocketCoordinator = DocketCoordinator(
@@ -208,10 +218,15 @@ class HomeViewModel(
             extra,
             openCode.presenceTick,
             openCode.linkTick,
-            combine(replyChipsStore.chips, replyChipsStore.count) { chips, kept -> chips to kept },
+            combine(
+                replyChipsStore.chips,
+                replyChipsStore.count,
+                phone.state,
+            ) { chips, kept, phoneTools -> Triple(chips, kept, phoneTools) },
         ) { p, e, _, _, replies -> Triple(p, e, replies) },
     ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState, replies) ->
-        buildState(prefs, usage, apps, visual, needsDnd, printState, extraState, replies)
+        val (chips, kept, phoneTools) = replies
+        buildState(prefs, usage, apps, visual, needsDnd, printState, extraState, chips to kept, phoneTools)
     }
         .flowOn(Dispatchers.Default)
         .stateIn(
@@ -223,6 +238,7 @@ class HomeViewModel(
     init {
         print.start()
         openCode.start()
+        phone.start()
         search.start()
         appsRail.start()
         access.start()
@@ -251,6 +267,7 @@ class HomeViewModel(
         // OpenCode again at once, cancelling any pending backoff (brief folio-off-1b note 2).
         app.connectivity.refresh()
         openCode.pollNow()
+        phone.refreshPermissions()
         val grants = access.grants()
         val wasGranted = extra.value.grants.usage
         extra.value = extra.value.copy(
@@ -408,6 +425,12 @@ class HomeViewModel(
 
     fun clearOpenCode() = openCode.clearOpenCode()
 
+    fun setPhoneTools(on: Boolean) = phone.setPhoneTools(on)
+
+    fun setPhoneTool(name: String, on: Boolean) = phone.setPhoneTool(name, on)
+
+    fun refreshPhonePermissions() = phone.refreshPermissions()
+
     fun openSession(host: Context, sessionId: String) = docket.openSession(host, sessionId)
 
     fun openInOpenCode(host: Context, session: BoardSession) = docket.openInOpenCode(host, session)
@@ -506,6 +529,7 @@ class HomeViewModel(
         printState: PrintState,
         extraState: ExtraState,
         replies: Pair<List<String>, Int>,
+        phoneTools: PhoneToolsState,
     ): HomeUiState {
         val index = AppIndex(apps)
         val hidden = prefs.hiddenPackages.toSet()
@@ -659,6 +683,7 @@ class HomeViewModel(
             peek = extraState.peek,
             replyChips = replies.first,
             replyChipsKept = replies.second,
+            phoneTools = phoneTools,
         )
     }
 
