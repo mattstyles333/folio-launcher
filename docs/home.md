@@ -98,6 +98,13 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - When crowded, finished gives way first, then running, waiting last; a "+N more" row opens that
   board, the only part that scrolls. Colours are one meaning each: orange (`PassOrange`) = answer me,
   teal (`PassRun`) = running, red (`PassFail`) = failed.
+- Since you left: an unread finished row whose session has a `saidLine` shows the agent's one line
+  under its title, in one muted `PassAskStyle` line (`FrostMute`), aligned with the title's edge and
+  ellipsised; the pass caps it at the first two unread rows with a line. A quote never costs a row:
+  `passPlan` gives a quoted row a taller height only out of slack left after the rows already
+  planned, dropping the quotes (second, then first) before any waiting, running or finished row
+  count — and so the "+N more" count — changes. The board behind "+N more", which scrolls, shows the
+  quote on every unread finished row that has one; a read row never shows it.
 - Motion: nothing moves on first load or with nothing live; a ticket drops in, a fill grows or a band
   laps a running row, a count splits its flap, an answered ticket tears off, a link down freezes the
   pass; all of it in draw, no composition reads.

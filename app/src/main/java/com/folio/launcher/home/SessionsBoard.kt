@@ -123,7 +123,7 @@ fun SessionsBoard(
             if (groups.finished.isNotEmpty()) {
                 item { BoardLabel("DONE", groups.finished.size) }
                 items(groups.finished, key = { "f-${it.openId}" }) { session ->
-                    FinishedRow(session, readAtMs, rowClock, onOpen, onHold = onHold)
+                    FinishedRow(session, readAtMs, rowClock, onOpen, onHold = onHold, quoted = true)
                 }
             }
         }
