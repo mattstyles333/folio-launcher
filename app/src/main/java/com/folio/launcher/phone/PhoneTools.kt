@@ -10,5 +10,6 @@ internal object PhoneTools {
         CalendarTool(app),
         NotificationsTool(app),
         ClipboardTool(app),
+        ScreenTool(app),
     )
 }
