@@ -78,25 +78,13 @@ internal class NotificationsTool(private val app: Context) : PhoneTool {
         if (flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
         if (notification.visibility == Notification.VISIBILITY_SECRET) return null
 
-        var title: String? = null
-        var text: String? = null
-        if (notification.visibility == Notification.VISIBILITY_PRIVATE) {
-            val pub = notification.publicVersion
-            val pubExtras = pub?.extras
-            val pubTitle = readText(pubExtras, Notification.EXTRA_TITLE)?.takeIf { it.isNotBlank() }
-            val pubText = readText(pubExtras, Notification.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
-            if (pub == null || (pubTitle == null && pubText == null)) {
-                title = HIDDEN
-                text = HIDDEN
-            } else {
-                title = pubTitle?.let(::clip)
-                text = pubText?.let(::clip)
-            }
-        } else {
-            val extras = notification.extras
-            title = readText(extras, Notification.EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let(::clip)
-            text = readText(extras, Notification.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let(::clip)
-        }
+        // AOSP defaults visibility to VISIBILITY_PRIVATE (0) and most apps never change it, so a
+        // missing publicVersion is the ordinary case, not a deliberate hide. When an app supplies a
+        // public version, read only that; otherwise read the notification's own extras.
+        val public = notification.visibility == Notification.VISIBILITY_PRIVATE && notification.publicVersion != null
+        val extras = if (public) notification.publicVersion?.extras else notification.extras
+        val title = readText(extras, Notification.EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let(::clip)
+        val text = readText(extras, Notification.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let(::clip)
         if (title == null && text == null) return null
 
         return Row(appLabel(pkg), title, text, sbn.postTime)
@@ -117,7 +105,6 @@ internal class NotificationsTool(private val app: Context) : PhoneTool {
     private companion object {
         const val MAX = 20
         const val MAX_CHARS = 200
-        const val HIDDEN = "hidden"
         const val OFF = "Notification access is off for Opagent."
     }
 }

@@ -19,6 +19,11 @@ class FolioSessionListener : NotificationListenerService() {
         super.onListenerDisconnected()
     }
 
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
     companion object {
         @Volatile
         private var instance: FolioSessionListener? = null
