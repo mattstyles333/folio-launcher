@@ -184,7 +184,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * up to [TOTALS_PAGES_MAX] pages are followed and a list with more pages than that is null, so
      * a partial total is never reported as complete. Null when the root couldn't be read, when a
      * children page couldn't be read, or when neither tokens nor cost is known; a field only one
-     * side carried is that side's sum. Called by nobody yet: the detail sheet will use it.
+     * side carried is that side's sum. Called by the peek docket's totals read.
      */
     suspend fun sessionTotals(rootId: String): Totals? = withContext(Dispatchers.IO) {
         if (base.isEmpty() || password.isEmpty() || rootId.isEmpty()) return@withContext null
@@ -504,7 +504,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
     }
 
-    /** `Session.create`: only the client's id and the project's directory; the agent is the server's. */
     /**
      * Interrupts a running session on an explicit docket hold (`POST /api/session/<id>/interrupt`).
      * Sent once, never retried.
@@ -571,6 +570,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
     }
 
+    /** `Session.create`: only the client's id and the project's directory; the agent is the server's. */
     private fun createBody(id: String, directory: String): String = buildJsonObject {
         put("id", id)
         put("location", buildJsonObject { put("directory", directory) })
