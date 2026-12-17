@@ -271,9 +271,10 @@ client-MCP phone socket, the five writes and the home refresh.
   Counters are persisted before the request is sent; a 401 follows the usual refused-password path.
   Session ids and the folder path are never logged; telemetry carries only a name and a
   result/status. The home agent's sessions (directory equal to or inside the home folder) are
-  dropped at intake in the board tick, before any probe, to-do or said-line read is chosen, so they
-  cost no per-session GET and appear nowhere: not the board, rail, pass, "+N more", Since-you-left
-  lines, needs-you buzz or Ask's project chips. The switch is Settings › OpenCode › Phone tools › "Agent dresses the home"
+  dropped at intake in the board tick, before any probe, to-do or said-line read is chosen, and
+  remembered on the client so later ticks drop them without any GET; they appear nowhere: not the
+  board, rail, pass, "+N more", Since-you-left lines, needs-you buzz or Ask's project chips. The
+  switch is Settings › OpenCode › Phone tools › "Agent dresses the home"
   (on by default); with it off, phone tools off or no folder, nothing is sent and the folder is not
   attached, and with `home_show` off nothing is sent either.
 

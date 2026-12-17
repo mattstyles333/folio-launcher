@@ -5,7 +5,6 @@ import com.folio.launcher.data.OpenCodeClient.AuthFailure
 import com.folio.launcher.data.OpenCodeClient.Companion.ACTIVE
 import com.folio.launcher.data.OpenCodeClient.Companion.JOBS
 import com.folio.launcher.data.OpenCodeClient.Companion.inDirectory
-import com.folio.launcher.data.OpenCodeClient.Companion.MAX_IN_FLIGHT
 import com.folio.launcher.data.OpenCodeClient.Companion.PARENT_CACHE_MAX
 import com.folio.launcher.data.OpenCodeClient.Companion.PARENT_GETS_MAX
 import com.folio.launcher.data.OpenCodeClient.Companion.PROBES_EVERY
@@ -26,7 +25,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen: Map<String, Long>, baselineMs: Long): SessionFetch = coroutineScope {
+internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen: Map<String, Long>, baselineMs: Long): SessionFetch {
     val index = reads
     reads++
     lastFail = null
@@ -34,13 +33,12 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
     val askTimes = HashMap(knownAskTimes)
     /** Rule 1's child → parent edges this tick: null is a root, absent is unresolved. */
     val parents = HashMap<String, String?>()
-    val gate = Semaphore(MAX_IN_FLIGHT)
+    val gate = readGate
 
-    // Find (once per client) and check (once per link start) the home agent's folder — started
-    // concurrently with this tick's own reads, never before them, and awaited only to drop its
-    // sessions at intake. Quiet: a failed or refused read never changes this tick's link outcome;
-    // the board's own reads answer that.
-    val homeCheck = async { resolveHomeFolder() }
+    // Find and check the home agent's folder in the background, never awaited before the board
+    // returns: the tick filters with the last known folder and drops its sessions at intake.
+    // Quiet: a failed or refused read never changes this tick's link outcome.
+    requestHomeFolderCheck()
 
     // Contract §3: the active map and the jobs on every tick. They come first because their ids
     // say whether this tick also needs the roots list.
@@ -78,8 +76,8 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
     // and again on the tick after one that didn't land, so a failed first read costs one GET
     // rather than a 30 s blind spell. The other ticks use the roots read before this one.
     val rows = LinkedHashMap<String, SessionRow>()
-    /** Ids of the home agent's sessions seen this tick: dropped at intake, never read or shown. */
-    val homeIds = HashSet<String>()
+    /** Ids of the home agent's sessions: kept on the client across ticks, dropped at intake. */
+    val homeIds = homeSessionIds
 
     // Drops rows, active ids and jobs inside the home agent's folder before any probe, to-do or
     // said-line read is chosen. Rows are dropped once, at intake; the board never sees them.
@@ -114,7 +112,6 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
     if (refreshRoots) {
         val fresh = LinkedHashMap<String, SessionRow>()
         val landed = fetchRoots()
-        homeCheck.await()
         // A list that came back at the limit may have older sessions behind it (brief sh-1).
         rootsFull = landed.size >= ROOTS_LIMIT
         for (dto in landed) {
@@ -143,9 +140,8 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         if (!rootsReady) {
             // Contract §3: never a board off a roots list that hasn't been read since the start.
             lastFail = mapOf("call" to "roots", "type" to "no_roots")
-            return@coroutineScope SessionFetch(OpenCodeLink.Unreachable, null)
+            return SessionFetch(OpenCodeLink.Unreachable, null)
         }
-        homeCheck.await()
         rows.putAll(rootRows)
         // Everything the roots list holds is a root.
         for (id in rootRows.keys) parents.putIfAbsent(id, null)
@@ -329,6 +325,7 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         askId.isNotEmpty() && ms > 0L &&
             (askId in pendingAskIds || SessionRules.ageMs(nowMs, ms) < SessionRules.SEEN_KEEP_MS)
     }
+    dropHomeRows()
     val board = SessionRules.board(
         rows = rows,
         activeIds = activeIds,
@@ -343,7 +340,7 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         seen = seen,
         saidLines = saidLines,
     )
-    return@coroutineScope SessionFetch(
+    return SessionFetch(
         OpenCodeLink.Ok,
         board,
         askTimes = if (stored == knownAskTimes) null else stored,
