@@ -367,6 +367,7 @@ internal class OpenCodeCoordinator(
 
     /** Leaves the board and its status empty: nothing set up, nothing to show. */
     private fun forgetOpenCode() {
+        onLinkDown()
         cancelPeekJob()
         cancelPeekTotalsJob()
         extra.update {
@@ -605,9 +606,10 @@ internal class OpenCodeCoordinator(
      */
     private fun openCodeFailed() {
         // Brief folio-off-1: the count drives the backoff and the label ([LinkPolicy] reads it); a
-        // network change and a good read reset it.
+        // network change and a good read reset it. A link that is not Ok keeps no phone sockets.
         consecutiveFailures += 1
         extra.update { it.copy(openCodeLink = OpenCodeLink.Unreachable) }
+        onLinkDown()
     }
 
     /** One read. True ends the loop, after a refused password; every other outcome goes on. */

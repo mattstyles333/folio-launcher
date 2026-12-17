@@ -112,6 +112,9 @@ internal class PhoneLink(
                     } else {
                         socket = webSocket
                         isOpen.set(true)
+                        opened.set(true)
+                        openedAt.set(SystemClock.elapsedRealtime())
+                        connectedState.set(true)
                         false
                     }
                 }
@@ -120,9 +123,6 @@ internal class PhoneLink(
                     done.complete(Attempt.Cancelled)
                     return
                 }
-                opened.set(true)
-                openedAt.set(SystemClock.elapsedRealtime())
-                connectedState.set(true)
                 onChanged()
             }
 
@@ -189,9 +189,11 @@ internal class PhoneLink(
     }
 
     private fun finish(webSocket: WebSocket) {
-        connectedState.set(false)
-        isOpen.set(false)
-        synchronized(lock) { if (socket === webSocket) socket = null }
+        synchronized(lock) {
+            isOpen.set(false)
+            connectedState.set(false)
+            if (socket === webSocket) socket = null
+        }
         onChanged()
     }
 
@@ -232,8 +234,8 @@ internal class PhoneLink(
             socket = null
             wasOpen = isOpen.get()
             isOpen.set(false)
+            connectedState.set(false)
         }
-        connectedState.set(false)
         if (webSocket != null) {
             if (wasOpen) webSocket.close(1000, null) else webSocket.cancel()
         }

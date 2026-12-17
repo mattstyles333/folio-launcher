@@ -407,13 +407,14 @@ internal class OpenCodeTransport(
     }
 
     /**
-     * Opens the client-MCP WebSocket for [directory] on the saved server: wss only, the same Basic
-     * header as every other call. [listener] receives the frames on OkHttp's own threads; the
-     * caller owns close and reconnect.
+     * Opens the client-MCP WebSocket for [directory] on the saved server: https only (OkHttp's wss
+     * upgrade), the same Basic header as every other call. [listener] receives the frames on
+     * OkHttp's own threads; the caller owns close and reconnect.
      */
     fun openClientMcp(directory: String, listener: WebSocketListener): WebSocket {
-        val url = base.toHttpUrl().newBuilder()
-            .scheme("wss")
+        val https = base.toHttpUrl()
+        require(https.scheme == "https") { "OpenCode sockets are wss only" }
+        val url = https.newBuilder()
             .addPathSegments("api/experimental/client-mcp")
             .addQueryParameter("name", "phone")
             .addQueryParameter("location[directory]", directory)
