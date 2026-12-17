@@ -22,6 +22,15 @@ object PassMetrics {
     /** A finished row: one compact line. */
     const val FINISHED_ROW = 24f
 
+    /** The one extra [com.folio.launcher.ui.PassAskStyle] line an unread finished row's quote takes. */
+    const val FINISHED_QUOTE_LINE = 16f
+
+    /** A finished row carrying the agent's quote under its title: two lines. */
+    const val FINISHED_QUOTED_ROW = FINISHED_ROW + FINISHED_QUOTE_LINE
+
+    /** At most this many finished rows on the pass carry a quote; the board behind "+N more" has no cap. */
+    const val FINISHED_QUOTES_MAX = 2
+
     /** A "+N more …" button: its row counts in the fit. */
     const val MORE_ROW = 28f
 
@@ -48,6 +57,7 @@ data class PassSizes(
     val oneLine: Float,
     val running: Float,
     val finished: Float,
+    val finishedQuoted: Float,
     val more: Float,
     val gap: Float,
     val header: Float,
@@ -74,6 +84,7 @@ fun passSizes(fontScale: Float): PassSizes {
         oneLine = PassMetrics.TICKET_ONE_LINE * scale,
         running = PassMetrics.RUNNING_ROW * scale,
         finished = PassMetrics.FINISHED_ROW * scale,
+        finishedQuoted = PassMetrics.FINISHED_QUOTED_ROW * scale,
         more = PassMetrics.MORE_ROW * scale,
         gap = PassMetrics.GROUP_GAP,
         header = PassMetrics.HEADER * scale,
@@ -85,8 +96,9 @@ enum class PassGroup { Waiting, Running, Finished }
 
 /**
  * What the pass draws in the room it has: how many rows of each group, whether waiting tickets keep
- * both lines, and how many are left for a "+N more" row (0 = no button). [usedDp] is the exact
- * height of everything drawn from this plan, so `usedDp <= availableDp` always holds.
+ * both lines, how many finished rows carry a quote ([quotedShown]), and how many are left for a
+ * "+N more" row (0 = no button). [usedDp] is the exact height of everything drawn from this plan,
+ * so `usedDp <= availableDp` always holds.
  */
 data class PassPlan(
     val waitingShown: Int = 0,
@@ -96,6 +108,7 @@ data class PassPlan(
     val runningMore: Int = 0,
     val finishedShown: Int = 0,
     val finishedMore: Int = 0,
+    val quotedShown: Int = 0,
     val usedDp: Float = 0f,
 ) {
     /** No row and no button: the pass has nothing to draw (the empty ticket stands instead). */
@@ -114,6 +127,12 @@ data class PassPlan(
  * pass while there is room to say it is there. When even that row cannot fit, the group takes
  * nothing and the room goes to the next one; the header's counts still carry it.
  *
+ * A quote never costs a row: [quotedWanted] is how many finished rows would like the taller quoted
+ * height (at most [PassMetrics.FINISHED_QUOTES_MAX]), and [PassPlan.quotedShown] is how many are
+ * granted. Quotes are paid for only out of room left over after the rows above, so waiting,
+ * running, the row count and "+N more" are always the same as the plain plan; when the slack runs
+ * out, quotes are dropped (second, then first) until nothing overflows.
+ *
  * Nothing scrolls and nothing is guessed: the caller hands in the same [sizes] the rows are drawn
  * at, so a plan never overflows the space it was made for.
  */
@@ -123,6 +142,7 @@ fun passPlan(
     running: Int,
     finished: Int,
     sizes: PassSizes = passSizes(1f),
+    quotedWanted: Int = 0,
 ): PassPlan {
     val w = waiting.coerceAtLeast(0)
     val r = running.coerceAtLeast(0)
@@ -225,6 +245,19 @@ fun passPlan(
         }
     }
 
+    // Quotes: only out of the slack the plain plan already left, never at the cost of a row.
+    val quoteDelta = sizes.finishedQuoted - sizes.finished
+    var quotes = 0
+    if (fShown > 0 && quotedWanted > 0 && quoteDelta > 0f) {
+        val slack = (avail - used).coerceAtLeast(0f)
+        quotes = (slack / quoteDelta).toInt()
+            .coerceAtMost(quotedWanted.coerceAtMost(PassMetrics.FINISHED_QUOTES_MAX))
+            .coerceAtMost(fShown)
+        // Guard against a float quotient that rounds one ulp above the room actually left.
+        while (quotes > 0 && used + quotes * quoteDelta > avail) quotes--
+        used += quotes * quoteDelta
+    }
+
     return PassPlan(
         waitingShown = wShown,
         ticketLines = lines,
@@ -233,6 +266,7 @@ fun passPlan(
         runningMore = rMore,
         finishedShown = fShown,
         finishedMore = fMore,
+        quotedShown = quotes,
         usedDp = used,
     )
 }

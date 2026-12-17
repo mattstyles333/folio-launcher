@@ -224,7 +224,17 @@ fun SessionsHome(
         if (waitMs >= HomeViewModel.RUSH_WAIT_MS) oldest.openId else null
     }
     val rowsDp = (availableDp - (if (showHeader) sizes.header else 0f) - undoReserve - holdClipReserve).coerceAtLeast(0f)
-    val plan = passPlan(rowsDp, displayGroups.waiting.size, displayGroups.running.size, displayGroups.finished.size, sizes)
+    // Quotes never change the row count, so the plain plan says which finished rows are on show;
+    // count the quotes among those, then let the real plan grant as many as fit out of the slack.
+    val basePlan = passPlan(rowsDp, displayGroups.waiting.size, displayGroups.running.size, displayGroups.finished.size, sizes)
+    val quotedWanted = remember(displayGroups.finished, basePlan.finishedShown) {
+        displayGroups.finished.take(basePlan.finishedShown)
+            .count { it.unread && !it.saidLine.isNullOrBlank() }
+            .coerceAtMost(PassMetrics.FINISHED_QUOTES_MAX)
+    }
+    val plan = passPlan(
+        rowsDp, displayGroups.waiting.size, displayGroups.running.size, displayGroups.finished.size, sizes, quotedWanted,
+    )
 
     val allowed = rememberPassMotionAllowed()
     val motionOn = !allowed.still && !frozen && !paused
@@ -717,9 +727,12 @@ private fun PlanRows(
         if (plan.finishedShown > 0 || plan.finishedMore > 0) {
             if (drawn) Spacer(Modifier.height(sizes.gap.dp))
             Column(Modifier.fillMaxWidth().frostPlate().padding(horizontal = 12.dp)) {
+            var quotes = plan.quotedShown
             for (session in groups.finished.take(plan.finishedShown)) {
+                val quoted = quotes > 0 && session.unread && !session.saidLine.isNullOrBlank()
+                if (quoted) quotes--
                 key(session.openId) {
-                    FinishedRow(session, readAtMs, clock, onOpen, sizes, onHold)
+                    FinishedRow(session, readAtMs, clock, onOpen, sizes, onHold, quoted = quoted)
                 }
             }
             if (plan.finishedMore > 0) {
@@ -1162,7 +1175,8 @@ private fun AgentDots(count: Int) {
 
 /**
  * A finished run's compact row: the mark (unread, read, failed), the title, how long ago. Read and
- * unread differ by ink alone; a failure is a cross and a struck title, never orange.
+ * unread differ by ink alone; a failure is a cross and a struck title, never orange. An unread row
+ * with a [quoted] quote grows one line under the title, indented to the title's edge, in [FrostMute].
  */
 @Composable
 internal fun FinishedRow(
@@ -1172,6 +1186,8 @@ internal fun FinishedRow(
     onOpen: (BoardSession) -> Unit,
     sizes: PassSizes = rememberPassSizes(),
     onHold: ((BoardSession) -> Unit)? = null,
+    /** True when the row may carry the agent's quote; only an unread row with a line draws it. */
+    quoted: Boolean = false,
 ) {
     val open = rememberUpdatedState(onOpen)
     val hold = rememberUpdatedState(onHold)
@@ -1183,13 +1199,15 @@ internal fun FinishedRow(
         session.unread -> PrintInk
         else -> PrintMute
     }
-    Row(
+    val quote = if (quoted && session.unread) session.saidLine?.takeIf { it.isNotBlank() } else null
+    val height = if (quote != null) sizes.finishedQuoted else sizes.finished
+    Column(
         Modifier
             .fillMaxWidth()
-            .height(sizes.finished.dp)
+            .height(height.dp)
             .sessionPress(session.openId, shown, open, hold, canHold = onHold != null)
             .clearAndSetSemantics {
-                contentDescription = finishedDescription(shown.value, readAtMs)
+                contentDescription = finishedDescription(shown.value, readAtMs, quote != null)
                 role = Role.Button
                 onClick {
                     open.value(shown.value)
@@ -1203,40 +1221,61 @@ internal fun FinishedRow(
                 }
             }
             .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Canvas(Modifier.size(12.dp)) {
-            val colour = when {
-                failed -> PassFail
-                session.unread -> PrintInk
-                else -> PrintMute
+        Row(
+            Modifier.fillMaxWidth().height(sizes.finished.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.size(12.dp)) {
+                val colour = when {
+                    failed -> PassFail
+                    session.unread -> PrintInk
+                    else -> PrintMute
+                }
+                if (failed) {
+                    val inset = size.width * 0.18f
+                    val stroke = 1.4.dp.toPx()
+                    drawLine(colour, Offset(inset, inset), Offset(size.width - inset, size.height - inset), stroke)
+                    drawLine(colour, Offset(size.width - inset, inset), Offset(inset, size.height - inset), stroke)
+                } else if (session.unread) {
+                    drawCircle(colour, radius = size.width * 0.3f)
+                } else {
+                    // A tick, drawn as two strokes so it needs no glyph the platform might not have.
+                    val stroke = 1.4.dp.toPx()
+                    drawLine(colour, Offset(size.width * 0.18f, size.height * 0.55f), Offset(size.width * 0.42f, size.height * 0.8f), stroke)
+                    drawLine(colour, Offset(size.width * 0.42f, size.height * 0.8f), Offset(size.width * 0.84f, size.height * 0.22f), stroke)
+                }
             }
-            if (failed) {
-                val inset = size.width * 0.18f
-                val stroke = 1.4.dp.toPx()
-                drawLine(colour, Offset(inset, inset), Offset(size.width - inset, size.height - inset), stroke)
-                drawLine(colour, Offset(size.width - inset, inset), Offset(inset, size.height - inset), stroke)
-            } else if (session.unread) {
-                drawCircle(colour, radius = size.width * 0.3f)
-            } else {
-                // A tick, drawn as two strokes so it needs no glyph the platform might not have.
-                val stroke = 1.4.dp.toPx()
-                drawLine(colour, Offset(size.width * 0.18f, size.height * 0.55f), Offset(size.width * 0.42f, size.height * 0.8f), stroke)
-                drawLine(colour, Offset(size.width * 0.42f, size.height * 0.8f), Offset(size.width * 0.84f, size.height * 0.22f), stroke)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = session.title,
+                style = PassAskStyle,
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textDecoration = if (failed) TextDecoration.LineThrough else null,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            FinishedAgo(clock, readAtMs, session.finishedMs ?: session.sinceMs, if (failed) PassFail else PrintMute)
+        }
+        if (quote != null) {
+            Row(
+                Modifier.fillMaxWidth().height((sizes.finishedQuoted - sizes.finished).dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 12 dp mark + 8 dp gap: the quote lines up with the title, never under the mark.
+                Spacer(Modifier.width(20.dp))
+                Text(
+                    text = quote,
+                    style = PassAskStyle,
+                    color = FrostMute,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = session.title,
-            style = PassAskStyle,
-            color = ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textDecoration = if (failed) TextDecoration.LineThrough else null,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(8.dp))
-        FinishedAgo(clock, readAtMs, session.finishedMs ?: session.sinceMs, if (failed) PassFail else PrintMute)
     }
 }
 
@@ -1393,11 +1432,13 @@ private fun runningDescription(session: BoardSession, readAtMs: Long): String {
     )
 }
 
-private fun finishedDescription(session: BoardSession, readAtMs: Long): String {
-    if (session.state == SessionState.Failed) return parts(session.title, session.project, "failed")
+private fun finishedDescription(session: BoardSession, readAtMs: Long, quoted: Boolean): String {
+    val said = if (quoted) session.saidLine?.takeIf { it.isNotBlank() }?.let { "said: $it" } else null
+    if (session.state == SessionState.Failed) return parts(session.title, said, session.project, "failed")
     val age = SessionRules.ageMs(readAtMs, session.finishedMs ?: session.sinceMs)
     return parts(
         session.title,
+        said,
         session.project,
         "finished ${agoWords(age)}",
         if (session.unread) "unread" else null,
