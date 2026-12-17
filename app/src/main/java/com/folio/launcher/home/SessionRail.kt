@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -122,6 +123,12 @@ fun SessionRail(
     val shadow = printShadow()
     val first = sessions.first()
     val ageMs = remember(first, readAtMs) { SessionRules.ageMs(readAtMs, first.sinceMs) }
+    // "Since you left": an unread finished (or failed) first row quotes the agent's own kept line.
+    // Read rows, working rows, waiting rows and rows with no line draw exactly as before.
+    val quote = first.saidLine?.takeIf {
+        first.unread && (first.state == SessionState.Done || first.state == SessionState.Failed) && it.isNotBlank()
+    }
+    val quoteLines = if (quote == null) 0 else railQuoteLines(LocalDensity.current.fontScale)
     val live = sessions.any { it.state == SessionState.Working || it.state == SessionState.NeedsYou }
     val motion = rememberRailMotion(live && !still)
     val openNow = rememberUpdatedState(onOpen)
@@ -169,7 +176,12 @@ fun SessionRail(
                     )
                 }
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "${first.title} · ${stateWord(first.state)} · ${whenWords(first.state, ageMs)}"
+                    contentDescription = buildString {
+                        append(first.title)
+                        if (quote != null) append(" · said: ").append(quote)
+                        append(" · ").append(stateWord(first.state))
+                        append(" · ").append(whenWords(first.state, ageMs))
+                    }
                     role = Role.Button
                     onClick {
                         openNow.value(firstNow.value)
@@ -192,6 +204,17 @@ fun SessionRail(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (quote != null && quoteLines > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "“$quote”",
+                    style = QuoteStyle.copy(shadow = shadow),
+                    color = PrintInk.copy(alpha = if (dim) 0.78f else 1f),
+                    textAlign = TextAlign.Center,
+                    maxLines = quoteLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 text = buildAnnotatedString {
@@ -366,6 +389,17 @@ private fun stateColor(state: SessionState, accent: Color): Color = when (state)
 
 /** The headline's second line: the quote author's size, in caps with a little tracking. */
 private val RailMetaStyle = QuoteAuthorStyle.copy(letterSpacing = 1.2.sp)
+
+/**
+ * How many lines the headline's quote gets at [fontScale]. On the S23 the top column has room for
+ * the two serif lines at normal sizes, but on shorter phones and larger system fonts the block
+ * steps down to one line and then to no quote rather than push the clock or the strip below it.
+ */
+private fun railQuoteLines(fontScale: Float): Int = when {
+    fontScale <= 1.3f -> 2
+    fontScale <= 2.0f -> 1
+    else -> 0
+}
 
 /**
  * When, in the headline's words: how long a live row has been at it ("12m"), how long ago a
