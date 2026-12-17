@@ -671,14 +671,24 @@ object PeekText {
     fun oneLine(text: String): String? {
         if (text.isBlank()) return null
         val kept = ArrayList<String>()
-        var inFence = false
+        var fenceMarker = '\u0000'
+        var fenceWidth = 0
         for (raw in text.lineSequence()) {
             val trimmed = raw.trim()
-            if (trimmed.startsWith("```")) {
-                inFence = !inFence
-                continue
+            val run = fenceRun(raw)
+            if (run != null) {
+                if (fenceMarker == '\u0000') {
+                    fenceMarker = run.marker
+                    fenceWidth = run.width
+                    continue
+                }
+                if (run.marker == fenceMarker && run.width >= fenceWidth && run.bare) {
+                    fenceMarker = '\u0000'
+                    fenceWidth = 0
+                    continue
+                }
             }
-            if (inFence) continue
+            if (fenceMarker != '\u0000') continue
             if (trimmed.isEmpty()) continue
             if (HEADING_LINE.matches(trimmed)) continue
             if (trimmed.none { it.isLetter() }) continue
@@ -698,6 +708,35 @@ object PeekText {
             return clip(collapsed, MAX_SAID_LINE_CHARS)
         }
         return null
+    }
+
+    /** One fenced-code marker line: its character, run width, and whether nothing follows the run. */
+    private data class FenceRun(val marker: Char, val width: Int, val bare: Boolean)
+
+    /**
+     * The fence run a line opens with, after blockquote and list prefixes (`> `, `- `, `1. `) and
+     * indentation, for ``` or ~~~ runs of three or more.
+     */
+    private fun fenceRun(line: String): FenceRun? {
+        var rest = line.trimStart()
+        while (true) {
+            if (rest.startsWith(">")) {
+                rest = rest.substring(1).trimStart()
+                continue
+            }
+            val list = LIST_MARKER.find(rest)
+            if (list != null) {
+                rest = rest.substring(list.range.last + 1).trimStart()
+                continue
+            }
+            break
+        }
+        val marker = rest.firstOrNull() ?: return null
+        if (marker != '`' && marker != '~') return null
+        var width = 0
+        while (width < rest.length && rest[width] == marker) width++
+        if (width < 3) return null
+        return FenceRun(marker, width, rest.substring(width).trim().isEmpty())
     }
 
     /** The first sentence in [line] (ends at .!? followed by space or end, or the line end) with a letter. */
