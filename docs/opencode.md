@@ -58,7 +58,7 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
 - A tap on the rail opens that session's docket instead: a bottom sheet in the pass's look over the
   dimmed home. A hold on a mark, the headline, a pass row or a board row skips the docket and opens
   the session in the OpenCode app (`OpenCodeApp.open`, the docket button's own route), marking a
-  finished run seen; with no app it opens the docket. The car board has no hold.
+  finished run seen; with no app it opens the docket.
   REPORT replaces LAST SAID when the newest assistant message contains a recognised Report: Your
   step, Done, Reach it and Deployed, when present, as plain text (up to 300 characters each).
   ASKS YOU shows numbered questions from a needs-owner message if no form is shown.

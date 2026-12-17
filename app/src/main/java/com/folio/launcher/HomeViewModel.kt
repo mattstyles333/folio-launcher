@@ -8,9 +8,6 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import com.folio.launcher.car.CallSetup
-import com.folio.launcher.car.CarCoordinator
-import com.folio.launcher.car.CarProbe
 import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AiKind
 import com.folio.launcher.data.AppIndex
@@ -21,7 +18,6 @@ import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.BoardStore
 import com.folio.launcher.data.BrainStatus
-import com.folio.launcher.data.CarCall
 import com.folio.launcher.data.ConnectCheck
 import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.FieldInput
@@ -137,7 +133,6 @@ class HomeViewModel(
             isDefaultHome = RingerController.isDefaultHome(app),
             grants = grants(),
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
-            canPostNotifications = CarProbe.appBlockedReason(app) == null,
         ),
     )
 
@@ -152,14 +147,6 @@ class HomeViewModel(
         brainState = { extra.value.brain to extra.value.pasted },
         updateBrain = { brain, pasted -> extra.update { it.copy(brain = brain, pasted = pasted) } },
         openAi = ::openAi,
-    )
-
-    private val car = CarCoordinator(
-        app = app,
-        scope = viewModelScope,
-        prefsStore = prefsStore,
-        onCallSetup = { setup -> extra.update { it.copy(callSetup = setup) } },
-        onNotificationsAllowed = { allowed -> extra.update { it.copy(canPostNotifications = allowed) } },
     )
 
     private val print = PrintController(
@@ -351,7 +338,6 @@ class HomeViewModel(
             // Brief folio-off-1: the poll follows the default network, never a dead link.
             app.connectivity.network.collect { net -> onNetChanged(net) }
         }
-        car.init()
         search.start()
         viewModelScope.launch {
             combine(prefsStore.data, usageStore.data, appsRepo.apps) { p, u, a -> Triple(p, u, a) }
@@ -449,10 +435,7 @@ class HomeViewModel(
             isDefaultHome = RingerController.isDefaultHome(app),
             grants = grants,
             systemWallpaperReadable = app.wallpaper.systemWallpaperReadable(),
-            canPostNotifications = canPostNotifications(),
         )
-        // A return from Appear on top or the widget consent comes back through here.
-        car.refreshCallSetup()
         app.signals.refresh()
         // Each read makes the system parse every day of events it keeps, and Home resumes all day.
         val now = SystemClock.elapsedRealtime()
@@ -618,20 +601,6 @@ class HomeViewModel(
         viewModelScope.launch { prefsStore.update { it.copy(showClock = show) } }
     }
 
-    fun setAndroidAutoApp(enabled: Boolean) = car.setAndroidAutoApp(enabled)
-
-    fun pressCall() = car.pressCall()
-
-    suspend fun saveCallPending(widgetId: Int): Boolean = car.saveCallPending(widgetId)
-
-    fun setCallError(line: String) = car.setCallError(line)
-
-    fun callBound(widgetId: Int) = car.callBound(widgetId)
-
-    fun resolveCallConsent(ok: Boolean) = car.resolveCallConsent(ok)
-
-    fun forgetCallWidget() = car.forgetCallWidget()
-
     /**
      * Settings › Home (brief sh-3): store the choice. The photo starts or stops with the style it
      * resolves to — the collector in `init` does that, for this row and for an OpenCode
@@ -718,13 +687,6 @@ class HomeViewModel(
             }
         }
     }
-
-    /** True when the app itself may post: the runtime permission and Opagent's notifications, not the channel. */
-    fun canPostNotifications(): Boolean = car.canPostNotifications()
-
-    fun startCarTest() = car.startCarTest()
-
-    fun onNotificationPermissionResult(granted: Boolean) = car.onNotificationPermissionResult(granted)
 
     fun cycleAi() {
         viewModelScope.launch {
@@ -1059,7 +1021,7 @@ class HomeViewModel(
      * is drawn from the row at once and filled by [peekLoop]; opening it while another is open
      * replaces it (and cancels the read for the one before).
      */
-    fun openPeek(session: BoardSession, forCarBoard: Boolean = false) {
+    fun openPeek(session: BoardSession) {
         peekJob?.cancel()
         peekJob = null
         peekTotalsJob?.cancel()
@@ -1068,10 +1030,8 @@ class HomeViewModel(
             OpenCodeApp.installed(app.packageManager) != null
         }.getOrDefault(false)
         val token = ++peekSerial
-        // Car board auto-paging never marks finished runs or "Your step" tickets as seen, and
-        // never fetches docket token/cost totals it doesn't render.
-        peekSeen = if (forCarBoard) null else session.finishedMs?.let { PeekSeen(token, session.rootId, it) }
-        if (!forCarBoard && session.stepLine != null) markPeekSeen(token)
+        peekSeen = session.finishedMs?.let { PeekSeen(token, session.rootId, it) }
+        if (session.stepLine != null) markPeekSeen(token)
         extra.update {
             it.copy(
                 peek = SessionPeek(
@@ -1088,8 +1048,8 @@ class HomeViewModel(
         }
         peekJob = viewModelScope.launch { peekLoop() }
         // The totals line is the running and finished docket's own (brief ind-2c note 1): a waiting
-        // ticket never reads one, and neither does the car board's page, which opens no docket.
-        if (!forCarBoard && session.state != SessionState.NeedsYou) {
+        // ticket never reads one.
+        if (session.state != SessionState.NeedsYou) {
             peekTotalsJob = viewModelScope.launch { readPeekTotals(token, session) }
         }
     }
@@ -1513,7 +1473,6 @@ class HomeViewModel(
                             peek = peek.copy(
                                 project = data.project,
                                 said = data.said,
-                                saidMarkdown = data.saidMarkdown,
                                 saidSignal = data.saidSignal,
                                 saidFailed = data.saidFailed,
                                 asks = data.asks,
@@ -1688,7 +1647,7 @@ class HomeViewModel(
         if (!started) return
         if (extra.value.openCodeLink == OpenCodeLink.Unauthorized) return
         // Brief folio-off-1: no network, nothing to read, and a dead link is not hammered. Unreachable
-        // now, so the docket and the car stop gating on a live link; the net watcher starts the poll
+        // now, so the docket stops gating on a live link; the net watcher starts the poll
         // again the moment one comes back.
         if (app.connectivity.network.value == Net.None) {
             openCodeFailed()
@@ -2286,17 +2245,6 @@ class HomeViewModel(
             askSending = extraState.askSending,
             askOutcome = extraState.askOutcome,
             peek = extraState.peek,
-            carTest = prefs.carTest,
-            // The wait's guard lives with its timer in CarProbe (brief car-0f): a re-created
-            // ViewModel can't schedule a second post, and this only renders what that owner says.
-            carTestPending = CarProbe.isWaiting(prefs.carTest.pendingAtMs),
-            canPostNotifications = extraState.canPostNotifications,
-            androidAutoApp = prefs.androidAutoApp,
-            carCallSetup = extraState.callSetup,
-            carCallWidget = prefs.carCallWidget,
-            carCall = prefs.carCall,
-            carCallPending = prefs.carCallPending,
-            carCallError = prefs.carCallError,
         )
     }
 
@@ -2330,10 +2278,6 @@ class HomeViewModel(
         val openCodePair: Pair<String, String>? = null,
         /** Bumped whenever that pair changes: a chip drawn from another pair is refused. */
         val openCodeTicket: Long = 0L,
-        /** A notification would post right now: Android 13+'s permission, checked on resume and at the tap. */
-        val canPostNotifications: Boolean = true,
-        /** Brief aa-2: what the OpenCode call row's three steps are up to right now. */
-        val callSetup: CallSetup = CallSetup(),
         /** Session-scoped focus clip: pauses non-rush buzzing and tucks waiting tickets. */
         val passHeld: Boolean = false,
     )

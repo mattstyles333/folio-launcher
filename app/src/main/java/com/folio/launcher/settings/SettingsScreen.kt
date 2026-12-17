@@ -78,8 +78,8 @@ import com.folio.launcher.ui.rememberFrostedPrint
 import com.folio.launcher.update.UpdatePanel
 import com.folio.launcher.update.UpdateStep
 
-/** The three pages of Settings: the main list, and the two sub-pages it opens. */
-private enum class SettingsPage { Main, Car, Advanced }
+/** The two pages of Settings: the main list, and the sub-page it opens. */
+private enum class SettingsPage { Main, Advanced }
 
 @Composable
 fun SettingsScreen(
@@ -110,18 +110,6 @@ fun SettingsScreen(
     onConnectOpenCode: suspend (address: String, password: String) -> OpenCodeConnectResult,
     /** Settings' OpenCode form, Disconnect: both go, and so does the poll. */
     onClearOpenCode: () -> Unit = {},
-    /** Settings › Advanced: one test message in 10 s, for Android Auto (briefs car-0, car-0f). */
-    onCarTest: () -> Unit = {},
-    /** Settings › Car: the landscape board of the sessions, for a mirrored car screen (brief cb-1). */
-    onCarBoard: () -> Unit = {},
-    /** Settings › Car › "Android Auto app" (brief aa-1): Opagent in Android Auto as a media app. */
-    onAndroidAutoApp: (Boolean) -> Unit = {},
-    /** Settings › Car › "OpenCode call" (brief aa-2): the one setup step left, one tap. */
-    onCallAction: () -> Unit = {},
-    /** Settings › Car › "Try the call now": press the OpenCode app's own call button, here and now. */
-    onCallPress: () -> Unit = {},
-    /** Settings › Car: release the widget Opagent holds and forget the last result. */
-    onCallForget: () -> Unit = {},
     /** Settings › Updates: the switch, the status line and the three buttons (the updater's panel). */
     updatePanel: UpdatePanel = UpdatePanel(),
     onUpdateAutomatic: (Boolean) -> Unit = {},
@@ -138,11 +126,10 @@ fun SettingsScreen(
     var pendingKey by remember { mutableStateOf<String?>(null) }
     // The OpenCode form (brief folio-13): an address and a password, checked before they're saved.
     var openCodeForm by remember { mutableStateOf(false) }
-    // Car and Advanced are pages of Settings, not overlays: one value, and Back returns here.
+    // Advanced is a page of Settings, not an overlay: one value, and Back returns here.
     var page by rememberSaveable { mutableStateOf(SettingsPage.Main) }
     // Hoisted so leaving a page and coming back lands where the owner was.
     val mainScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-    val carScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     val advancedScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     LaunchedEffect(state.brain) {
         val key = pendingKey ?: return@LaunchedEffect
@@ -375,14 +362,6 @@ fun SettingsScreen(
                     ) { onSetDefault() }
 
                     SectionLabel("MORE")
-                    SettingsRow(
-                        "Car",
-                        when {
-                            state.openCodeLink == OpenCodeLink.NotSet -> "Android Auto, the call button, the car board"
-                            state.androidAutoApp -> "Android Auto app on · the call button · the car board"
-                            else -> "Android Auto app off · the call button · the car board"
-                        },
-                    ) { if (!overlayOpen) page = SettingsPage.Car }
                     SettingsRow("Advanced", "Keys, diagnostics, test tools") {
                         if (!overlayOpen) page = SettingsPage.Advanced
                     }
@@ -396,16 +375,6 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 SettingsBack(state.accent, onBack)
             }
-            SettingsPage.Car -> SettingsCarPage(
-                state = state,
-                scroll = carScroll,
-                onBackToSettings = { page = SettingsPage.Main },
-                onAndroidAutoApp = onAndroidAutoApp,
-                onCallAction = onCallAction,
-                onCallPress = onCallPress,
-                onCallForget = onCallForget,
-                onCarBoard = onCarBoard,
-            )
             SettingsPage.Advanced -> SettingsAdvancedPage(
                 state = state,
                 scroll = advancedScroll,
@@ -414,7 +383,6 @@ fun SettingsScreen(
                 onJevLongClick = jevOnLongClick,
                 onDiagnostics = onDiagnostics,
                 onResetPins = onResetPins,
-                onCarTest = onCarTest,
                 onBackToSettings = { page = SettingsPage.Main },
             )
         }

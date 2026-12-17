@@ -37,58 +37,6 @@ data class SlotPref(
     val pinned: Boolean = false,
 )
 
-/**
- * The last Settings › Car test (brief car-0), kept across restarts: when the notification was
- * posted (and how late), what the car (or the phone) heard back, and when it was marked read. The
- * reply is the owner's own test phrase — it is stored and shown, never logged and never sent
- * anywhere. A test that posted nothing leaves [failure] instead, so the row can say what stopped it
- * rather than looking like a car that ignored a message (brief car-0f).
- */
-@Serializable
-data class CarTest(
-    /** Wall clock of the post; 0 = never posted. */
-    val sentAtMs: Long = 0L,
-    /** How much later than the wait's due time the post landed, ms; 0 = on time. */
-    val lateMs: Long = 0L,
-    /** The tap that began a wait (wall clock). Cleared by its post; left set by a process that died mid-wait. */
-    val pendingAtMs: Long = 0L,
-    /** Why the last attempt posted nothing, one of [CarTestFailure]; empty = nothing failed. */
-    val failure: String = "",
-    /** What came back, verbatim; empty until there is a reply. */
-    val reply: String = "",
-    val replyAtMs: Long = 0L,
-    val readAtMs: Long = 0L,
-)
-
-/** The stored reasons a car test posted nothing (brief car-0f). The row turns each into words. */
-object CarTestFailure {
-    /** No notification permission, or the app's notifications are off. */
-    const val PERMISSION = "permission"
-
-    /** The app may post, but the "Car" channel itself is blocked. */
-    const val CHANNEL = "channel"
-
-    /** Notify went through and the notification still isn't in `activeNotifications`. */
-    const val MISSING = "missing"
-}
-
-/**
- * The last "Call OpenCode" attempt (brief aa-2): when it was tried, what the press did, and what
- * Opagent did instead. Opagent cannot see the call itself start, so [press] is only ever "the widget's
- * own button was clicked"; the words in the row come from `CallPlan.result`. Kept across restarts.
- */
-@Serializable
-data class CarCall(
-    /** Wall clock of the attempt; 0 = never tried. */
-    val atMs: Long = 0L,
-    /** One of the CallPlan words: pressed / not_set_up / didnt_load / failed; empty = nothing tried. */
-    val press: String = "",
-    /** The exception class for a press that threw; empty otherwise. */
-    val type: String = "",
-    /** What was tried instead of the press: opened / maybe_blocked / fallback_failed / not_installed. */
-    val fallback: String = "",
-)
-
 const val DEFAULT_ACCENT: Int = 0xFFC4B8A8.toInt()
 
 @Serializable
@@ -150,28 +98,6 @@ data class Prefs(
     val openCodeAskTimes: Map<String, Long> = emptyMap(),
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */
     val diagnostics: Boolean = true,
-    /** Settings › Car's last test message (brief car-0): the one notification Android Auto can take. */
-    val carTest: CarTest = CarTest(),
-    /**
-     * Settings › Car › "Android Auto app" (brief aa-1): whether Opagent's media service is switched on
-     * for Android Auto. Off by default; it mirrors the component's own enabled setting, which is
-     * what Android Auto reads.
-     */
-    val androidAutoApp: Boolean = false,
-    /**
-     * "Call OpenCode" (brief aa-2): the widget id Opagent holds of the OpenCode app's own Start-call
-     * widget, 0 = nothing held. Only Settings › Car sets it, and Forget releases it.
-     */
-    val carCallWidget: Int = 0,
-    /** The last press's result, kept across restarts (brief aa-2). */
-    val carCall: CarCall = CarCall(),
-    /**
-     * The widget id this app allocated and is waiting for Android's consent to bind (brief aa-2f):
-     * 0 = none. Written before the consent screen opens, so a process death can still settle it.
-     */
-    val carCallPending: Int = 0,
-    /** A setup step that threw, one line for the row ("Couldn't ask Android: …"); empty = none. */
-    val carCallError: String = "",
 ) {
     val isBingPrint: Boolean get() = bingId.isNotEmpty()
 

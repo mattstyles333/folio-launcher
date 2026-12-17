@@ -49,8 +49,8 @@ android {
         applicationId = "com.folio.launcher"
         minSdk = 31
         targetSdk = 35
-        versionCode = 77
-        versionName = "2.7.4"
+        versionCode = 78
+        versionName = "2.8.0"
     }
 
     signingConfigs {
@@ -118,8 +118,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.palette.ktx)
     implementation(libs.okhttp)
-    implementation(libs.androidx.media3.session)
-    implementation(libs.androidx.media3.common)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.profileinstaller)
