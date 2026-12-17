@@ -76,40 +76,56 @@ internal fun ColumnScope.SettingsPhoneToolsPage(
         )
         for (tool in phone.tools) {
             val needsPermission = tool.needs.isNotEmpty() && !tool.granted
+            val deniedForGood = tool.needs.any { it in permissionsDeniedForGood }
             val detail = if (needsPermission) {
                 "Needs permission: tap to allow"
             } else {
                 val lastRead = remember(tool.lastReadAtMs, context) { lastReadLabel(context, tool.lastReadAtMs) }
                 lastRead
             }
-            val askPermission: () -> Unit = {
-                if (tool.needs.any { it in permissionsDeniedForGood }) {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", context.packageName, null),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                } else {
-                    onRequestPermissions(tool.needs)
+            val openAppInfo: () -> Unit = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
                 }
+            }
+            val askPermission: () -> Unit = {
+                if (deniedForGood) openAppInfo() else onRequestPermissions(tool.needs)
             }
             SwitchRow(
                 title = tool.title,
                 subtitle = tool.description,
-                checked = tool.on,
+                checked = tool.on && !needsPermission,
                 accent = state.accent,
                 enabled = phone.on,
                 tag = "phoneTool_${tool.name}",
                 onChange = { on ->
-                    onSetPhoneTool(tool.name, on)
-                    if (on && needsPermission) askPermission()
+                    when {
+                        !on -> onSetPhoneTool(tool.name, false)
+                        !needsPermission -> onSetPhoneTool(tool.name, true)
+                        deniedForGood -> {
+                            // No dialogs left to answer: open App info and leave the tool off.
+                            if (tool.on) onSetPhoneTool(tool.name, false)
+                            openAppInfo()
+                        }
+                        else -> {
+                            onSetPhoneTool(tool.name, true)
+                            onRequestPermissions(tool.needs)
+                        }
+                    }
                 },
                 detail = detail,
                 onClick = {
-                    if (needsPermission) askPermission() else onSetPhoneTool(tool.name, !tool.on)
+                    if (needsPermission) {
+                        if (tool.on) onSetPhoneTool(tool.name, false)
+                        askPermission()
+                    } else {
+                        onSetPhoneTool(tool.name, !tool.on)
+                    }
                 },
             )
         }

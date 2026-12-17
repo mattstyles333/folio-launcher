@@ -314,7 +314,7 @@ fun SettingsScreen(
                     ) { openCodeForm = true }
                     // Phone tools live under OpenCode: off by default, and unreachable until it is set up.
                     val phone = state.phoneTools
-                    val phoneToolsOn = phone.tools.count { it.on }
+                    val phoneToolsOn = phone.tools.count { it.on && it.granted }
                     SettingsRow(
                         "Phone tools",
                         when {
