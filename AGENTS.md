@@ -29,7 +29,11 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 - `update/` — self-updater; `safemode/` — crash-loop ledger, decision, bare home.
 - `settings/` — the one Settings screen and the OpenCode connect form.
 - `telemetry/`, `ui/`, `recents/`, `onboarding/` — diagnostics install, theme/icons, dock, first-run walk.
-- `HomeViewModel.kt` is the only state owner; `FolioApp.kt` builds the singletons; `MainActivity.kt` routes.
+- `HomeViewModel.kt` is the only state owner: it builds the state and delegates to one coordinator per concern in `data/`
+  (`OpenCodeCoordinator` poll and link, `DocketCoordinator` docket reads and sends, `AskCoordinator`, `SearchCoordinator`,
+  `AppsRailCoordinator`, `RingerAccessCoordinator`, `MediaCoordinator`). `FolioApp.kt` builds the singletons; `MainActivity.kt` routes.
+- `data/OpenCodeClient.kt` holds every request and all five POSTs; `OpenCodeBoardTick.kt` is the board read, `OpenCodeProbe.kt`
+  the ask and to-do helpers, `OpenCodeParse.kt` the pure parsers.
 
 ## The fast check
 
@@ -63,7 +67,7 @@ release by marking it prerelease (or deleting it); a phone drops it at its next 
 
 - `docs/home.md` — panel and insets, print and Sessions home, touch contracts, accessibility.
 - `docs/search-and-ai.md` — local ranking, Jev, Ask providers, what leaves the phone.
-- `docs/opencode.md` — the edge, poll, board, docket and its four writes, Ask with OpenCode.
+- `docs/opencode.md` — the edge, poll, board, docket and the five writes, Ask with OpenCode.
 - `docs/system.md` — updater and its automatic rules, safe mode, diagnostics.
 - `docs/build-and-release.md` — toolchain, R8, serializers, keystore, tag flow, pulling a release.
 - `docs/hard-rules.md` — the two absolutes and where they came from.
