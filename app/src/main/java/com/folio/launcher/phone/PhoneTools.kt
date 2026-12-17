@@ -6,6 +6,8 @@ import android.content.Context
 internal object PhoneTools {
     fun all(app: Context): List<PhoneTool> = listOf(
         StatusTool(app),
+        LocationTool(app),
+        CalendarTool(app),
         NotificationsTool(app),
         ClipboardTool(app),
     )
