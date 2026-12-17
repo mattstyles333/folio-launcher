@@ -20,10 +20,14 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.launch
 
-/** Swipe an icon right to hide it. Vertical motion is left for the sheet and the grid. */
-fun Modifier.swipeAwayToHide(key: Any? = Unit, onHide: () -> Unit): Modifier = composed {
+/**
+ * Swipe an icon right to hide it. Vertical motion is left for the sheet and the grid.
+ * Under Remove animations ([still]) the row simply goes, and a refused swipe snaps back: no spring.
+ */
+fun Modifier.swipeAwayToHide(key: Any? = Unit, still: Boolean = false, onHide: () -> Unit): Modifier = composed {
     var offsetX by remember(key) { mutableFloatStateOf(0f) }
     val hide = rememberUpdatedState(onHide)
+    val stillNow = rememberUpdatedState(still)
     val scope = rememberCoroutineScope()
     graphicsLayer {
         translationX = offsetX
@@ -63,13 +67,20 @@ fun Modifier.swipeAwayToHide(key: Any? = Unit, onHide: () -> Unit): Modifier = c
                     val start = offsetX
                     val width = size.width.toFloat()
                     if (dx > dismissAt || flung) {
-                        scope.launch {
-                            animate(start, width + 80f, 0f, sheetSpring()) { value, _ ->
-                                offsetX = value
-                            }
-                            hide.value()
+                        if (stillNow.value) {
                             offsetX = 0f
+                            hide.value()
+                        } else {
+                            scope.launch {
+                                animate(start, width + 80f, 0f, sheetSpring()) { value, _ ->
+                                    offsetX = value
+                                }
+                                hide.value()
+                                offsetX = 0f
+                            }
                         }
+                    } else if (stillNow.value) {
+                        offsetX = 0f
                     } else {
                         scope.launch {
                             animate(start, 0f, 0f, sheetSpring()) { value, _ ->

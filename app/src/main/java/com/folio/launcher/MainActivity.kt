@@ -1,5 +1,6 @@
 package com.folio.launcher
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -40,6 +41,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.folio.launcher.telemetry.Telemetry
+import com.folio.launcher.data.HomeLine
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.home.HomeScreen
@@ -228,6 +230,40 @@ class MainActivity : ComponentActivity() {
                     roleLauncher.launch(RingerController.roleIntent(this@MainActivity))
                 }
 
+                // One home line's tap: record it, then carry out its action. Line text and action
+                // are content and never logged; a missing app or docket simply does nothing.
+                fun tapHomeLine(line: HomeLine) {
+                    viewModel.tapHomeLine(line.id)
+                    val action = line.action ?: return
+                    when {
+                        action.startsWith("open_app:") -> {
+                            val pkg = action.removePrefix("open_app:")
+                            state.apps.firstOrNull { it.packageName == pkg }?.let { viewModel.launch(it) }
+                        }
+                        action.startsWith("open_session:") -> {
+                            val id = action.removePrefix("open_session:")
+                            val sessions = state.openCodeSessions +
+                                state.sessionGroups.waiting +
+                                state.sessionGroups.running +
+                                state.sessionGroups.finished
+                            sessions.firstOrNull { it.openId == id || it.rootId == id }
+                                ?.let { viewModel.openPeek(it) }
+                        }
+                        action.startsWith("open_url:") -> {
+                            val url = action.removePrefix("open_url:")
+                            val uri = url.toUri()
+                            if (uri.scheme.equals("https", ignoreCase = true)) {
+                                val intent = Intent(Intent.ACTION_VIEW, uri)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                try {
+                                    startActivity(intent)
+                                } catch (_: ActivityNotFoundException) {
+                                }
+                            }
+                        }
+                    }
+                }
+
                 NavHost(
                     navController = nav,
                     startDestination = "home",
@@ -285,6 +321,8 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenInOpenCode = { viewModel.openSession(this@MainActivity, it) },
                             onHoldSession = { viewModel.openInOpenCode(this@MainActivity, it) },
+                            onHomeLineTap = { line -> tapHomeLine(line) },
+                            onHomeLineDismiss = viewModel::dismissHomeLine,
                             onSendPeekAnswer = viewModel::sendFormAnswer,
                             onDenyPeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = false) },
                             onApprovePeekPermission = { id, fingerprint -> viewModel.answerPermission(id, fingerprint, approve = true) },

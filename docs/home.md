@@ -146,6 +146,16 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   docket and opens that session in the OpenCode app (`opencode://session/<id>`), with the long-press
   buzz; TalkBack offers it as "Open in OpenCode". With no OpenCode app installed the hold opens the
   docket instead. A hold in the rail's gaps is still the ringer's.
+- Home lines: the owner's agent sets up to three short quiet lines, drawn in order under the clock
+  (`home/HomeLines.kt`), each a 6 dp mark (orange only for a session that needs you) and one
+  ellipsised line in the docket's quiet sans style, PrintInk with the print's shadow. At font scale
+  above 1.3 at most two rows, above 2.0 at most one. They are not drawn on the pass, during
+  onboarding, while the ringer's look name or the caption shows, while a hint pill is pending
+  (hints win the place), or when the list is empty. A tap records the tap and runs the line's
+  action — open an app, open a matched session's docket, or open an https link — and a right-swipe
+  past the icon swipe threshold dismisses it (under Remove animations it simply goes, no
+  slide-out). The agent's quote line takes the quote's place in the quote's own styles, with its
+  detail as the author; `state.quote` itself stays the daily quote.
 
 ### State owner, prefs and the ringer policy
 
@@ -327,6 +337,13 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   the system refused that way keeps its look and hint only until the ringer moves. Long-press the
   clock is Settings, not the ringer.
 
+### Home lines
+
+- A row's tap and right-swipe are its own: a tap on a row never counts toward the print's
+  double/triple tap, a long-press on it does nothing (no ringer), a right-swipe dismisses the row
+  and never opens Google, and a mostly vertical drag starting on a row still reaches the sheet pull
+  or shade. Hints sit under the clock and win the place over the rows.
+
 ### Quote and clock type
 
 - Quote sits above the clock: 16sp serif, up to three lines, PrintInk, hard drop shadow (1.2 dp, no
@@ -341,6 +358,9 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   changes for them.
 - The print (idle, sheet closed): Next print, Set ringer to …, Ask …, Open Settings. Search: tap,
   and hold = Ask. Play/pause and the skips are labelled buttons; hold play = Open player.
+- Each home line row is one button: its text (plus detail) as the label, a click labelled by what
+  it does (Open <app>, Open the session, Open the link; none when it has no action), and a Dismiss
+  action. Nothing ticks there, so nothing re-announces.
 - Each rail or sheet icon is one stop: Open, Pin (rail) or Shortcuts (sheet: the long-press menu,
   whose rows are buttons named by their labels, App info last; the menu announces the app's name as
   its pane title), Hide from home. A search result's hold is Shortcuts too. No icon actions while
