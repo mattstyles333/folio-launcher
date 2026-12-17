@@ -1,0 +1,168 @@
+package com.folio.launcher.settings
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.text.format.DateFormat as SystemDateFormat
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.folio.launcher.data.HomeUiState
+import com.folio.launcher.ui.PrintInk
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/**
+ * Settings › OpenCode › Phone tools: the master switch, one row per tool from the state (no tool
+ * named here), a tap to ask for a missing permission, and how many projects are attached now.
+ */
+@Composable
+internal fun ColumnScope.SettingsPhoneToolsPage(
+    state: HomeUiState,
+    scroll: ScrollState,
+    permissionsDeniedForGood: Set<String>,
+    onSetPhoneTools: (Boolean) -> Unit,
+    onSetPhoneTool: (String, Boolean) -> Unit,
+    onRequestPermissions: (List<String>) -> Unit,
+    onBackToSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val phone = state.phoneTools
+    Text(
+        "Phone tools",
+        color = PrintInk,
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.Light,
+        fontSize = 28.sp,
+    )
+    Spacer(Modifier.height(28.dp))
+    Column(
+        Modifier
+            .weight(1f)
+            .verticalScroll(scroll),
+    ) {
+        Text(
+            "Lets your agents ask this phone things while this screen is showing. " +
+                "Nothing is sent unless an agent asks, and only for what you switch on.",
+            color = PrintInk.copy(alpha = 0.4f),
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        SwitchRow(
+            "Phone tools",
+            "Only while Opagent is on screen and connected",
+            phone.on,
+            state.accent,
+            enabled = true,
+            tag = "phoneTools",
+            onChange = onSetPhoneTools,
+            onClick = { onSetPhoneTools(!phone.on) },
+        )
+        for (tool in phone.tools) {
+            val needsPermission = tool.needs.isNotEmpty() && !tool.granted
+            val deniedForGood = tool.needs.any { it in permissionsDeniedForGood }
+            val detail = if (needsPermission) {
+                "Needs permission: tap to allow"
+            } else {
+                val lastRead = remember(tool.lastReadAtMs, context) { lastReadLabel(context, tool.lastReadAtMs) }
+                lastRead
+            }
+            val openAppInfo: () -> Unit = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            }
+            val askPermission: () -> Unit = {
+                if (deniedForGood) openAppInfo() else onRequestPermissions(tool.needs)
+            }
+            SwitchRow(
+                title = tool.title,
+                subtitle = tool.description,
+                checked = tool.on && !needsPermission,
+                accent = state.accent,
+                enabled = phone.on,
+                tag = "phoneTool_${tool.name}",
+                onChange = { on ->
+                    when {
+                        !on -> onSetPhoneTool(tool.name, false)
+                        !needsPermission -> onSetPhoneTool(tool.name, true)
+                        deniedForGood -> {
+                            // No dialogs left to answer: open App info and leave the tool off.
+                            if (tool.on) onSetPhoneTool(tool.name, false)
+                            openAppInfo()
+                        }
+                        else -> {
+                            onSetPhoneTool(tool.name, true)
+                            onRequestPermissions(tool.needs)
+                        }
+                    }
+                },
+                detail = detail,
+                onClick = {
+                    if (needsPermission) {
+                        if (tool.on) onSetPhoneTool(tool.name, false)
+                        askPermission()
+                    } else {
+                        onSetPhoneTool(tool.name, !tool.on)
+                    }
+                },
+            )
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    val attached = phone.connectedLinks
+    Text(
+        if (attached > 0) {
+            "Attached to $attached ${if (attached == 1) "project" else "projects"} now"
+        } else {
+            "Not attached: tools are reachable only while Opagent is on screen and connected."
+        },
+        color = PrintInk.copy(alpha = 0.4f),
+        fontSize = 12.sp,
+    )
+    Spacer(Modifier.height(8.dp))
+    SettingsBack(state.accent, onBackToSettings)
+}
+
+/** "Last read 14:02", "Last read yesterday 18:40", or "Never read", in the phone's locale. */
+private fun lastReadLabel(context: Context, atMs: Long?): String {
+    if (atMs == null) return "Never read"
+    val zone = ZoneId.systemDefault()
+    val locale = Locale.getDefault()
+    val at = Instant.ofEpochMilli(atMs).atZone(zone)
+    val today = LocalDate.now(zone)
+    val timePattern = if (SystemDateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a"
+    val time = at.format(DateTimeFormatter.ofPattern(timePattern, locale))
+    return when (at.toLocalDate()) {
+        today -> "Last read $time"
+        today.minusDays(1) -> "Last read yesterday $time"
+        else -> {
+            val date = runCatching {
+                val pattern = SystemDateFormat.getBestDateTimePattern(locale, "dMMM")
+                at.format(DateTimeFormatter.ofPattern(pattern, locale))
+            }.getOrNull()
+            if (date != null) "Last read $date $time" else "Last read $time"
+        }
+    }
+}

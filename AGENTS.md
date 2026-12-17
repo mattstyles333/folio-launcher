@@ -12,7 +12,8 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
 - **Do not add** (full list and reasons: `docs/do-not-add.md`): car surfaces, widget host, icon packs,
   news/feed, accounts, ads, a microphone, network beyond Bing, GitHub releases and OpenCode.
 - **OpenCode is the only server Opagent writes to**, and only on a press: plain-https GETs (plus `/api/event` SSE while on screen) plus exactly five POSTs
-  (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`, `/api/session/<id>/interrupt`), each sent once, never retried.
+  (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`, `/api/session/<id>/interrupt`), each sent once, never retried;
+  plus the client-MCP WebSocket (`/api/experimental/client-mcp`) for phone tools, off by default, only while on screen, answering only the tools the owner switched on.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
 - **Nothing of a session's content is logged.** No titles, text, prompts or URLs; telemetry carries names, codes and statuses only.
 - **No secrets in the build, the repo or prose.** Never build an API key or server credential into the APK or CI; never write
@@ -26,6 +27,7 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 - `home/` — print and Sessions home, pass layout/motion, Pulse Rail, the peek docket (`SessionPeek.kt`, `SessionPeekParts.kt`), sheet, rail, long-press menus.
 - `data/` — state and edges: prefs, ranking, Bing, quotes, OpenCode client/board, search brain, ringer and DND.
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.
+- `phone/` — phone-tool MCP server for the owner's agents: handler, tools, link, coordinator.
 - `update/` — self-updater; `safemode/` — crash-loop ledger, decision, bare home.
 - `settings/` — the one Settings screen and the OpenCode connect form.
 - `telemetry/`, `ui/`, `recents/`, `onboarding/` — diagnostics install, theme/icons, dock, first-run walk.

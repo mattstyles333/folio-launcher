@@ -2,6 +2,7 @@ package com.folio.launcher
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -144,6 +146,43 @@ class MainActivity : ComponentActivity() {
                 val accessLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult(),
                 ) { viewModel.onAccessReturned() }
+
+                // Phone tools: Android permissions a tool's switch needs. A denial Android will no
+                // longer ask about is remembered so the row opens App info instead of re-asking.
+                var phonePermissionsDeniedForGood by remember { mutableStateOf(emptySet<String>()) }
+                val phonePermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) { result ->
+                    viewModel.refreshPhonePermissions()
+                    val next = phonePermissionsDeniedForGood.toMutableSet()
+                    val denied = HashSet<String>()
+                    for ((permission, granted) in result) {
+                        if (granted) {
+                            next.remove(permission)
+                        } else {
+                            denied.add(permission)
+                            if (!shouldShowRequestPermissionRationale(permission)) next.add(permission)
+                        }
+                    }
+                    phonePermissionsDeniedForGood = next
+                    // A tool whose permission was refused goes back off: it is staged on only while
+                    // its permissions are granted (a system revocation still leaves it off in state
+                    // until the coordinator sees the grants again).
+                    if (denied.isNotEmpty()) {
+                        for (tool in state.phoneTools.tools) {
+                            if (tool.on && tool.needs.any { it in denied }) {
+                                viewModel.setPhoneTool(tool.name, false)
+                            }
+                        }
+                    }
+                }
+                // A permission granted on the App info page: forget any old "denied for good".
+                LaunchedEffect(state.phoneTools) {
+                    if (phonePermissionsDeniedForGood.any { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
+                        phonePermissionsDeniedForGood = phonePermissionsDeniedForGood
+                            .filterTo(HashSet()) { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     viewModel.accessRequests.collect { screen ->
@@ -268,6 +307,12 @@ class MainActivity : ComponentActivity() {
                             onConnectOpenCode = viewModel::connectOpenCode,
                             onOpenCodeSaved = viewModel::savedOpenCode,
                             onClearOpenCode = { viewModel.clearOpenCode() },
+                            onSetPhoneTools = viewModel::setPhoneTools,
+                            onSetPhoneTool = viewModel::setPhoneTool,
+                            onRequestPhonePermissions = { permissions ->
+                                phonePermissionLauncher.launch(permissions.toTypedArray())
+                            },
+                            phonePermissionsDeniedForGood = phonePermissionsDeniedForGood,
                             updatePanel = updatePanel,
                             onUpdateAutomatic = { app.updates.setAutomatic(it) },
                             onUpdateCheck = { app.updates.checkNow() },
