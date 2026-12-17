@@ -47,6 +47,16 @@ internal class OpenCodeCoordinator(
     @Volatile
     private var savedBoard: StoredBoard? = storedBoard
 
+    /**
+     * The latest snapshot handed to the store, confirmed or still queued: a save triggered before
+     * the writer answers builds on this, not on a lagging [savedBoard]. Nulled with it on a drop.
+     */
+    @Volatile
+    private var queuedBoard: StoredBoard? = storedBoard
+
+    /** Guards [savedBoard], [queuedBoard] and a drop against the store writer's callback thread. */
+    private val boardLock = Any()
+
     /** The OpenCode poll (contract §3): runs only between [onStarted] true and false. */
     private var openCodeJob: Job? = null
 
@@ -284,7 +294,7 @@ internal class OpenCodeCoordinator(
             rail = SessionRules.railShown(board.sessions, prefs.openCodeSeen),
             groups = groups,
         )
-        val last = savedBoard
+        val last = queuedBoard
         // Brief ind-1b note 6: tokens, cost and todo counts are read live and never persisted, so
         // compare only what the store writes; otherwise a change to them alone queues a disk write.
         val changed = last == null || last.identity != snapshot.identity || last.style != snapshot.style ||
@@ -292,10 +302,26 @@ internal class OpenCodeCoordinator(
             last.groups.persisted() != snapshot.groups.persisted()
         val moved = last == null || abs(snapshot.readAtMs - last.readAtMs) > BOARD_REWRITE_MS
         if (!changed && !moved) return
-        // The store's own serial writer does the disk, off main; the snapshot only counts as saved
-        // once the replace actually landed, and only if no invalidation has overtaken this read.
-        boardStore.save(snapshot, generation) { written ->
-            if (written) savedBoard = snapshot
+        queueSave(snapshot, generation)
+    }
+
+    /**
+     * Queues one snapshot through the store's own serial writer, off main. It only counts as saved
+     * once the replace landed, and only if no drop or newer snapshot has overtaken it meanwhile.
+     */
+    private fun queueSave(snapshot: StoredBoard, generation: Long) {
+        synchronized(boardLock) {
+            if (generation != boardStore.generation()) return
+            queuedBoard = snapshot
+            boardStore.save(snapshot, generation) { written ->
+                synchronized(boardLock) {
+                    if (written) {
+                        if (queuedBoard === snapshot) savedBoard = snapshot
+                    } else if (queuedBoard === snapshot) {
+                        queuedBoard = savedBoard
+                    }
+                }
+            }
         }
     }
 
@@ -306,12 +332,12 @@ internal class OpenCodeCoordinator(
      * saved board when that leaves the stored rail alike; a dropped board (null here) is left gone.
      */
     fun seenChanged(seen: Map<String, Long>) {
-        val saved = savedBoard ?: return
-        val rail = SessionRules.railShown(saved.rail, seen)
-        if (rail.persisted() == saved.rail.persisted()) return
-        val snapshot = saved.copy(rail = rail)
-        boardStore.save(snapshot, boardStore.generation()) { written ->
-            if (written) savedBoard = snapshot
+        synchronized(boardLock) {
+            val generation = boardStore.generation()
+            val saved = queuedBoard ?: return
+            val rail = SessionRules.railShown(saved.rail, seen)
+            if (rail.persisted() == saved.rail.persisted()) return
+            queueSave(saved.copy(rail = rail), generation)
         }
     }
 
@@ -329,9 +355,12 @@ internal class OpenCodeCoordinator(
 
     /** Forgets the stored board and removes its file: a 401, or a change of server or password. */
     fun dropStoredBoard() {
-        storedBoard = null
-        savedBoard = null
-        boardStore.invalidate()
+        synchronized(boardLock) {
+            storedBoard = null
+            savedBoard = null
+            queuedBoard = null
+            boardStore.invalidate()
+        }
     }
 
     /** Leaves the board and its status empty: nothing set up, nothing to show. */
@@ -629,8 +658,10 @@ internal class OpenCodeCoordinator(
                 if (board != null) {
                     noteBuzz(board)
                     syncPeekHeader(board)
-                    // Brief fl-1: keep this read on disk, so the next cold start opens on it.
-                    persistBoard(board, prefs, readAtMs, generation)
+                    // Brief fl-1: keep this read on disk, so the next cold start opens on it. Read
+                    // the prefs fresh: a row marked seen while this read was in flight must keep its
+                    // cleared quote in the saved rail, not come back from this read's older snapshot.
+                    persistBoard(board, prefsStore.data.first(), readAtMs, generation)
                 }
             }
             // Contract §3: stop until the address or password changes. Never another server's rows.
