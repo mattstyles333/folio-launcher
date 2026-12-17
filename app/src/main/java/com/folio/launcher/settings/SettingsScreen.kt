@@ -268,7 +268,10 @@ fun SettingsScreen(
                         if (state.aiLabel.isEmpty()) {
                             "Install Grok, ChatGPT, Gemini, Claude or OpenCode"
                         } else {
-                            "${state.aiLabel} · swipe left, or triple-tap"
+                            when (state.homeStyle) {
+                                HomeStyle.Sessions -> "${state.aiLabel} · triple-tap, or hold Search"
+                                HomeStyle.Print -> "${state.aiLabel} · swipe left, or triple-tap"
+                            }
                         },
                     ) { onCycleAi() }
 

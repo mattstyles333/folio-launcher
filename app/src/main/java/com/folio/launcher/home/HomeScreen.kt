@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -243,11 +242,18 @@ fun HomeScreen(
     // Brief b5: in Sessions style with OpenCode configured the home is two sideways pages — page 0
     // the photograph, page 1 the pass. Print style or no OpenCode server is one page with no pager.
     val twoPages = state.homeStyle == HomeStyle.Sessions && state.openCodeLink != OpenCodeLink.NotSet
+    // Bumped synchronously in ON_STOP: an unlock or return rebuilds the pager settled on its start
+    // page, so the first frame back is the photograph with no flash of the pass and no slide.
+    var homeStartEpoch by remember { mutableIntStateOf(0) }
     val pagerState = if (twoPages) {
-        rememberPagerState(
-            initialPage = if (state.startOnPass) 1 else 0,
-            pageCount = { 2 },
-        )
+        val initialPage = if (state.startOnPass) 1 else 0
+        // Plain remember, never rememberSaveable/rememberPagerState: the page must not survive
+        // process death, activity recreation or a Settings round trip (home starts on the
+        // photograph, or the refused-password pass), and ON_STOP bumps the epoch so a return from
+        // another app or an unlock starts settled on that start page.
+        remember(homeStartEpoch) {
+            PagerState(currentPage = initialPage, pageCount = { 2 })
+        }
     } else {
         null
     }
@@ -276,16 +282,13 @@ fun HomeScreen(
         if (motion.still) ps.scrollToPage(1) else ps.animateScrollToPage(1)
     }
 
-    // Unlock / return from another app: home is page 0 on the first frame back, with no flash of the
-    // pass and no slide. The screen is not visible at ON_STOP, so reset there (instant).
-    val startOnPassNow = rememberUpdatedState(state.startOnPass)
+    // Unlock / return from another app: home is the start page on the first frame back, with no
+    // flash of the pass and no slide. The epoch bump happens synchronously in ON_STOP (not a posted
+    // coroutine), and the pager is rebuilt before the first frame is drawn.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, pagerState) {
+    DisposableEffect(lifecycle, twoPages) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && pagerState != null) {
-                val target = if (startOnPassNow.value) 1 else 0
-                scope.launch { pagerState.scrollToPage(target) }
-            }
+            if (twoPages && event == Lifecycle.Event.ON_STOP) homeStartEpoch += 1
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
