@@ -9,8 +9,8 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
   `lintDebug` and CI, then read the diff. Existing test files are deleted only in their own PR.
 - **No emulator.** Do not start, install to or drive an Android emulator or any virtual device (`adb` included) as proof. A
   change is seen on the owner's phone after release; say "not seen on a device" in reports until then.
-- **Do not add** (full list and reasons: `docs/do-not-add.md`): widget host beyond the one Call OpenCode hold, icon packs,
-  news/feed, accounts, ads, Android Auto templates or a microphone, network beyond Bing, GitHub releases and OpenCode.
+- **Do not add** (full list and reasons: `docs/do-not-add.md`): car surfaces, widget host, icon packs,
+  news/feed, accounts, ads, a microphone, network beyond Bing, GitHub releases and OpenCode.
 - **OpenCode is the only server Opagent writes to**, and only on a press: plain-https GETs (plus `/api/event` SSE while on screen) plus exactly five POSTs
   (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`, `/api/session/<id>/interrupt`), each sent once, never retried.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
@@ -26,7 +26,6 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 - `home/` — print and Sessions home, pass layout/motion, Pulse Rail, the peek docket (`SessionPeek.kt`, `SessionPeekParts.kt`), sheet, rail, long-press menus.
 - `data/` — state and edges: prefs, ranking, Bing, quotes, OpenCode client/board, search brain, ringer and DND.
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.
-- `car/` — car board, Android Auto media service and library, Call OpenCode, the car test.
 - `update/` — self-updater; `safemode/` — crash-loop ledger, decision, bare home.
 - `settings/` — the one Settings screen and the OpenCode connect form.
 - `telemetry/`, `ui/`, `recents/`, `onboarding/` — diagnostics install, theme/icons, dock, first-run walk.
@@ -52,11 +51,10 @@ release by marking it prerelease (or deleting it); a phone drops it at its next 
 
 ## Gotchas
 
-- Values that change every frame are read in layout/draw, never in composition (`SheetPull.px`, the pass motion, the car board).
+- Values that change every frame are read in layout/draw, never in composition (`SheetPull.px`, the pass motion).
 - One shared `rememberInfiniteTransition` for the rail, and none when nothing is working or waiting.
 - Home never scrolls; only the sheet's grid and the board behind "+N more" do.
 - Safe mode touches no ViewModel and no prefs, and composes `SafeModeHome` from the ledger alone.
-- The car media service builds its session and player in `onCreate` and releases them only in `onDestroy`.
 - A tap is a tap and a hold is a hold, never both; the peek docket ignores presses begun in its first 350 ms.
 - Silent stashes the owner's DND policy in `folio_dnd` and restores it on every ringer/DND broadcast and resume.
 - The OpenCode poll runs only while Opagent is on screen; without both address and password nothing is read.
@@ -66,7 +64,6 @@ release by marking it prerelease (or deleting it); a phone drops it at its next 
 - `docs/home.md` — panel and insets, print and Sessions home, touch contracts, accessibility.
 - `docs/search-and-ai.md` — local ranking, Jev, Ask providers, what leaves the phone.
 - `docs/opencode.md` — the edge, poll, board, docket and its four writes, Ask with OpenCode.
-- `docs/car.md` — car board, Android Auto media app, Call OpenCode, car test.
 - `docs/system.md` — updater and its automatic rules, safe mode, diagnostics.
 - `docs/build-and-release.md` — toolchain, R8, serializers, keystore, tag flow, pulling a release.
 - `docs/hard-rules.md` — the two absolutes and where they came from.

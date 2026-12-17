@@ -4,19 +4,14 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
 
 ## Do not add
 
-Android Auto beyond the two doors in `car/` (Settings › Car): a sideloaded app gets no car screens
-of its own — `androidx.car.app` templates need a Play install — so no templates and no microphone
-(no `RECORD_AUDIO`, no voice search beyond the session's empty default). The media service
-(`car/CarMediaService.kt`) and the mediaPlayback foreground service it becomes while playing are the
-only media3 and foreground-service use allowed, the probe's `MessagingStyle` notification is the
-only notification Opagent posts itself, and a session's title or text is never logged: outside Android
-Auto's own browse lists, the now-playing metadata and the media notification the system posts while
-it plays, session data goes nowhere, and the probe carries fixed test text only.
-
-- Widget host beyond the one "Call OpenCode" holds (brief aa-2: `car/CallButton.kt` hosts the
-  OpenCode app's own Start-call widget, unattached and listening only while a press is in progress,
-  and nothing is ever drawn on the home screen; `SYSTEM_ALERT_WINDOW` is declared for it and is what
-  lets a press from the car start the call, and it is the only overlay Opagent asks for), icon packs,
+- Car surfaces: Android Auto, the car board and Call OpenCode were removed in 2.8.0. Do not bring
+  them back, and do not add any of the things they needed: no widget host (nothing is ever drawn on
+  the home screen), no overlay permission (`SYSTEM_ALERT_WINDOW` is not declared), no foreground
+  service, no media3, and no car templates or microphone (no `RECORD_AUDIO`, no voice search beyond
+  the session's empty default). Opagent posts no notification of its own, and a session's title or
+  text is never logged: the now-playing metadata comes from the system's notification listener, and
+  session data goes nowhere beyond the OpenCode calls described below.
+- Icon packs,
   news/feed, accounts, ads, network beyond Bing wallpaper, GitHub's releases API and Opagent's own
   release APK (self-update only, Settings › Updates and its `update/` package), OpenRouter (Jev +
   DeepSeek, only with the user's own key), the user's own OpenCode server — only the https address
@@ -34,7 +29,6 @@ it plays, session data goes nowhere, and the probe carries fixed test text only.
   any other scheme is refused before anything is saved); No cleartext anywhere:
   `res/xml/network_security_config.xml` is the `base-config cleartextTrafficPermitted="false"` rule
   alone (no `*.ts.net` exception).
-- `ACCESS_NETWORK_STATE` is declared here in Opagent's own manifest (as well as by
-  `androidx.media3:media3-common`) and read by `data/Connectivity.kt` alone: the OpenCode poll
-  stops while there is no network and backs off while the link fails. It reads the default
-  network's capabilities only — no data, nothing logged.
+- `ACCESS_NETWORK_STATE` is declared here in Opagent's own manifest and read by
+  `data/Connectivity.kt` alone: the OpenCode poll stops while there is no network and backs off
+  while the link fails. It reads the default network's capabilities only — no data, nothing logged.

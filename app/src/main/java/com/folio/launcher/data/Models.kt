@@ -3,11 +3,6 @@ package com.folio.launcher.data
 import android.os.UserHandle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import com.folio.launcher.car.CallSetup
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 enum class RingerVisual { Sound, Vibrate, Silent }
 
@@ -149,7 +144,7 @@ data class HomeUiState(
     /**
      * The link as [LinkPolicy] reads it (brief folio-off-1): what the phone's network allows, and
      * whether a failure is a handover, a server that should answer, or being offline. Nothing in
-     * home reads it yet; [openCodeLink] stays the one the docket and the car gate on.
+     * home reads it yet; [openCodeLink] stays the one the docket gates on.
      */
     val homeLink: HomeLink = HomeLink.NotSet,
     /** An address is saved (the password may not be, and then nothing is asked). */
@@ -198,61 +193,4 @@ data class HomeUiState(
     val askSending: Boolean = false,
     /** What the last press did, with the overlay instance that sent it; null = nothing to show. */
     val askOutcome: AskOutcome? = null,
-    /** Settings › Car: the last test message's result, kept across restarts (brief car-0). */
-    val carTest: CarTest = CarTest(),
-    /** The test's 10 s wait is running (CarProbe owns it): the row says to look at the car screen. */
-    val carTestPending: Boolean = false,
-    /** Android 13+'s notification permission (or the channel's) is off: a test can't be posted. */
-    val canPostNotifications: Boolean = true,
-    /** Settings › Car › "Android Auto app": Opagent's media service is switched on for the car. */
-    val androidAutoApp: Boolean = false,
-    /** Settings › Car › "OpenCode call" (brief aa-2): what is there, held and allowed right now. */
-    val carCallSetup: CallSetup = CallSetup(),
-    /** The widget id Opagent holds of OpenCode's Start-call widget; 0 = nothing held. */
-    val carCallWidget: Int = 0,
-    /** The last press, as Settings › Car and the car's Call row say it. */
-    val carCall: CarCall = CarCall(),
-    /** The widget id waiting for Android's bind consent; 0 = none (brief aa-2f). */
-    val carCallPending: Int = 0,
-    /** A setup step that threw, for the row; empty = none. */
-    val carCallError: String = "",
 )
-
-/**
- * Settings › Car's one line (brief car-0f): the wait, a wait a dead process left behind, what stopped
- * a post, or the latest of the test's three moments — sent, heard, marked read. The last result is
- * always shown; the app's notifications being off is a second line, never a replacement.
- */
-fun carTestLine(test: CarTest, waiting: Boolean, canPostNotifications: Boolean): String {
-    val line = when {
-        waiting -> "Sending in 10 s: look at the car screen"
-        test.pendingAtMs > 0L -> "The test didn't run: tap again"
-        test.failure.isNotEmpty() -> carTestFailureLine(test.failure)
-        test.readAtMs > 0L && test.readAtMs >= maxOf(test.sentAtMs, test.replyAtMs) ->
-            "Marked read at ${carClock(test.readAtMs)}"
-        test.replyAtMs > 0L -> "Heard \"${test.reply}\" at ${carClock(test.replyAtMs)}"
-        test.sentAtMs > 0L && test.lateMs > CAR_LATE_MS ->
-            "Sent ${carClock(test.sentAtMs)}, ${(test.lateMs + 500) / 1000} s late"
-        test.sentAtMs > 0L ->
-            "Sent ${carClock(test.sentAtMs)}. It is in the phone's notifications; the car should show and read it."
-        else -> "Not run yet"
-    }
-    val warning = "Notifications are off for Opagent"
-    return if (!canPostNotifications && !line.startsWith(warning)) "$line\n$warning" else line
-}
-
-/** A post that happens later than this says so: a suspended phone isn't a refusal (brief car-0f). */
-const val CAR_LATE_MS = 5_000L
-
-/** Why the last attempt posted nothing, in the row's own words. */
-private fun carTestFailureLine(failure: String): String = when (failure) {
-    CarTestFailure.PERMISSION -> "Notifications are off for Opagent"
-    CarTestFailure.CHANNEL -> "The Car notification channel is off for Opagent"
-    CarTestFailure.MISSING -> "Couldn't post: the notification didn't appear"
-    else -> "Couldn't post: $failure"
-}
-
-/** The house's 24-hour clock for one moment ("14:02"). */
-private fun carClock(atMs: Long): String =
-    DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
-        .format(Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()))

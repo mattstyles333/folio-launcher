@@ -347,8 +347,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             PeekData(
                 project = projectOf(directory),
                 said = messages?.let { PeekText.lastSaid(it) }.orEmpty(),
-                // Brief cb-1b: the same text before plain(), for the car board's "[code]" blocks.
-                saidMarkdown = messages?.let { PeekText.lastSaidMarkdown(it) }.orEmpty(),
                 saidSignal = messages?.let(PeekText::lastSaidSignal) ?: SessionSignal.None,
                 saidFailed = messages == null,
                 asks = (forms.orEmpty() + permissions.orEmpty()).take(MAX_PEEK_ASKS),

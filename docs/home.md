@@ -20,9 +20,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   it's larger. A smaller window (Bing's 997×2160 UHD strip on the S23) stays as decoded, and the
   GPU's crop stretches it once (`CoverCrop.shrinks`). Do not prefer Bing's 1080×1920 file.
 
-- Portrait only, except the car board (Settings › Car): a landscape, large-type board of the
-  OpenCode sessions made to be mirrored onto a car screen, which pages itself and restores portrait
-  on every way out. Prefer 120 Hz when the panel offers it.
+- Portrait only. Prefer 120 Hz when the panel offers it.
 
 - Parallax is a few millimetres and must unregister on pause. It holds still (centred) under Remove
   animations or Power saving (checked on resume), and holds its offset while a develop or overlay

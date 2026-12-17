@@ -16,7 +16,6 @@ import androidx.compose.ui.unit.sp
 import com.folio.launcher.BuildConfig
 import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.HomeUiState
-import com.folio.launcher.data.carTestLine
 import com.folio.launcher.ui.PrintInk
 
 /**
@@ -32,7 +31,6 @@ internal fun ColumnScope.SettingsAdvancedPage(
     onJevLongClick: (() -> Unit)?,
     onDiagnostics: (Boolean) -> Unit,
     onResetPins: () -> Unit,
-    onCarTest: () -> Unit,
     onBackToSettings: () -> Unit,
 ) {
     Text(
@@ -74,10 +72,6 @@ internal fun ColumnScope.SettingsAdvancedPage(
             onChange = onDiagnostics,
         )
         SettingsRow("Reset pins", "Four slots fill from use") { onResetPins() }
-        SettingsRow(
-            "Send an Android Auto test message",
-            carTestLine(state.carTest, state.carTestPending, state.canPostNotifications),
-        ) { onCarTest() }
     }
     Spacer(Modifier.height(12.dp))
     Text(
