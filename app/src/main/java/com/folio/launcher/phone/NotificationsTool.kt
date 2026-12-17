@@ -20,8 +20,8 @@ import kotlinx.serialization.json.putJsonObject
 /**
  * What is waiting in the phone's notification shade right now: app, title, text and when it was
  * posted. Read-only and on demand; the listener holds only a bound handle, never a copy. Skips
- * Opagent's own, ongoing and group-summary notifications, secret ones, and hides the text of
- * private ones that offer no public version.
+ * Opagent's own, ongoing and group-summary notifications and secret ones, and uses a private
+ * notification's public version when an app supplied one.
  */
 internal class NotificationsTool(private val app: Context) : PhoneTool {
     override val name: String = "notifications"
