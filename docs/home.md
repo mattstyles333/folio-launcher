@@ -46,41 +46,59 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   stored choice while OpenCode is configured, else Sessions once it is, and always Print while it
   isn't (`Prefs.resolvedHomeStyle`, `data/PrefsStore.kt`). While OpenCode isn't configured the row
   says "Print · connect OpenCode for Sessions" and a tap stores nothing.
-- Print is the photograph.
-- Sessions is the pass only while it has something to say (brief ip-1): while a session is waiting
-  or running, and for 30 s after the last of them finishes (so a run is seen to land in "finished"),
-  then home is the photograph, drawn exactly as Print style draws it. Leaving the launcher with
-  nothing live drops the 30 s hold: a return starts on the photo. A refused password shows the pass
-  (it carries that line). The board is the one this process last read, or the one `data/BoardStore.kt`
-  kept on disk from the last good read, and it is on screen at once on every start, unlock and
-  restart (brief fl-1): home opens on the last sessions, then this start's read updates them in
-  place — no photo first, no 300 ms fade to the pass. Its rows are judged at the moment it was read
-  until a read answers (windows never age out during an outage), and every look keeps it — the pass,
-  the Sessions photo's rail, Print style's rail — until a read answers, a 401, or a new server or
-  password, which deletes the file. An old board (more than two minutes, this start's first read not
-  landed) stands still — timers at that read, no motion — without dimming or a cue; the 0.6 dim and
-  the "Offline · last seen" line stay the link's own for Offline and NotAnswering. `data/PassPresence.kt`
-  is the rule, pure and taking values;
-  `HomeViewModel.buildState` steps it once per rebuild and `HomeUiState.showPass` is the one flag
-  home reads. A rebuild lands at least every 5 s while the activity is started (the presence tick),
-  so the release is on time.
-- The switch between the two is one 300 ms cross-fade of home's own content — the ground, the clock
-  slot with the quote or the Pulse Rail, and the pass — in the house's develop easing, or an instant
-  swap under Remove animations (or power saving). Nothing else is choreographed; the sheet, search,
-  Ask, Settings and an open docket carry on over it.
+- Print is the photograph, one page, with no pager.
+- Sessions is two sideways pages (brief b5): page 0 is the photograph home, drawn exactly as Print
+  style draws it (quote or Pulse Rail, clock, home lines, hints), and page 1 is the pass. Swipe
+  left on the photograph to reach the pass; swipe right on page 1, Back, or Home returns to the
+  photograph (swipe right on page 0 is Google Search, as in Print style). The photograph is home on
+  every start, unlock, Home-button press and after an update: the pass never takes over by itself,
+  and the old 30 s linger and live-board swap are gone. The one exception is a refused password: in
+  that state the home starts on page 1 (or moves there when the refusal is learned) so its
+  "refused the password" line shows. Paging between the two pages is the one sideways movement;
+  vertical "home never scrolls" still holds.
+- The pager is Compose `HorizontalPager` (two pages; one page and no pager at all in Print style or
+  with no OpenCode server). The wallpaper ground is one full-screen layer under both pages and does
+  not slide; the frosted print and pass scrim fade in with the page offset, read in draw only. Each
+  page draws its own `ClockCluster` (page 0's quote/Pulse Rail sits above the clock and page 1's
+  rows below it, as today); the bottom box (playback strip, dock, Search) is shared and does not
+  slide. Paging is enabled only while the app sheet is at rest closed and no overlay is open
+  (search, Ask, docket, the "+N more" board, app menu, pin picker, onboarding). A vertical drag
+  still goes to the sheet or shade on both pages; a horizontal drag pages, and the sheet pull
+  breaks on a mostly horizontal drag. A finger swipe follows the finger; programmatic moves (Home
+  button, Back, start) use `scrollToPage` (instant) under Remove animations or power saving and
+  `animateScrollToPage` otherwise. Nothing moves on first load: the pager starts settled on its page
+  with no slide, and the screen resets to page 0 while stopped so the first frame back after unlock
+  is the photograph. Two 6 dp page dots sit centred between the dock and the playback strip, shown
+  only when there are two pages; the active dot is full `PrintInk` and the other reduced, with the
+  print's hard shadow, and the second dot is `PassOrange` while a session is waiting. No animation
+  beyond the dots' alpha following the page offset in draw.
+- The board is the one this process last read, or the one `data/BoardStore.kt` kept on disk from the
+  last good read, and the pass page draws it at once when swiped to (brief fl-1): the photograph is
+  first on every ordinary start and this start's read updates the rows in place — no flash of the
+  pass. Its rows are judged at the moment it was read until a read answers (windows never age out
+  during an outage), and every look keeps it — the pass, the photograph's rail, Print style's rail —
+  until a read answers, a 401, or a new server or password, which deletes the file. An old board
+  (more than two minutes, this start's first read not landed) stands still — timers at that read, no
+  motion — without dimming or a cue; the 0.6 dim and the "Offline · last seen" line stay the link's
+  own for Offline and NotAnswering. `data/PassPresence.kt` is the rule, pure and taking values;
+  `HomeViewModel.buildState` steps it once per rebuild and `HomeUiState.startOnPass` is the one
+  start flag home reads (true only for a refused password in Sessions style). The pass's ticker and
+  motion run only while page 1 is the settled page (and pause while covered, as today); the
+  off-screen page does no live work.
 - Settings › Motion cycles Calm → Normal → Lively (`MotionSpeed`: scales 1.4 / 1 / 0.65), which
   paces the pass's motion (ticket drop-in, tear-off, count flaps, progress bands); Remove
   animations and power saving still bypass it.
-- Sessions shapes the whole home in `home/SessionsHome.kt` (`home/PassLayout.kt` the fit and fixed
-  row heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
+- The pass page is drawn in `home/SessionsHome.kt` (`home/PassLayout.kt` the fit and fixed row
+  heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
   under the clock one counts line, then waiting (orange-edged tickets, oldest first), running (rows
-  with a teal progress line), finished (compact rows), and home never scrolls.
-- The pass's ground is the frosted print (brief fp-1, `ui/FrostedPrint.kt`): the day's print shrunk
-  to 72 px across (in two steps) and box-blurred three times, once per print off the main thread,
-  every pixel above luma 128/255 scaled down to it (hue kept, so snow or sky becomes a dark tint and
-  muted words stay readable), drawn stretched in the ringer's grade under a dark scrim
-  (`FrostScrim.Pass`); VoidBlack lifting at the top until
-  it is made or when there is no print. Each group (waiting, running, finished) sits on one plate of
+  with a teal progress line), finished (compact rows), and the pass never scrolls.
+- The pass page's ground is the frosted print (brief fp-1, `ui/FrostedPrint.kt`): the day's print
+  shrunk to 72 px across (in two steps) and box-blurred three times, once per print off the main
+  thread, every pixel above luma 128/255 scaled down to it (hue kept, so snow or sky becomes a dark
+  tint and muted words stay readable), drawn stretched in the ringer's grade under a dark scrim
+  (`FrostScrim.Pass`) and faded in over the photograph ground with the pager's offset; VoidBlack
+  lifting at the top until it is made or when there is no print. Each group (waiting, running,
+  finished) sits on one plate of
   glass (`frostPlate`: `FrostGlass`, a PrintInk hairline, 12 dp corners) that draws and clips but
   adds no height, so `PassLayout`'s fit is unchanged. Muted words on the frost itself, off a plate
   (the counts line's DONE and dots, the link's line), use `FrostMute` (PrintInk at 0.7), not PrintMute. The board behind "+N more" and Settings stand
@@ -105,9 +123,10 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   planned, dropping the quotes (second, then first) before any waiting, running or finished row
   count — and so the "+N more" count — changes. The board behind "+N more", which scrolls, shows the
   quote on every unread finished row that has one; a read row never shows it.
-- Motion: nothing moves on first load or with nothing live; a ticket drops in, a fill grows or a band
-  laps a running row, a count splits its flap, an answered ticket tears off, a link down freezes the
-  pass; all of it in draw, no composition reads.
+- Motion: nothing moves on first load or with nothing live; the pass moves only while page 1 is the
+  settled page: a ticket drops in, a fill grows or a band laps a running row, a count splits its
+  flap, an answered ticket tears off, a link down freezes the pass; all of it in draw, no
+  composition reads.
 - RUSH: only the single oldest waiting ticket whose wait has reached 15 minutes is marked RUSH — its
   timer reads "RUSH …" and its orange edge is 5 dp rather than 3 dp.
 - HOLD (focus clip): the pass header's HOLD pill holds incoming asks for this process only. While
@@ -116,7 +135,8 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   buzzes through. Tap the pill or the clip row to release.
 - Service.: the first time in a calendar day that live work (waiting or running) clears to none
   while the link is Ok and the board is not stale or pre-read, the pass shows "Service." for 1.6 s
-  with a two-part gentle buzz; the day is stored in Prefs so it plays at most once a day.
+  with a two-part gentle buzz; it plays only while page 1 is the settled page (never off screen),
+  and the day is stored in Prefs so it plays at most once a day.
 - A link down says so quietly (brief folio-off-3): while the home's link is Offline or NotAnswering,
   the counts line's slot becomes one quiet line — "Offline · last seen 4m ago" or "OpenCode not
   answering · last seen 4m ago" (just the state when no read ever landed) — the rows dim, their
@@ -125,10 +145,11 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   NotAnswering); the line goes and the timers run again when the server answers.
 - The print is kept current in both styles (brief ip-1): the daily Bing fetch, the roll and the
   resume check run in Sessions style too, and switching styles neither stops nor restarts them. The
-  parallax sensor is registered only while the photo is actually on screen. In its photo, Sessions
-  style shows the Pulse Rail (`home/SessionRail.kt`) in the quote's slot while the board has rows,
-  and double-tap and "Next print" work as in Print style; on the pass they still do nothing, while
-  triple-tap Ask, the ringer hold, the swipes and the sheet all stay. While the link is Offline or
+  parallax sensor is registered only while page 0 (the photo) is the settled page. On page 0,
+  Sessions style shows the Pulse Rail (`home/SessionRail.kt`) in the quote's slot while the board
+  has rows, and double-tap and "Next print" work as in Print style; on the pass page they do
+  nothing, while triple-tap Ask, the ringer hold, the swipes (paging, Google on page 0, back on
+  page 1) and the sheet all stay. While the link is Offline or
   NotAnswering the rail's rows dim like the pass's and the same one-line cue sits directly under the
   rail — with no rows, under the quote — and its marks hold still; the cue goes when the server
   answers. The rail's headline shows the first row's title, then the existing state and age caps
@@ -149,12 +170,12 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Home lines: the owner's agent sets up to three short quiet lines, drawn in order under the clock
   (`home/HomeLines.kt`), each a 6 dp mark (orange only for a session that needs you) and one
   ellipsised line in the docket's quiet sans style, PrintInk with the print's shadow. At font scale
-  above 1.3 at most two rows, above 2.0 at most one. They are not drawn on the pass, during
-  onboarding, while the ringer's look name or the caption shows, while a hint pill is pending
-  (hints win the place), or when the list is empty. A tap records the tap and runs the line's
-  action — open an app, open a matched session's docket, or open an https link — and a right-swipe
-  past the icon swipe threshold dismisses it (under Remove animations it simply goes, no
-  slide-out). The agent's quote line takes the quote's place in the quote's own styles, with its
+  above 1.3 at most two rows, above 2.0 at most one. They are drawn on page 0 only (not on the pass
+  page), and not during onboarding, while the ringer's look name or the caption shows, while a hint
+  pill is pending (hints win the place), or when the list is empty. A tap records the tap and runs the
+  line's action — open an app, open a matched session's docket, or open an https link — and a
+  right-swipe past the icon swipe threshold dismisses it without paging (under Remove animations it
+  simply goes, no slide-out). The agent's quote line takes the quote's place in the quote's own styles, with its
   detail as the author; `state.quote` itself stays the daily quote.
 
 ### State owner, prefs and the ringer policy
@@ -236,14 +257,22 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   slops, any way, is a drag and never a long-press, so a slow pull never also cycles the ringer
   (whichever way its first few dp leaned).
 
-### The print's swipes
+### The print's swipes and the two pages
 
-- Swipe left on the idle print: open the chosen AI app. Swipe right: Google Search. Icon swipe-right
-  still hides.
+- Print style (one page): swipe left on the idle print opens the chosen AI app; swipe right opens
+  Google Search. Icon swipe-right still hides.
+- Sessions style (two pages, brief b5): swipe left on page 0 (the photograph) opens the pass page;
+  swipe right on page 0 opens Google Search; swipe right on page 1 returns to page 0; swipe left on
+  page 1 does nothing. Ask is still reachable by triple-tap and by long-pressing Search (and by
+  swipe left in Print style). A finger swipe follows the finger; Back returns from page 1 to page 0
+  after the overlays and the sheet; the Home button returns to page 0, except while a password is
+  refused, when a start opens on the refused line's page 1. Paging is off while the sheet is off
+  its rest or any overlay is open; a mostly vertical drag on either page still pulls the sheet or
+  shade, and a home-line row's right-swipe dismiss and a dock icon's right-swipe hide do not page.
 - A flick short of the 18% swipe counts only with 48 dp of travel its way, so backing out of a half
   swipe right never counts as a swipe left. A swipe that starts in the print's outer ~30 dp on
   either side (the system Back strips under gesture navigation) is system Back, not a print swipe:
-  Opagent claims no gesture exclusion there, and Back on the idle print does nothing.
+  Opagent claims no gesture exclusion there, and Back on page 0 (or the idle print) does nothing.
 
 ### The pass's waiting tickets
 
@@ -355,9 +384,11 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 ### Accessibility
 
 - TalkBack, Switch Access and Voice Access get home's gestures as accessibility actions; no touch
-  changes for them.
-- The print (idle, sheet closed): Next print, Set ringer to …, Ask …, Open Settings. Search: tap,
-  and hold = Ask. Play/pause and the skips are labelled buttons; hold play = Open player.
+  changes for them. The actions follow the settled page.
+- The print (page 0, and Print style, idle, sheet closed): Next print, Set ringer to …, Ask …,
+  Open Settings; its description is "Print". The pass page: Set ringer to …, Ask …, Open Settings
+  (no Next print), description "Home". Search: tap, and hold = Ask. Play/pause and the skips are
+  labelled buttons; hold play = Open player.
 - Each home line row is one button: its text (plus detail) as the label, a click labelled by what
   it does (Open <app>, Open the session, Open the link; none when it has no action), and a Dismiss
   action. Nothing ticks there, so nothing re-announces.

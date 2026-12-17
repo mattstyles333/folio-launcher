@@ -228,8 +228,8 @@ fun SettingsScreen(
                         when {
                             state.openCodeLink == OpenCodeLink.NotSet -> "Print · connect OpenCode for Sessions"
                             state.homeStyle == HomeStyle.Sessions ->
-                                "Sessions · the pass while agents work, the photo when idle"
-                            else -> "Print · the photo. Tap for the pass."
+                                "Sessions · The pass is one swipe to the right."
+                            else -> "Print · The photograph only."
                         },
                         enabled = state.openCodeLink != OpenCodeLink.NotSet,
                     ) {

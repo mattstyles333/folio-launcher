@@ -196,11 +196,12 @@ data class HomeUiState(
     /** Epoch day on which the once-a-day "Service." clear moment last played. */
     val serviceDay: Int = -1,
     /**
-     * Home is the pass, not the print (brief ip-1): true in Sessions style while a session needs you
-     * or is running, and for 30 s after the last one finishes; always false in Print style. The one
-     * derived flag — [PassPresence] decides it in `HomeViewModel.buildState`, home only reads it.
+     * Home starts on the pass page (page 1) instead of the photograph (page 0): true only in
+     * Sessions style with an OpenCode password refused, so the pass's "refused the password" line is
+     * seen (brief b5). Every other start opens on the photograph; the pass is a page to the right
+     * now, never an automatic takeover. [PassPresence] decides it in `HomeViewModel.buildState`.
      */
-    val showPass: Boolean = false,
+    val startOnPass: Boolean = false,
     /**
      * The board is the last one this process holds and older than two minutes, with this start's
      * first read not landed yet (brief fl-1b): its timers stand at [openCodeReadAtMs] and nothing

@@ -123,12 +123,13 @@ class MainActivity : ComponentActivity() {
                 val updatePanel by app.updates.panel.collectAsStateWithLifecycle()
                 val nav = rememberNavController()
                 var idleEpoch by remember { mutableIntStateOf(0) }
+                var passPage by remember { mutableStateOf(false) }
                 val backStack by nav.currentBackStackEntryAsState()
                 val screenLabel = when {
                     backStack?.destination?.route == "settings" -> "settings"
                     state.onboarding != null -> "onboarding"
                     state.peek != null -> "docket"
-                    state.showPass -> "home_pass"
+                    passPage -> "home_pass"
                     else -> "home_print"
                 }
                 LaunchedEffect(screenLabel) {
@@ -332,6 +333,7 @@ class MainActivity : ComponentActivity() {
                             onServicePlayed = viewModel::markServicePlayed,
                             onQuickAnswer = viewModel::sendQuickAnswer,
                             onClosePeek = { viewModel.closePeek() },
+                            onPassPageShown = { passPage = it },
                         )
                     }
                     composable("settings") {
