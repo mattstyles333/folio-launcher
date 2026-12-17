@@ -11,8 +11,8 @@ export ANDROID_HOME
 ./gradlew :app:compileDebugKotlin :app:lintDebug assembleDebug assembleRelease
 ```
 
-JDK 17, AGP 9 (built-in Kotlin, no `kotlin-android` plugin), Gradle 9. compileSdk 37 (latest
-AndroidX needs it), targetSdk 35. Release is signed with the Opagent release key
+JDK 17, AGP 9 (built-in Kotlin, no `kotlin-android` plugin), Gradle 9. minSdk 31 (Android 12+),
+compileSdk 37 (latest AndroidX needs it), targetSdk 35. Release is signed with the Opagent release key
 (`keystore.properties` locally, GitHub Actions secrets in CI). Output:
 `app/build/outputs/apk/release/app-release.apk`. Release runs R8 (minify + resource shrink). Every
 JSON decode uses the compile-time serializer (`decodeFromString<T>()`, or `T.serializer()`); keep it
