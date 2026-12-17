@@ -72,6 +72,7 @@ internal fun ColumnScope.SettingsPhoneToolsPage(
             enabled = true,
             tag = "phoneTools",
             onChange = onSetPhoneTools,
+            onClick = { onSetPhoneTools(!phone.on) },
         )
         for (tool in phone.tools) {
             val needsPermission = tool.needs.isNotEmpty() && !tool.granted

@@ -155,14 +155,26 @@ class MainActivity : ComponentActivity() {
                 ) { result ->
                     viewModel.refreshPhonePermissions()
                     val next = phonePermissionsDeniedForGood.toMutableSet()
+                    val denied = HashSet<String>()
                     for ((permission, granted) in result) {
                         if (granted) {
                             next.remove(permission)
-                        } else if (!shouldShowRequestPermissionRationale(permission)) {
-                            next.add(permission)
+                        } else {
+                            denied.add(permission)
+                            if (!shouldShowRequestPermissionRationale(permission)) next.add(permission)
                         }
                     }
                     phonePermissionsDeniedForGood = next
+                    // A tool whose permission was refused goes back off: it is staged on only while
+                    // its permissions are granted (a system revocation still leaves it off in state
+                    // until the coordinator sees the grants again).
+                    if (denied.isNotEmpty()) {
+                        for (tool in state.phoneTools.tools) {
+                            if (tool.on && tool.needs.any { it in denied }) {
+                                viewModel.setPhoneTool(tool.name, false)
+                            }
+                        }
+                    }
                 }
                 // A permission granted on the App info page: forget any old "denied for good".
                 LaunchedEffect(state.phoneTools) {
