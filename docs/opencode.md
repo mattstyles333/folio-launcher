@@ -7,7 +7,9 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
 
 ### The edge, the board and the docket
 
-- `data/OpenCodeClient.kt` (backed by `data/OpenCodeWire.kt` and `data/OpenCodeDtos.kt`: unified OkHttp
+- `data/OpenCodeClient.kt` (backed by `data/OpenCodeWire.kt` and `data/OpenCodeDtos.kt`, with the board read in
+  `data/OpenCodeBoardTick.kt`, the ask and to-do helpers in `data/OpenCodeProbe.kt` and the parsers in
+  `data/OpenCodeParse.kt`: unified OkHttp
   transport over plain-https — the active map and jobs every tick, the roots list every 6th tick and
   when the running ids change, then the forms and permissions of the working sessions every 3rd, with
   at most four running-insight reads on that same 3rd tick for both `todowrite` progress and live tool
@@ -40,7 +42,7 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   Settings form saves a pair OpenCode accepts; any other failure keeps the last board, however long,
   until a read answers, a 401, or a change of server or password (brief folio-off-2).
 - A board row that starts needing you buzzes once per process while Opagent is showing
-  (`HomeViewModel.noteBuzz`), never twice for the same row until it stops needing you and asks
+  (`DocketCoordinator.noteBuzz`), never twice for the same row until it stops needing you and asks
   again.
 - Native OpenCode sessions (`build`/`plan` roots with `general`/`explore` subagents) roll running
   subagents up to their root row, showing subagent dots, live tool activity (`nowLine`), and `todowrite`
