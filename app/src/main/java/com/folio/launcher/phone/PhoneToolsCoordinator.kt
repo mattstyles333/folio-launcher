@@ -19,7 +19,7 @@ import kotlinx.serialization.json.JsonObject
 /**
  * Owns the client-MCP sockets off [com.folio.launcher.HomeViewModel] (pattern: SearchCoordinator):
  * one [PhoneLink] per live Ask project directory, only while the master switch is on, at least one
- * tool is switched on and permitted, and the OpenCode poll is live. Links are opened and closed on
+ * tool is left on and permitted, and the OpenCode poll is live. Links are opened and closed on
  * the ViewModel's main scope; PhoneLink's OkHttp callbacks only marshal a publish back onto it.
  * Tool lists are computed at call time, so a switched-off or unpermitted tool is never listed or
  * callable from that moment on; only a tool's name and call time are stored, never its content.
@@ -28,8 +28,9 @@ internal class PhoneToolsCoordinator(
     private val app: FolioApp,
     private val scope: CoroutineScope,
     private val prefsStore: PrefsStore,
+    passHeld: () -> Boolean = { false },
 ) {
-    private val allTools: List<PhoneTool> = PhoneTools.all(app)
+    private val allTools: List<PhoneTool> = PhoneTools.all(app, passHeld)
     private val recordedTools: List<PhoneTool> = allTools.map { RecordingTool(it) }
     private val mcp = PhoneMcp(tools = { usableTools() }, version = BuildConfig.VERSION_NAME)
 
@@ -73,12 +74,12 @@ internal class PhoneToolsCoordinator(
     }
 
     fun setPhoneTools(on: Boolean) {
-        val next = (currentPrefs ?: Prefs()).copy(phoneTools = on)
+        val next = (currentPrefs ?: Prefs()).copy(phoneToolsEnabled = on)
         applyPrefs(next, fromStore = false)
         pendingPhoneWrites++
         scope.launch {
             try {
-                runCatching { prefsStore.update { it.copy(phoneTools = on) } }
+                runCatching { prefsStore.update { it.copy(phoneToolsEnabled = on) } }
             } finally {
                 pendingPhoneWrites--
             }
@@ -89,7 +90,7 @@ internal class PhoneToolsCoordinator(
         if (allTools.none { it.name == name }) return
         val base = currentPrefs ?: Prefs()
         val next = base.copy(
-            phoneToolsOn = if (on) base.phoneToolsOn + name else base.phoneToolsOn - name,
+            phoneToolsOff = if (on) base.phoneToolsOff - name else base.phoneToolsOff + name,
         )
         applyPrefs(next, fromStore = false)
         pendingPhoneWrites++
@@ -97,7 +98,7 @@ internal class PhoneToolsCoordinator(
             try {
                 runCatching {
                     prefsStore.update {
-                        it.copy(phoneToolsOn = if (on) it.phoneToolsOn + name else it.phoneToolsOn - name)
+                        it.copy(phoneToolsOff = if (on) it.phoneToolsOff - name else it.phoneToolsOff + name)
                     }
                 }
             } finally {
@@ -115,7 +116,7 @@ internal class PhoneToolsCoordinator(
     private fun applyPrefs(prefs: Prefs, fromStore: Boolean) {
         val local = currentPrefs
         val effective = if (fromStore && pendingPhoneWrites > 0 && local != null) {
-            prefs.copy(phoneTools = local.phoneTools, phoneToolsOn = local.phoneToolsOn)
+            prefs.copy(phoneToolsEnabled = local.phoneToolsEnabled, phoneToolsOff = local.phoneToolsOff)
         } else {
             prefs
         }
@@ -128,9 +129,9 @@ internal class PhoneToolsCoordinator(
     }
 
     private fun usableNames(prefs: Prefs): Set<String> {
-        if (!prefs.phoneTools) return emptySet()
+        if (!prefs.phoneToolsEnabled) return emptySet()
         return allTools
-            .filter { it.name in prefs.phoneToolsOn && it.needs.all(::granted) }
+            .filter { it.name !in prefs.phoneToolsOff && it.needs.all(::granted) }
             .mapTo(HashSet()) { it.name }
     }
 
@@ -154,7 +155,7 @@ internal class PhoneToolsCoordinator(
             return
         }
         val usable = usableNames(prefs)
-        val wanted = prefs.phoneTools && usable.isNotEmpty() &&
+        val wanted = prefs.phoneToolsEnabled && usable.isNotEmpty() &&
             liveClient != null && liveDirectories.isNotEmpty()
         if (!wanted) {
             closeAllLinks()
@@ -204,14 +205,14 @@ internal class PhoneToolsCoordinator(
                 name = tool.name,
                 title = tool.title,
                 description = tool.description,
-                on = tool.name in prefs.phoneToolsOn,
+                on = tool.name !in prefs.phoneToolsOff,
                 needs = needs,
                 granted = needs.all(::granted),
                 lastReadAtMs = prefs.phoneToolReads[tool.name],
             )
         }
         return PhoneToolsState(
-            on = prefs.phoneTools,
+            on = prefs.phoneToolsEnabled,
             tools = rows,
             connectedLinks = 0,
             linkStatus = null,

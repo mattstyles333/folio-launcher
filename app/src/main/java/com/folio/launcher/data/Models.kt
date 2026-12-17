@@ -113,7 +113,7 @@ data class PhoneToolRow(
 
 /** Settings › OpenCode › Phone tools: the master switch, every tool, and the live sockets. */
 data class PhoneToolsState(
-    val on: Boolean = false,
+    val on: Boolean = true,
     val tools: List<PhoneToolRow> = emptyList(),
     val connectedLinks: Int = 0,
     /** "refused" (401/403), "unsupported" (404), or null. */
@@ -217,6 +217,6 @@ data class HomeUiState(
     val replyChips: List<String> = emptyList(),
     /** How many learned follow-up lines the phone keeps (Settings › Advanced). */
     val replyChipsKept: Int = 0,
-    /** Phone tools state: off and nothing attached by default. */
+    /** Phone tools state: on by default, nothing attached until a link is live. */
     val phoneTools: PhoneToolsState = PhoneToolsState(),
 )

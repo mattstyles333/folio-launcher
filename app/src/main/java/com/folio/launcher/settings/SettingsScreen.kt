@@ -118,6 +118,9 @@ fun SettingsScreen(
     onRequestPhonePermissions: (List<String>) -> Unit = {},
     /** Phone permissions Android will no longer ask for: the row opens App info instead. */
     phonePermissionsDeniedForGood: Set<String> = emptySet(),
+    /** Phone tools: the system page for usage access / notification access while either is missing. */
+    onOpenUsageAccess: () -> Unit = {},
+    onOpenNotificationAccess: () -> Unit = {},
     /** Settings › Updates: the switch, the status line and the three buttons (the updater's panel). */
     updatePanel: UpdatePanel = UpdatePanel(),
     onUpdateAutomatic: (Boolean) -> Unit = {},
@@ -312,9 +315,9 @@ fun SettingsScreen(
                             OpenCodeLink.Unreachable -> "Not answering. Tap to check."
                         },
                     ) { openCodeForm = true }
-                    // Phone tools live under OpenCode: off by default, and unreachable until it is set up.
+                    // Phone tools live under OpenCode: on by default, and unreachable until it is set up.
                     val phone = state.phoneTools
-                    val phoneToolsOn = phone.tools.count { it.on && it.granted }
+                    val usableTools = phone.tools.count { it.on && it.granted }
                     SettingsRow(
                         "Phone tools",
                         when {
@@ -322,11 +325,11 @@ fun SettingsScreen(
                             !phone.on -> "Off"
                             phone.linkStatus == "refused" -> "On · OpenCode refused the connection"
                             phone.linkStatus == "unsupported" -> "On · this OpenCode has no phone tools yet"
-                            phoneToolsOn == 0 -> "On · no tool switched on"
+                            usableTools == 0 -> "On · no tool switched on"
                             phone.connectedLinks > 0 ->
-                                "On · $phoneToolsOn ${if (phoneToolsOn == 1) "tool" else "tools"} · " +
+                                "On · $usableTools ${if (usableTools == 1) "tool" else "tools"} · " +
                                     "${phone.connectedLinks} ${if (phone.connectedLinks == 1) "project" else "projects"} attached"
-                            else -> "On · $phoneToolsOn ${if (phoneToolsOn == 1) "tool" else "tools"} · not attached"
+                            else -> "On · $usableTools ${if (usableTools == 1) "tool" else "tools"} · not attached"
                         },
                         enabled = state.openCodeLink != OpenCodeLink.NotSet,
                     ) {
@@ -424,6 +427,8 @@ fun SettingsScreen(
                 onSetPhoneTools = onSetPhoneTools,
                 onSetPhoneTool = onSetPhoneTool,
                 onRequestPermissions = onRequestPhonePermissions,
+                onOpenUsageAccess = onOpenUsageAccess,
+                onOpenNotificationAccess = onOpenNotificationAccess,
                 onBackToSettings = { page = SettingsPage.Main },
             )
         }

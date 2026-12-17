@@ -313,6 +313,8 @@ class MainActivity : ComponentActivity() {
                                 phonePermissionLauncher.launch(permissions.toTypedArray())
                             },
                             phonePermissionsDeniedForGood = phonePermissionsDeniedForGood,
+                            onOpenUsageAccess = { viewModel.openAccess(AccessScreen.Usage) },
+                            onOpenNotificationAccess = { viewModel.openAccess(AccessScreen.Media) },
                             updatePanel = updatePanel,
                             onUpdateAutomatic = { app.updates.setAutomatic(it) },
                             onUpdateCheck = { app.updates.checkNow() },
