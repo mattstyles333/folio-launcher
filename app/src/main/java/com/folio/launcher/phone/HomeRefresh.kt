@@ -201,7 +201,8 @@ internal class HomeRefresh(
             if (newSession) {
                 val outcome = client.ask(folder, HomeRefreshRules.PROMPT, sessionId = sessionId)
                 when (outcome) {
-                    AskStart.Unauthorized -> openCode.noteUnauthorized()
+                    AskStart.Unauthorized ->
+                        noteUnauthorizedIfCurrent(client, stored.openCodeUrl, stored.openCodePassword)
                     // Nothing was created: clear the id so the next due check makes a fresh one.
                     AskStart.Unreachable, AskStart.NotSet, is AskStart.Refused -> clearSession(sessionId)
                     // A created session, an empty-session failure or an uncertain create keeps the
@@ -212,7 +213,8 @@ internal class HomeRefresh(
             } else {
                 val outcome = client.sendFollowUp(sessionId, HomeRefreshRules.PROMPT)
                 when (outcome) {
-                    AnswerOutcome.Unauthorized -> openCode.noteUnauthorized()
+                    AnswerOutcome.Unauthorized ->
+                        noteUnauthorizedIfCurrent(client, stored.openCodeUrl, stored.openCodePassword)
                     is AnswerOutcome.Gone, is AnswerOutcome.NotFound -> clearSession(sessionId)
                     else -> Unit
                 }
@@ -222,6 +224,16 @@ internal class HomeRefresh(
             throw e
         } catch (e: Exception) {
             // A throw is no answer: never a second POST in this pass, nothing shown.
+        }
+    }
+
+    /** The poll's 401 path, but only for the server pair this send was made to (as Ask does). */
+    private suspend fun noteUnauthorizedIfCurrent(client: OpenCodeClient, url: String, password: String) {
+        val latest = runCatching { prefsStore.data.first() }.getOrNull() ?: return
+        if (latest.openCodeUrl == url && latest.openCodePassword == password &&
+            client.serves(url, password)
+        ) {
+            openCode.noteUnauthorized()
         }
     }
 

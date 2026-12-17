@@ -269,8 +269,8 @@ client-MCP phone socket, the five writes and the home refresh.
   equal to or inside the home folder) are dropped at the one place rows enter the board, so they
   appear nowhere: not the board, rail, pass, "+N more", Since-you-left lines, needs-you buzz or
   Ask's project chips. The switch is Settings › OpenCode › Phone tools › "Agent dresses the home"
-  (on by default); with it off, phone tools off, `home_show` off or no folder, nothing is sent and
-  the folder is not attached.
+  (on by default); with it off, phone tools off or no folder, nothing is sent and the folder is not
+  attached, and with `home_show` off nothing is sent either.
 
 ### Ask with OpenCode chosen
 

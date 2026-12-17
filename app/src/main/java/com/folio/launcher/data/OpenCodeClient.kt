@@ -122,10 +122,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     internal var homeFolderPresent: Boolean? = null
         private set
 
-    /** Whether the default directory was attempted this link start (a failed read retries next start). */
-    @Volatile
-    private var homeFolderLookupTried = false
-
     /** Whether the folder's existence was checked this link start; an absent answer is kept until the next. */
     @Volatile
     private var homeFolderChecked = false
@@ -151,7 +147,6 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         rootsReady = false
         // A new link start checks the home folder's existence once again; the folder path itself
         // is still read once per client (a server change builds a new client).
-        homeFolderLookupTried = false
         homeFolderChecked = false
         homeFolderPresent = null
     }
@@ -166,8 +161,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      */
     internal suspend fun resolveHomeFolder(): HomeFolderState = withContext(Dispatchers.IO) {
         var folder = homeFolder
-        if (folder == null && !homeFolderLookupTried) {
-            homeFolderLookupTried = true
+        if (folder == null) {
+            // Not known yet: retry on later ticks until a directory lands, so the board filter
+            // never fails open for a whole link start after one failed or malformed read. Once
+            // known it is cached for this client.
             val (status, body) = wire.rawGet(LOCATION, MAX_BODY_BYTES)
                 ?: return@withContext HomeFolderState.Unknown
             if (status == 401) return@withContext HomeFolderState.Unauthorized
