@@ -278,7 +278,10 @@ internal class OpenCodeCoordinator(
             identity = prefs.openCodeUrl,
             readAtMs = readAtMs,
             style = prefs.resolvedHomeStyle(),
-            rail = board.sessions,
+            // What the photo would show now (brief f2b): a failed row already read is off the rail and a
+            // read row has lost its quote, so a cold start's first frame, drawn before prefs load,
+            // never shows either from disk.
+            rail = SessionRules.railShown(board.sessions, prefs.openCodeSeen),
             groups = groups,
         )
         val last = savedBoard
