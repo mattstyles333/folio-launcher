@@ -60,7 +60,7 @@ Connect your own OpenCode server in Settings → OpenCode. In Sessions style the
 
 The docket is a bottom sheet showing ASKS and LAST SAID. Answer questions, Deny, or hold to approve once (never "always"); send a follow-up, hold to stop a running session, or open it in OpenCode. A waiting ticket's simple question can be swiped, with 3 s Undo. When the last waiting or running session clears while the pass page is on screen, it shows "Service." once a day.
 
-Opagent reads only while it is on screen, and writes only on a press: five kinds of POST (form reply, permission reply, session create, prompt or follow-up, interrupt), each sent once and never retried. Detail: [docs/opencode.md](docs/opencode.md).
+Opagent reads only while it is on screen, and writes only on a press — five kinds of POST (form reply, permission reply, session create, prompt or follow-up, interrupt), each sent once and never retried — EXCEPT the home refresh (off in Settings › OpenCode › Phone tools; one word, `refresh`; at most 24 a day), which uses the session-create and prompt POSTs to let your own agent dress the home. Detail: [docs/opencode.md](docs/opencode.md).
 
 ## Safe mode
 

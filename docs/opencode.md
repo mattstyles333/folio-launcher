@@ -1,8 +1,9 @@
 # Opagent — OpenCode
 
-Opagent reads the owner's own OpenCode server and, on an explicit press, answers, steers or stops it.
+Opagent reads the owner's own OpenCode server and, on an explicit press, answers, steers or stops it —
+plus one automatic, capped one-word prompt that lets the owner's own agent dress the home.
 This is the whole edge: what is read, when the poll and SSE stream run, the board and its docket, the
-client-MCP phone socket, and the five writes.
+client-MCP phone socket, the five writes and the home refresh.
 
 ## Architecture
 
@@ -16,10 +17,12 @@ client-MCP phone socket, and the five writes.
   at most four running-insight reads on that same 3rd tick for both `todowrite` progress and live tool
   activity such as "running command" / "editing files" / "thinking"; `/api/event` SSE wakeups while on
   screen with automatic poll fallback; Basic auth; 4 s connect / 5 s read; plus a peek's three GETs —
-  and exactly five POSTs: `form/<id>/reply`, `permission/<id>/reply`, `/api/session` (create),
+  and five POST endpoint uses: `form/<id>/reply`, `permission/<id>/reply`, `/api/session` (create),
   `/api/session/<id>/prompt` (Ask's first prompt or docket follow-up), and `/api/session/<id>/interrupt`
   (hold-to-stop on a running docket), each sent once, never retried; a lost create reply is settled by
-  one `GET /api/session/<id>` and the client-made ids, and no second POST), `data/SessionBoard.kt` (pure:
+  one `GET /api/session/<id>` and the client-made ids, and no second POST; the create and prompt POSTs
+  are also sent without a press by the home refresh, capped and switchable below — plus the quiet
+  `GET /api/location` reads for the home folder), `data/SessionBoard.kt` (pure:
   rules 1–9, the summary line, and the projects Ask offers), `data/SessionPeekData.kt` (pure: the peek's
   types, the text shaping, and the answer's building and checking), `home/SessionRail.kt` (the Pulse Rail
   where the quote sits), `home/SessionPeek.kt` and `home/SessionPeekParts.kt` (the docket: the sheet in
@@ -97,9 +100,11 @@ client-MCP phone socket, and the five writes.
   most two quiet GETs of the newest assistant message (`?type=assistant&limit=1&order=desc`), each
   cached once per root id and finish time as a line or nothing (a failed read is retried on at most
   two later passes, then cached as nothing); nothing at all until both are set. The only paths sent
-  are the picked project's directory in the session create, alongside Opagent's own client-made id,
-  and — while phone tools are on — each attached project directory in its client-MCP socket's
-  `location[directory]` query.
+  are the picked project's directory in the session create (or, for the home refresh, the home
+  folder), alongside Opagent's own client-made id, and — while phone tools are on — each attached
+  project directory and the home folder when its refresh is on in its client-MCP socket's
+  `location[directory]` query, plus the two quiet `GET /api/location` reads that find and check the
+  home folder, retried at most once a minute while either answer is unknown.
 - GETs per tick, on top of the two every tick already costs:
 
   | Tick | GETs |
@@ -110,13 +115,16 @@ client-MCP phone socket, and the five writes.
 
   Parent-edge lookups (at most 8 GETs) and an ask's one timestamp GET ride the same gate; at most
   four requests are in flight at once.
-- The writes are exactly five POSTs, each sent once, never retried: a form reply (`answer`), a
+- The writes are five POST endpoint uses, each sent once, never retried: a form reply (`answer`), a
   permission reply (`decision` of once or reject — never "always"), a session create, a prompt
-  (Ask's first prompt or a docket follow-up), and an interrupt (hold-to-stop). A form reply or
-  permission decision is sent only after re-reading that session's asks and only if the same form
-  or request id and shown-content fingerprint still match; a tap on approve alone sends nothing.
-  A docket follow-up or hold-to-stop sends directly once the same card is still open and the same
-  server pair is still saved; one answer at a time app-wide.
+  (Ask's first prompt or a docket follow-up), and an interrupt (hold-to-stop). Every one of them is
+  on a press EXCEPT the home refresh: the session-create and prompt POSTs are also sent without a
+  press by "The agent dresses the home" below, which is off its own switch in Settings › OpenCode ›
+  Phone tools, sends only the one word `refresh`, and is capped at 24 a day and one in flight. A
+  form reply or permission decision is sent only after re-reading that session's asks and only if
+  the same form or request id and shown-content fingerprint still match; a tap on approve alone
+  sends nothing. A docket follow-up or hold-to-stop sends directly once the same card is still open
+  and the same server pair is still saved; one answer at a time app-wide.
 - Swipe-to-answer on the pass is that same form-reply POST: a simple single-question waiting form
   (Yes/No Boolean or one closed-choice Text field, no custom text, answerable, not frozen) can be
   swiped right for the primary answer or left for No; it waits 3 s behind "Sending “<label>”… ·
@@ -167,8 +175,10 @@ client-MCP phone socket, and the five writes.
   directory. Leaving the screen, a link failure, a 401, a server or pair change, switching the
   master off or switching off the last usable tool closes every socket and stops reconnecting.
 - One socket per recent project directory, four at most (`SessionBoard.projects`: unarchived roots
-  newest first, one per directory, worktrees and `/tmp/` skipped). A client-MCP server attached under
-  a directory is visible only to sessions in that directory, so a session in another directory would
+  newest first, one per directory, worktrees and `/tmp/` skipped). When the home refresh is on and
+  the home folder exists, that folder is attached first in addition to the recent projects, so five
+  sockets at most (the home folder plus four projects). A client-MCP server attached under a
+  directory is visible only to sessions in that directory, so a session in another directory would
   not see the phone.
 - Failures and server closes reconnect on the poll's back-off ladder (5 → 10 → 20 → 40 → 60 s; a
   socket that stayed up 30 s or more resets it). HTTP 401/403 (`refused`) and 404 (`unsupported`)
@@ -235,6 +245,42 @@ client-MCP phone socket, and the five writes.
   and one quote, loaded synchronously at start so the next unlock draws them at once; expired
   lines drop off by themselves. A line dismissed on the home cannot be re-sent for 24 hours (its
   same id stays dismissed). Line text, detail and action never reach logs, telemetry or prefs.
+
+### The agent dresses the home
+
+- The owner's own agent lives in the folder `<server default directory>/opagent-home` (found by one
+  quiet `GET /api/location` per client; its existence is checked once per link start with a second
+  `GET /api/location?location[directory]=…` — a 200 naming the folder means present, a 404 absent
+  (kept until the next link start), any other status unknown; while unknown each read retries at
+  most once a minute, and the read runs concurrently with the board tick's own reads and never
+  delays them, shown in Settings until the next link start). Whenever Opagent is on screen with a
+  live link,
+  phone tools on, `home_show` usable, the refresh switch on and that folder present, the folder's
+  client-MCP socket is attached first so the agent can reach the phone's tools.
+- Each time a board read lands while on screen, and that folder's socket is connected right now,
+  the phone checks the pure `HomeRefreshRules.due`: nothing running, fewer than 24 refreshes sent
+  today (local day), and the last sent at least 30 minutes ago — across a local-day change and a
+  clock set back too (a stored send time more than 24 hours ahead of now is treated as never sent).
+  A refresh counts as running from the send until `home_show` stores a newer line or three minutes
+  pass, judged by elapsed time so a day change cannot skip it; one in-flight guard prevents two at
+  once, and no failed or uncertain send is retried in the same pass. Its prompt is exactly the
+  single word `refresh` — no phone data goes in it; the agent reads the phone through the tools and
+  answers with `home_show`.
+- A new session for each refresh: every refresh creates a session in the home folder and sends it
+  the one prompt (`ask`: create + first prompt); no session id is stored or followed up on.
+  Counters are persisted before the request is sent; a 401 follows the usual refused-password path.
+  Session ids and the folder path are never logged; telemetry carries only a name and a
+  result/status. The home agent's sessions (directory equal to or inside the home folder) are
+  dropped at intake in the board tick, before any probe, to-do or said-line read is chosen, and
+  remembered on the client so later ticks drop them without any GET; they appear nowhere: not the
+  board, rail, pass, "+N more", Since-you-left lines, needs-you buzz or Ask's project chips. The
+  server is expected to archive the home agent's finished sessions (the folder's `archive-old.sh`
+  on a 10-minute automation), because unarchived ones occupy rows of the 40-row roots read before
+  the phone skips them. Without that housekeeping, up to 24 a day would push real sessions out of
+  the list. The
+  switch is Settings › OpenCode › Phone tools › "Agent dresses the home"
+  (on by default); with it off, phone tools off or no folder, nothing is sent and the folder is not
+  attached, and with `home_show` off nothing is sent either.
 
 ### Ask with OpenCode chosen
 

@@ -1,16 +1,25 @@
 package com.folio.launcher.data
 
+import android.os.SystemClock
 import com.folio.launcher.telemetry.Telemetry
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.WebSocket
@@ -111,6 +120,51 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** True once a roots list has landed since [startSchedule]: no board from a list that hasn't. */
     internal var rootsReady = false
 
+    /** The home agent's folder (`<server default directory>/opagent-home`), read once per client. */
+    @Volatile
+    internal var homeFolder: String? = null
+        private set
+
+    /** Whether [homeFolder] exists on the server, checked once per link start; null until checked. */
+    @Volatile
+    internal var homeFolderPresent: Boolean? = null
+        private set
+
+    /** Whether the folder's existence was checked this link start; an absent answer is kept until the next. */
+    @Volatile
+    private var homeFolderChecked = false
+
+    /** Last location read attempts (elapsedRealtime), so an unknown retries at most once a minute. */
+    @Volatile
+    private var lastBaseLocationAttemptMs = Long.MIN_VALUE
+
+    @Volatile
+    private var lastFolderCheckAttemptMs = Long.MIN_VALUE
+
+    /** True while a background location read is in flight, so ticks never start a second one. */
+    private val homeCheckRunning = AtomicBoolean(false)
+
+    /**
+     * Client-owned scope for the quiet location read: it never holds up a board tick, and a stray
+     * throw is swallowed here (nothing logged) so it can never crash the launcher.
+     */
+    private val homeScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+    )
+
+    /**
+     * The one read gate shared by a board tick and the quiet location read, so the server never
+     * sees more than [MAX_IN_FLIGHT] requests from this client at once.
+     */
+    internal val readGate = Semaphore(MAX_IN_FLIGHT)
+
+    /**
+     * Ids of the home agent's sessions (directory equal to or inside [homeFolder]) seen on this
+     * client: kept across ticks so non-roots ticks drop them without a parent-edge GET. Bounded,
+     * oldest first, to the home ids still seen in the tick's inputs or referenced as a parent.
+     */
+    internal val homeSessionIds = LinkedHashSet<String>()
+
     /** The last read's outcome, so a failure is reported when the link changes into it, not per tick. */
     @Volatile
     private var lastLink: OpenCodeLink? = null
@@ -130,6 +184,122 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         rootsDue = true
         probesDue = true
         rootsReady = false
+        // A new link start checks the home folder's existence once again; the folder path itself
+        // is still read once per client (a server change builds a new client).
+        homeFolderChecked = false
+        homeFolderPresent = null
+    }
+
+    /**
+     * Starts the quiet home-folder location read in the client's own scope when one is due and
+     * none is already running: it is never awaited before a board tick returns, and it takes a
+     * permit from [readGate] so it never pushes the client past four requests in flight. At most
+     * one read attempt per minute while the folder or its presence is unknown.
+     */
+    internal fun requestHomeFolderCheck() {
+        if (homeFolderChecked) return
+        val folder = homeFolder
+        val now = SystemClock.elapsedRealtime()
+        val due = if (folder == null) {
+            val last = lastBaseLocationAttemptMs
+            last == Long.MIN_VALUE || now - last >= LOCATION_RETRY_MS
+        } else {
+            val last = lastFolderCheckAttemptMs
+            last == Long.MIN_VALUE || now - last >= LOCATION_RETRY_MS
+        }
+        if (!due || !homeCheckRunning.compareAndSet(false, true)) return
+        homeScope.launch {
+            try {
+                resolveHomeFolder()
+            } finally {
+                homeCheckRunning.set(false)
+            }
+        }
+    }
+
+    /**
+     * Finds the home agent's folder on this server and checks it exists, both quiet (never writes
+     * the board tick's `lastFail`, caches or link state, never a link failure): `GET /api/location`
+     * once per client for the server's default directory, then
+     * `GET /api/location?location[directory]=<folder>` once per link start. Only a 200 whose
+     * `directory` is the folder means present, only a 404 means absent (kept until the next
+     * [startSchedule]); any other status or a failed read is unknown and retries after
+     * [LOCATION_RETRY_MS].
+     */
+    private suspend fun resolveHomeFolder(): HomeFolderState = withContext(Dispatchers.IO) {
+        var folder = homeFolder
+        if (folder == null) {
+            val now = SystemClock.elapsedRealtime()
+            val last = lastBaseLocationAttemptMs
+            if (last != Long.MIN_VALUE && now - last < LOCATION_RETRY_MS) {
+                return@withContext HomeFolderState.Unknown
+            }
+            lastBaseLocationAttemptMs = now
+            val (status, body) = readGate.withPermit { wire.rawGet(LOCATION, MAX_BODY_BYTES) }
+                ?: return@withContext HomeFolderState.Unknown
+            if (status == 200 && body != null) {
+                val dir = parseLocationDirectory(body)
+                if (!dir.isNullOrEmpty()) {
+                    val found = homeFolderOf(dir)
+                    if (found != null) {
+                        folder = found
+                        homeFolder = found
+                    }
+                }
+            }
+        }
+        folder = folder ?: return@withContext HomeFolderState.Unknown
+        if (homeFolderChecked) {
+            return@withContext when (homeFolderPresent) {
+                true -> HomeFolderState.Present(folder)
+                false -> HomeFolderState.Absent(folder)
+                null -> HomeFolderState.Unknown
+            }
+        }
+        val now = SystemClock.elapsedRealtime()
+        val last = lastFolderCheckAttemptMs
+        if (last != Long.MIN_VALUE && now - last < LOCATION_RETRY_MS) {
+            return@withContext HomeFolderState.Unknown
+        }
+        lastFolderCheckAttemptMs = now
+        val query = LOCATION + "?location%5Bdirectory%5D=" +
+            java.net.URLEncoder.encode(folder, "UTF-8")
+        val (status, body) = readGate.withPermit { wire.rawGet(query, MAX_BODY_BYTES) }
+            ?: return@withContext HomeFolderState.Unknown
+        return@withContext when {
+            status == 200 -> {
+                val got = body?.let { parseLocationDirectory(it) }
+                if (got != null && sameDirectory(got, folder)) {
+                    homeFolderPresent = true
+                    homeFolderChecked = true
+                    HomeFolderState.Present(folder)
+                } else {
+                    // A 200 that does not name the folder is unknown, never present.
+                    HomeFolderState.Unknown
+                }
+            }
+            status == 404 -> {
+                homeFolderPresent = false
+                homeFolderChecked = true
+                HomeFolderState.Absent(folder)
+            }
+            // Any other status (including 201, 401 and other 4xx) is unknown: retry in a minute.
+            else -> HomeFolderState.Unknown
+        }
+    }
+
+    private fun parseLocationDirectory(body: String): String? {
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject
+            ?: return null
+        val element = root["directory"] as? JsonPrimitive ?: return null
+        if (!element.isString) return null
+        return element.content.trim()
+    }
+
+    private fun homeFolderOf(directory: String): String? {
+        val base = normalizeDirectory(directory)
+        if (base.isEmpty()) return null
+        return if (base == "/") "/opagent-home" else "$base/opagent-home"
     }
 
     /**
@@ -633,10 +803,46 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** A read or a parse that didn't land. */
     internal class ReadFailure : Exception()
 
+    internal sealed interface HomeFolderState {
+        data class Present(val folder: String) : HomeFolderState
+        data class Absent(val folder: String) : HomeFolderState
+        data object Unknown : HomeFolderState
+    }
+
     companion object {
         internal const val RUNNING = "running"
+
+        /** How often an unknown home folder read may retry: at most once a minute. */
+        internal const val LOCATION_RETRY_MS = 60L * 1000
+
+        /** Whether two directory paths are the same on normalised absolute paths. */
+        internal fun sameDirectory(a: String, b: String): Boolean =
+            normalizeDirectory(a) == normalizeDirectory(b)
+
+        /**
+         * True when [path] is [folder] itself or inside it after a `/`, on normalised absolute
+         * paths; false when [folder] is null. A sibling like `.../opagent-home2` is not inside.
+         */
+        internal fun inDirectory(path: String, folder: String?): Boolean {
+            if (folder == null) return false
+            val p = normalizeDirectory(path)
+            val f = normalizeDirectory(folder)
+            if (p.isEmpty() || f.isEmpty()) return false
+            return p == f || p.startsWith("$f/")
+        }
+
+        /** A directory path normalised: trimmed, duplicate and trailing slashes removed. */
+        internal fun normalizeDirectory(path: String): String {
+            val trimmed = path.trim()
+            if (trimmed.isEmpty()) return ""
+            val absolute = trimmed.startsWith("/")
+            val parts = trimmed.split('/').filter { it.isNotEmpty() && it != "." }
+            if (parts.isEmpty()) return if (absolute) "/" else ""
+            return (if (absolute) "/" else "") + parts.joinToString("/")
+        }
         internal const val PARENT_GETS_MAX = 8
         internal const val PARENT_CACHE_MAX = 400
+        internal const val HOME_IDS_MAX = 64
         internal const val MAX_IN_FLIGHT = 4
         internal const val MAX_BODY_BYTES = 1_048_576
 
@@ -652,6 +858,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val SESSION = "/api/session"
         internal const val ACTIVE = "/api/session/active"
         internal const val JOBS = "/api/experimental/job"
+        private const val LOCATION = "/api/location"
         private const val EVENTS = "/api/event"
 
         /** Verified live 2026-11-30: the newest assistant message, reasoning and tool parts included. */
