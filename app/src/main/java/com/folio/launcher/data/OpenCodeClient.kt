@@ -6,6 +6,7 @@ import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -143,8 +144,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** True while a background location read is in flight, so ticks never start a second one. */
     private val homeCheckRunning = AtomicBoolean(false)
 
-    /** Client-owned scope for the quiet location read: it never holds up a board tick. */
-    private val homeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /**
+     * Client-owned scope for the quiet location read: it never holds up a board tick, and a stray
+     * throw is swallowed here (nothing logged) so it can never crash the launcher.
+     */
+    private val homeScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+    )
 
     /**
      * The one read gate shared by a board tick and the quiet location read, so the server never
@@ -154,9 +160,10 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
 
     /**
      * Ids of the home agent's sessions (directory equal to or inside [homeFolder]) seen on this
-     * client: kept across ticks so non-roots ticks drop them without a parent-edge GET.
+     * client: kept across ticks so non-roots ticks drop them without a parent-edge GET. Bounded,
+     * oldest first, to the home ids still seen in the tick's inputs or referenced as a parent.
      */
-    internal val homeSessionIds = HashSet<String>()
+    internal val homeSessionIds = LinkedHashSet<String>()
 
     /** The last read's outcome, so a failure is reported when the link changes into it, not per tick. */
     @Volatile
@@ -835,6 +842,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         }
         internal const val PARENT_GETS_MAX = 8
         internal const val PARENT_CACHE_MAX = 400
+        internal const val HOME_IDS_MAX = 64
         internal const val MAX_IN_FLIGHT = 4
         internal const val MAX_BODY_BYTES = 1_048_576
 

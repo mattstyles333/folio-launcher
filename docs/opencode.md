@@ -274,6 +274,10 @@ client-MCP phone socket, the five writes and the home refresh.
   dropped at intake in the board tick, before any probe, to-do or said-line read is chosen, and
   remembered on the client so later ticks drop them without any GET; they appear nowhere: not the
   board, rail, pass, "+N more", Since-you-left lines, needs-you buzz or Ask's project chips. The
+  server is expected to archive the home agent's finished sessions (the folder's `archive-old.sh`
+  on a 10-minute automation), because unarchived ones occupy rows of the 40-row roots read before
+  the phone skips them. Without that housekeeping, up to 24 a day would push real sessions out of
+  the list. The
   switch is Settings › OpenCode › Phone tools › "Agent dresses the home"
   (on by default); with it off, phone tools off or no folder, nothing is sent and the folder is not
   attached, and with `home_show` off nothing is sent either.
