@@ -120,6 +120,15 @@ data class PhoneToolsState(
     val linkStatus: String? = null,
 )
 
+/** Settings › OpenCode › Phone tools: the agent-dressed home switch, folder check and sends today. */
+data class HomeRefreshState(
+    val on: Boolean = true,
+    /** null = not checked yet or couldn't read; true/false once the folder was checked. */
+    val folderPresent: Boolean? = null,
+    val sentToday: Int = 0,
+    val lastSentAtMs: Long? = null,
+)
+
 /** What kind of agent-set line a [HomeLine] is, for the home's own styling. */
 enum class HomeLineKind { Nudge, Quote, Session, Weather, Info }
 
@@ -235,4 +244,6 @@ data class HomeUiState(
     val homeLines: List<HomeLine> = emptyList(),
     /** The first live agent-set quote, drawn in the quote's place; null when none. */
     val agentQuote: HomeLine? = null,
+    /** Settings › OpenCode › Phone tools: the agent-dressed home switch and today's sends. */
+    val homeRefresh: HomeRefreshState = HomeRefreshState(),
 )

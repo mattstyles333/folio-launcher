@@ -11,8 +11,9 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
   change is seen on the owner's phone after release; say "not seen on a device" in reports until then.
 - **Do not add** (full list and reasons: `docs/do-not-add.md`): car surfaces, widget host, icon packs,
   news/feed, accounts, ads, a microphone, network beyond Bing, GitHub releases and OpenCode.
-- **OpenCode is the only server Opagent writes to**, and only on a press: plain-https GETs (plus `/api/event` SSE while on screen) plus exactly five POSTs
-  (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`, `/api/session/<id>/interrupt`), each sent once, never retried;
+- **OpenCode is the only server Opagent writes to.** Every write is on a press — plain-https GETs (plus `/api/event` SSE while on screen) plus exactly five POSTs
+  (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`, `/api/session/<id>/interrupt`), each sent once, never retried —
+  EXCEPT the home refresh (off switch in Settings › OpenCode › Phone tools; one word, `refresh`; at most 24 a day);
   plus the client-MCP WebSocket (`/api/experimental/client-mcp`) for phone tools, on by default, only while on screen, answering only the tools the owner left on.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
 - **Nothing of a session's content is logged.** No titles, text, prompts or URLs; telemetry carries names, codes and statuses only.

@@ -35,6 +35,12 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
     val parents = HashMap<String, String?>()
     val gate = Semaphore(MAX_IN_FLIGHT)
 
+    // Find (once per client) and check (once per link start) the home agent's folder. Quiet:
+    // a failed or refused read never changes this tick's link outcome; the board's own reads
+    // answer that. The folder is passed to [SessionRules.board] so the home agent's sessions
+    // are dropped at the one place rows enter the board.
+    resolveHomeFolder()
+
     // Contract §3: the active map and the jobs on every tick. They come first because their ids
     // say whether this tick also needs the roots list.
     val (activeBody, jobDtos) = coroutineScope {
@@ -293,6 +299,7 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         activities = activities,
         seen = seen,
         saidLines = saidLines,
+        excludeDirectory = homeFolder,
     )
     return SessionFetch(
         OpenCodeLink.Ok,

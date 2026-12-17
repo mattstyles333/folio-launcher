@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.WebSocket
@@ -111,6 +112,24 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** True once a roots list has landed since [startSchedule]: no board from a list that hasn't. */
     internal var rootsReady = false
 
+    /** The home agent's folder (`<server default directory>/opagent-home`), read once per client. */
+    @Volatile
+    internal var homeFolder: String? = null
+        private set
+
+    /** Whether [homeFolder] exists on the server, checked once per link start; null until checked. */
+    @Volatile
+    internal var homeFolderPresent: Boolean? = null
+        private set
+
+    /** Whether the default directory was attempted this link start (a failed read retries next start). */
+    @Volatile
+    private var homeFolderLookupTried = false
+
+    /** Whether the folder's existence was checked this link start; an absent answer is kept until the next. */
+    @Volatile
+    private var homeFolderChecked = false
+
     /** The last read's outcome, so a failure is reported when the link changes into it, not per tick. */
     @Volatile
     private var lastLink: OpenCodeLink? = null
@@ -130,6 +149,78 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         rootsDue = true
         probesDue = true
         rootsReady = false
+        // A new link start checks the home folder's existence once again; the folder path itself
+        // is still read once per client (a server change builds a new client).
+        homeFolderLookupTried = false
+        homeFolderChecked = false
+        homeFolderPresent = null
+    }
+
+    /**
+     * Finds the home agent's folder on this server and checks it exists, both quiet (never writes
+     * the board tick's `lastFail`, caches or link state): `GET /api/location` once per client for
+     * the server's default directory, then `GET /api/location?location[directory]=<folder>` once
+     * per link start — a 200 whose `directory` is the folder means present, a 4xx means absent
+     * (kept until the next [startSchedule]). A failed read is [HomeFolderState.Unknown], never a
+     * link failure.
+     */
+    internal suspend fun resolveHomeFolder(): HomeFolderState = withContext(Dispatchers.IO) {
+        var folder = homeFolder
+        if (folder == null && !homeFolderLookupTried) {
+            homeFolderLookupTried = true
+            val (status, body) = wire.rawGet(LOCATION, MAX_BODY_BYTES)
+                ?: return@withContext HomeFolderState.Unknown
+            if (status == 401) return@withContext HomeFolderState.Unauthorized
+            if (status in 200..299 && body != null) {
+                val dir = parseLocationDirectory(body)
+                if (!dir.isNullOrEmpty()) {
+                    folder = homeFolderOf(dir)
+                    homeFolder = folder
+                }
+            }
+        }
+        folder = folder ?: return@withContext HomeFolderState.Unknown
+        if (homeFolderChecked) {
+            return@withContext when (homeFolderPresent) {
+                true -> HomeFolderState.Present(folder)
+                false -> HomeFolderState.Absent(folder)
+                null -> HomeFolderState.Unknown
+            }
+        }
+        val query = LOCATION + "?location%5Bdirectory%5D=" +
+            java.net.URLEncoder.encode(folder, "UTF-8")
+        val (status, body) = wire.rawGet(query, MAX_BODY_BYTES)
+            ?: return@withContext HomeFolderState.Unknown
+        return@withContext when {
+            status == 401 -> HomeFolderState.Unauthorized
+            status in 200..299 -> {
+                val got = body?.let { parseLocationDirectory(it) }
+                val present = got != null && sameDirectory(got, folder)
+                homeFolderPresent = present
+                homeFolderChecked = true
+                if (present) HomeFolderState.Present(folder) else HomeFolderState.Absent(folder)
+            }
+            status in 400..499 -> {
+                homeFolderPresent = false
+                homeFolderChecked = true
+                HomeFolderState.Absent(folder)
+            }
+            else -> HomeFolderState.Unknown
+        }
+    }
+
+    private fun parseLocationDirectory(body: String): String? {
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject
+            ?: return null
+        val element = root["directory"] as? JsonPrimitive ?: return null
+        if (!element.isString) return null
+        return element.content.trim()
+    }
+
+    private fun homeFolderOf(directory: String): String? {
+        val base = normalizeDirectory(directory)
+        if (base.isEmpty()) return null
+        return if (base == "/") "/opagent-home" else "$base/opagent-home"
     }
 
     /**
@@ -471,13 +562,12 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
      * `GET /api/session/<id>`, never a second POST. The default agent and model are the server's.
      * Nothing typed goes anywhere but the prompt body.
      */
-    suspend fun ask(project: String, text: String): AskStart = withContext(Dispatchers.IO) {
+    suspend fun ask(project: String, text: String, sessionId: String = newId("ses")): AskStart = withContext(Dispatchers.IO) {
         val directory = project.trim()
         val prompt = text.trim()
         if (base.isEmpty() || password.isEmpty() || directory.isEmpty() || prompt.isEmpty()) {
             return@withContext AskStart.NotSet
         }
-        val sessionId = newId("ses")
         // null: the create's fate is unknown (reply lost, or a gateway answered for the server),
         // so the id decides it with one GET — never a second POST (brief folio-9c note 4).
         val created: Boolean? = when (val reply = post(SESSION, createBody(sessionId, directory))) {
@@ -601,6 +691,9 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     private fun newId(prefix: String): String =
         prefix + "_" + java.util.UUID.randomUUID().toString().replace("-", "")
 
+    /** A client-made session id, for callers that persist it before asking ([ask]). */
+    internal fun newSessionId(): String = newId("ses")
+
     private suspend fun post(path: String, body: String): WirePost = wire.post(path, body)
 
     internal suspend fun get(path: String, label: String, maxBytes: Int = MAX_BODY_BYTES): WireReply =
@@ -633,8 +726,29 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
     /** A read or a parse that didn't land. */
     internal class ReadFailure : Exception()
 
+    internal sealed interface HomeFolderState {
+        data class Present(val folder: String) : HomeFolderState
+        data class Absent(val folder: String) : HomeFolderState
+        data object Unauthorized : HomeFolderState
+        data object Unknown : HomeFolderState
+    }
+
     companion object {
         internal const val RUNNING = "running"
+
+        /** Whether two directory paths are the same on normalised absolute paths. */
+        internal fun sameDirectory(a: String, b: String): Boolean =
+            normalizeDirectory(a) == normalizeDirectory(b)
+
+        /** A directory path normalised: trimmed, duplicate and trailing slashes removed. */
+        internal fun normalizeDirectory(path: String): String {
+            val trimmed = path.trim()
+            if (trimmed.isEmpty()) return ""
+            val absolute = trimmed.startsWith("/")
+            val parts = trimmed.split('/').filter { it.isNotEmpty() && it != "." }
+            if (parts.isEmpty()) return if (absolute) "/" else ""
+            return (if (absolute) "/" else "") + parts.joinToString("/")
+        }
         internal const val PARENT_GETS_MAX = 8
         internal const val PARENT_CACHE_MAX = 400
         internal const val MAX_IN_FLIGHT = 4
@@ -652,6 +766,7 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
         private const val SESSION = "/api/session"
         internal const val ACTIVE = "/api/session/active"
         internal const val JOBS = "/api/experimental/job"
+        private const val LOCATION = "/api/location"
         private const val EVENTS = "/api/event"
 
         /** Verified live 2026-11-30: the newest assistant message, reasoning and tool parts included. */

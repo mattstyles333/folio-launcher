@@ -22,6 +22,7 @@ import com.folio.launcher.data.DocketCoordinator
 import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.HomeLine
 import com.folio.launcher.data.HomeLineKind
+import com.folio.launcher.data.HomeRefreshState
 import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
@@ -59,6 +60,7 @@ import com.folio.launcher.data.UsageData
 import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
+import com.folio.launcher.phone.HomeRefresh
 import com.folio.launcher.phone.PhoneToolsCoordinator
 import com.folio.launcher.phone.Tidbit
 import com.folio.launcher.phone.TidbitKind
@@ -161,7 +163,10 @@ class HomeViewModel(
         closePeek = { docket.closePeek() },
         noteBuzz = { docket.noteBuzz(it) },
         syncPeekHeader = { docket.syncPeekHeader(it) },
-        onLinkLive = { client, directories -> phone.linkLive(client, directories) },
+        onLinkLive = { client, directories ->
+            phone.linkLive(client, directories)
+            homeRefresh.onBoardRead(client)
+        },
         onLinkDown = { phone.linkDown() },
     )
 
@@ -170,6 +175,14 @@ class HomeViewModel(
         scope = viewModelScope,
         prefsStore = prefsStore,
         passHeld = { extra.value.passHeld },
+    )
+
+    private val homeRefresh = HomeRefresh(
+        scope = viewModelScope,
+        prefsStore = prefsStore,
+        tidbitsStore = tidbitsStore,
+        openCode = openCode,
+        phone = phone,
     )
 
     private val docket: DocketCoordinator = DocketCoordinator(
@@ -232,7 +245,8 @@ class HomeViewModel(
                 replyChipsStore.count,
                 phone.state,
                 tidbitsStore.state,
-            ) { chips, kept, phoneTools, tidbits -> HomeAux(chips, kept, phoneTools, tidbits) },
+                homeRefresh.state,
+            ) { chips, kept, phoneTools, tidbits, home -> HomeAux(chips, kept, phoneTools, tidbits, home) },
         ) { p, e, _, _, aux -> Triple(p, e, aux) },
     ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState, aux) ->
         buildState(prefs, usage, apps, visual, needsDnd, printState, extraState, aux)
@@ -248,6 +262,7 @@ class HomeViewModel(
         print.start()
         openCode.start()
         phone.start()
+        homeRefresh.start()
         search.start()
         appsRail.start()
         access.start()
@@ -438,6 +453,8 @@ class HomeViewModel(
     fun setPhoneTools(on: Boolean) = phone.setPhoneTools(on)
 
     fun setPhoneTool(name: String, on: Boolean) = phone.setPhoneTool(name, on)
+
+    fun setHomeRefresh(on: Boolean) = homeRefresh.setHomeRefresh(on)
 
     fun refreshPhonePermissions() = phone.refreshPermissions()
 
@@ -714,6 +731,7 @@ class HomeViewModel(
             phoneTools = aux.phoneTools,
             homeLines = homeLines,
             agentQuote = agentQuote,
+            homeRefresh = aux.homeRefresh,
         )
     }
 
@@ -722,6 +740,7 @@ class HomeViewModel(
         val kept: Int,
         val phoneTools: PhoneToolsState,
         val tidbits: TidbitsSnapshot,
+        val homeRefresh: HomeRefreshState,
     )
 
     private fun Tidbit.toHomeLine(): HomeLine = HomeLine(
