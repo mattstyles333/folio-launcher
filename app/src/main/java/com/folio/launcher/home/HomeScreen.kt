@@ -4,14 +4,11 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,15 +20,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -53,8 +54,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.folio.launcher.data.AiApps
@@ -78,6 +78,7 @@ import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeLine
 import com.folio.launcher.data.HomeLink
+import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OpenCodeLink
@@ -97,6 +98,7 @@ import com.folio.launcher.search.AskOverlay
 import com.folio.launcher.search.SearchOverlay
 import com.folio.launcher.ui.FrostScrim
 import com.folio.launcher.ui.FrostedGround
+import com.folio.launcher.ui.PassOrange
 import com.folio.launcher.ui.PrintInk
 import com.folio.launcher.ui.VoidBlack
 import com.folio.launcher.ui.rememberFrostedPrint
@@ -171,6 +173,8 @@ fun HomeScreen(
     onQuickAnswer: (BoardSession, QuickAnswer, Boolean) -> Unit = { _, _, _ -> },
     /** The peek card's drag down, a tap outside it, Back or Home. */
     onClosePeek: () -> Unit = {},
+    /** The settled page changed: false = the photograph (page 0), true = the pass (page 1). */
+    onPassPageShown: (Boolean) -> Unit = {},
     /**
      * Ask's Send with OpenCode chosen (brief folio-9b): the typed text, the picked project's
      * directory, the ticket the chips were drawn from, and this overlay instance's open token.
@@ -203,6 +207,12 @@ fun HomeScreen(
     // The sheet pulled off its rest, derived so a drag's frame never recomposes the home itself
     // (brief sh-2b item 6: the pass holds still while the sheet is open).
     val sheetOpen by remember { derivedStateOf { pull.px > 8f } }
+    // A value of 0 is the sheet at rest closed — never read per frame in composition; it flips
+    // only when a drag leaves or returns to 0. Paging is enabled only while this is true.
+    val sheetAtRest by remember { derivedStateOf { pull.px <= 0f } }
+    // Remove animations (and power saving) stills the pass: programmatic page changes are instant
+    // and the docket drops at once, exactly as the pass's own motion does.
+    val motion = rememberPassMotionAllowed()
     var searchOpen by remember { mutableStateOf(false) }
     var askOpen by remember { mutableStateOf(false) }
     /** The full board behind a "+N more" row (brief sh-2a). */
@@ -222,28 +232,68 @@ fun HomeScreen(
     val revealProgress = remember { Animatable(0f) }
     // Where the screen and the pass's own room sit in the root (brief folio-sil-1): the pass has no
     // full-screen gesture surface of its own, so its hold's finger is reported in its room's
-    // coordinates and brought back to the screen's for the wash's circle.
+    // coordinates and brought back to the screen's for the wash's circle. The room slides with
+    // page 1, so its origin is a plain holder: onGloballyPositioned fires every frame of a swipe
+    // and that must not recompose home.
     var screenInRoot by remember { mutableStateOf(Offset.Zero) }
-    var passRoomInRoot by remember { mutableStateOf(Offset.Zero) }
+    val passRoomInRoot = remember { RootOffset() }
     val appMenu = rememberAppMenuState()
 
-    // The Sessions home's one flag (brief ip-1): the pass while something needs you or runs, else the
-    // print. Print style never shows the pass, so the old style flag is gone: everything below that
-    // used to ask "is this Sessions style?" now asks what is actually on screen.
-    //
-    // The switch waits while a pull is in flight or the sheet is off its rest (brief ip-1f note 4):
-    // the pass's own pull detector is disposed by the fade, and a drag caught in it would never
-    // settle. The fade only runs at pull.px == 0, which only a settle writes, so every drag ends in
-    // one. A value of 0 is the sheet at rest closed — never read per frame in composition.
-    val sheetAtRest by remember { derivedStateOf { pull.px <= 0f } }
-    var shown by remember { mutableStateOf(state.showPass) }
-    LaunchedEffect(state.showPass, sheetAtRest) {
-        if (sheetAtRest) shown = state.showPass
+    // Brief b5: in Sessions style with OpenCode configured the home is two sideways pages — page 0
+    // the photograph, page 1 the pass. Print style or no OpenCode server is one page with no pager.
+    val twoPages = state.homeStyle == HomeStyle.Sessions && state.openCodeLink != OpenCodeLink.NotSet
+    // Bumped synchronously in ON_STOP: an unlock or return rebuilds the pager settled on its start
+    // page, so the first frame back is the photograph with no flash of the pass and no slide.
+    var homeStartEpoch by remember { mutableIntStateOf(0) }
+    val pagerState = if (twoPages) {
+        val initialPage = if (state.startOnPass) 1 else 0
+        // Plain remember, never rememberSaveable/rememberPagerState: the page must not survive
+        // process death, activity recreation or a Settings round trip (home starts on the
+        // photograph, or the refused-password pass), and ON_STOP bumps the epoch so a return from
+        // another app or an unlock starts settled on that start page.
+        remember(homeStartEpoch) {
+            PagerState(currentPage = initialPage, pageCount = { 2 })
+        }
+    } else {
+        null
     }
-    val showPass = shown
-    // Remove animations (and power saving) stills the pass: the switch between pass and print is an
-    // instant swap, and the docket drops at once, exactly as the pass's own motion does.
-    val motion = rememberPassMotionAllowed()
+    // The settled page drives everything that used to answer state.showPass. It changes only when a
+    // page settles, never per frame while swiping (PagerState.settledPage holds the page a scroll
+    // started from until the scroll ends); single-page mode is always page 0, never the pass.
+    val showPass by remember(pagerState) {
+        derivedStateOf { pagerState?.settledPage == 1 }
+    }
+    val passPageShown = rememberUpdatedState(onPassPageShown)
+    LaunchedEffect(showPass) { passPageShown.value(showPass) }
+
+    fun moveToPage(page: Int) {
+        val ps = pagerState ?: return
+        val still = motion.still
+        scope.launch {
+            if (still) ps.scrollToPage(page) else ps.animateScrollToPage(page)
+        }
+    }
+
+    // A refused password still needs to be seen: when it is learned (or the screen starts in it),
+    // the pass page is where its "refused the password" line lives.
+    LaunchedEffect(twoPages, state.startOnPass) {
+        val ps = pagerState ?: return@LaunchedEffect
+        if (!state.startOnPass || ps.settledPage == 1) return@LaunchedEffect
+        if (motion.still) ps.scrollToPage(1) else ps.animateScrollToPage(1)
+    }
+
+    // Unlock / return from another app: home is the start page on the first frame back, with no
+    // flash of the pass and no slide. The epoch bump happens synchronously in ON_STOP (not a posted
+    // coroutine), and the pager is rebuilt before the first frame is drawn.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, twoPages) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (twoPages && event == Lifecycle.Event.ON_STOP) homeStartEpoch += 1
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
     // The pass is on screen and nothing covers it. These are the same conditions SessionsHome's own
     // paused input uses, so the ticker and the pass always agree on whether the pass is live.
     val passStill = sheetOpen || state.peek != null || appMenu.shown != null || pinSlot >= 0
@@ -306,8 +356,9 @@ fun HomeScreen(
         pull.locked = false
         pull.showing = false
         pull.px = 0f
-        // Home is home: the peek card goes with everything else.
+        // Home is home: the peek card goes with everything else, and the photograph is the page.
         onClosePeek()
+        moveToPage(if (state.startOnPass) 1 else 0)
     }
 
     BoxWithConstraints(
@@ -434,39 +485,34 @@ fun HomeScreen(
             appMenu.open(app, anchor, shortcuts)
         }
 
-        // Home's own gestures on whatever surface the ground is: the print in Print style, the
-        // pass's panel in Sessions style (brief sh-3f note 2: the panel sat over them, so inside
-        // its bounds they were dead). On the pass a touch a child already took — a row, "+N more",
-        // the counts line — is not the ground's at all (brief sh-3g note B), so holding a ticket
-        // never cycles the ringer and tapping rows never counts toward Ask's triple tap.
+        // Home's own gestures on whatever surface the ground is: the print on page 0, the pass's
+        // panel on page 1 (brief sh-3f note 2: the panel sat over them, so inside its bounds they
+        // were dead). On the pass a touch a child already took — a row, "+N more", the counts line —
+        // is not the ground's at all (brief sh-3g note B), so holding a ticket never cycles the
+        // ringer and tapping rows never counts toward Ask's triple tap.
         //
         // [screenOffset] is where this surface sits on the screen (brief folio-sil-1): the pass's
         // room is not the screen, and its hold's finger is reported in its own room's coordinates.
+        // A null horizontal callback belongs to the Sessions pager (brief b5): the drag is left
+        // unconsumed so the pager follows the finger.
         fun groundGestures(
             requireUnconsumed: Boolean = false,
             screenOffset: () -> Offset = { Offset.Zero },
+            onSwipeLeft: (() -> Unit)?,
+            onSwipeRight: (() -> Unit)?,
+            allowNextPrint: Boolean,
         ): Modifier = Modifier
             .detectPrintSwipe(
                 enabled = gesturesEnabled,
-                onSwipeLeft = {
-                    if (pull.px < 8f) {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        onAskAi("")
-                    }
-                },
-                onSwipeRight = {
-                    if (pull.px < 8f) {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        onOpenGoogleSearch()
-                    }
-                },
+                onSwipeLeft = onSwipeLeft,
+                onSwipeRight = onSwipeRight,
             )
             .detectPrintTaps(
                 enabled = gesturesEnabled,
                 onDoubleTap = {
-                    // No print under the pass (brief ip-1): a double tap turns the next print only
-                    // while the photo is home, as Print style always does.
-                    if (!showPass && pull.px < 8f) {
+                    // No print on the pass page (brief b5): a double tap turns the next print only
+                    // on page 0, as Print style always does.
+                    if (allowNextPrint && !showPass && pull.px < 8f) {
                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                         onNextBing()
                     }
@@ -481,7 +527,8 @@ fun HomeScreen(
             )
 
         BackHandler(
-            enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing || pinSlot >= 0,
+            enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing ||
+                pinSlot >= 0 || (twoPages && showPass),
         ) {
             when {
                 // The board is the topmost thing home can show (brief sh-2a): Back closes it first.
@@ -499,6 +546,9 @@ fun HomeScreen(
                     query = ""
                 }
                 pull.locked -> animateSheetTo(peekSheetPx)
+                pull.showing -> collapse()
+                // After the overlays (and the sheet), Back on the pass page returns to the print.
+                twoPages && showPass -> moveToPage(0)
                 else -> collapse()
             }
         }
@@ -515,11 +565,33 @@ fun HomeScreen(
             enabled = !showPass && gesturesEnabled && !developing,
         )
         val namedLook = targetLook ?: look
-        // The one switch (brief ip-1): a 300 ms cross-fade of home's own content on both of its sides
-        // — the ground here under the scrim, and the clock slot with the pass or the rail below the
-        // gesture layer — or an instant swap under Remove animations. Nothing else is choreographed.
-        HomeSwitch(showPass = showPass, instant = motion.still) { pass ->
-            if (pass) {
+        // Brief b5: the photograph is the one ground under both pages (it does not slide). On the
+        // pass page the frosted print and pass scrim fade in with the pager's offset, read in draw
+        // (alpha on the layer, never composition) so a swipe never recomposes home.
+        WallpaperLayer(
+            photo = state.wallpaper,
+            mode = look,
+            accent = state.accent,
+            parallax = parallax,
+            reveal = targetLook?.let {
+                GradeReveal(
+                    origin = revealOrigin,
+                    progress = revealProgress.value,
+                    target = it,
+                )
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (twoPages && pagerState != null) {
+            val ps = pagerState
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val page = ps.currentPage + ps.currentPageOffsetFraction
+                        alpha = page.coerceIn(0f, 1f)
+                    },
+            ) {
                 // The pass's ground (brief fp-1): the day's print, frosted and dimmed, in the
                 // ringer's grade, so the pass carries the print's colour; VoidBlack lifting a touch
                 // at the top until the frost is made or when there is no print. One image and one
@@ -535,21 +607,6 @@ fun HomeScreen(
                 Canvas(Modifier.fillMaxSize()) {
                     drawRingerWash(origin = revealOrigin, progress = revealProgress.value)
                 }
-            } else {
-                WallpaperLayer(
-                    photo = state.wallpaper,
-                    mode = look,
-                    accent = state.accent,
-                    parallax = parallax,
-                    reveal = targetLook?.let {
-                        GradeReveal(
-                            origin = revealOrigin,
-                            progress = revealProgress.value,
-                            target = it,
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
         }
 
@@ -564,13 +621,14 @@ fun HomeScreen(
                 },
         )
 
-        // The print's gestures are pointer input only. Assistive tech gets the everyday ones as
-        // actions, on the gestures' own guards, while the print is home's to touch. The pass has no
-        // print to advance, so "Next print" isn't offered there (brief ip-1).
-        val printActions = if (gesturesEnabled && !pull.showing) {
+        // The print's and the pass's gestures are pointer input only. Assistive tech gets the
+        // everyday ones as actions, on the gestures' own guards, while that page is home's to
+        // touch. The pass has no print to advance, so "Next print" isn't offered there.
+        fun pageActions(includeNextPrint: Boolean): List<CustomAccessibilityAction> {
+            if (!gesturesEnabled || pull.showing) return emptyList()
             val center = Offset(constraints.maxWidth / 2f, constraints.maxHeight / 2f)
-            buildList {
-                if (!showPass) {
+            return buildList {
+                if (includeNextPrint) {
                     add(
                         CustomAccessibilityAction("Next print") {
                             if (pull.px < 8f) {
@@ -600,26 +658,20 @@ fun HomeScreen(
                     },
                 )
             }
-        } else {
-            emptyList()
         }
 
-        Box(
-            Modifier
-                .fillMaxSize()
-                .then(
-                    if (printActions.isEmpty()) {
-                        Modifier
-                    } else {
-                        Modifier.semantics {
-                            contentDescription = if (showPass) "Home" else "Print"
-                            customActions = printActions
-                        }
-                    },
-                )
-                .then(sheetDrag())
-                .then(groundGestures()),
-        )
+        val askBySwipe: () -> Unit = {
+            if (pull.px < 8f) {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onAskAi("")
+            }
+        }
+        val googleBySwipe: () -> Unit = {
+            if (pull.px < 8f) {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onOpenGoogleSearch()
+            }
+        }
 
         val hint = when {
             state.silentHint &&
@@ -646,73 +698,97 @@ fun HomeScreen(
         } else {
             state.quoteAuthor
         }
-        // The hint stacks under the clock: on the clock's own top anchor it covered the quote.
-        // This column is the whole screen's trunk while the pass is home (brief sh-2a): the clock,
-        // then the pass in the room the strip and dock leave. With the photo it is as it always was.
-        HomeSwitch(
-            showPass = showPass,
-            instant = motion.still,
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) { pass ->
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .then(if (pass) Modifier.fillMaxSize() else Modifier),
-            ) {
+        // Both pages draw their own clock: page 0's quote or Pulse Rail sits above it and page 1's
+        // rows sit below it (the same two rooms today's switch gave them). Keeping one fixed clock
+        // across a sliding pager would have to split ClockCluster's quote/rail/clock/lines column.
+        val homeClock: @Composable (Boolean, String, Boolean) -> Unit = { sessionSlot, caption, captionBusy ->
+            // Composed whenever home is idle: with Show clock off, the clock's slot is still the way into Settings.
+            if (!searchOpen && !askOpen && state.onboarding == null) {
+                ClockCluster(
+                    showClock = state.showClock,
+                    dimClock = namedLook == RingerVisual.Silent && (!developing || revealProgress.value > 0.45f),
+                    showCharge = chargeHairlineVisible(state.charging, state.charge),
+                    charge = state.charge,
+                    chargeColor = chargeOvalColor(state.charging, namedLook),
+                    quote = shownQuote,
+                    quoteAuthor = shownQuoteAuthor,
+                    sessions = state.openCodeSessions,
+                    sessionsReadAtMs = state.openCodeReadAtMs,
+                    homeLink = state.homeLink,
+                    linkClock = passClock,
+                    boardPreRead = state.boardPreRead,
+                    // The pass draws its own rows below the clock; on page 0 the quote's slot is the
+                    // Pulse Rail's while the board has rows, exactly as Print style has it.
+                    sessionSlot = sessionSlot,
+                    accent = state.accent,
+                    onOpenSession = onOpenPeek,
+                    onHoldSession = holdSession,
+                    homeLines = state.homeLines,
+                    homeLineActionLabel = { line -> homeLineTapLabel(line, state.apps) },
+                    onHomeLineTap = onHomeLineTap,
+                    onHomeLineDismiss = onHomeLineDismiss,
+                    hintShowing = hint != null,
+                    motionStill = motion.still,
+                    homeLinesDrag = sheetDrag(),
+                    // The date's tail while the ringer is off Sound (brief folio-sil-1): the
+                    // develop's label comes and goes, this stays until the ringer moves.
+                    ringerMark = if (state.mode == RingerVisual.Sound) null else state.mode.label(),
+                    lookName = if (developing || flashLook) namedLook.label() else null,
+                    caption = caption,
+                    captionBusy = captionBusy,
+                    onClockTap = { },
+                    onClockLongPress = onOpenSettings,
+                    onPrintLongPress = { cycleRingerFrom(it) },
+                    modifier = Modifier
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                        .padding(top = (paneHeight * 0.045f).coerceIn(18.dp, 32.dp))
+                        .graphicsLayer {
+                            val span = (maxSheetPx - peekSheetPx).coerceAtLeast(1f)
+                            val pastPeek = ((pull.px - peekSheetPx) / span).coerceIn(0f, 1f)
+                            alpha = 1f - pastPeek * 0.92f
+                            translationY = -pastPeek * 18f
+                        },
+                )
+            }
+        }
+
+        // Page 0: the photograph home exactly as Print style draws it — quote or Pulse Rail, clock,
+        // home lines, hints — over the shared ground.
+        val printPage: @Composable () -> Unit = {
+            Box(Modifier.fillMaxSize()) {
+                val printActions = pageActions(includeNextPrint = true)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (printActions.isEmpty()) {
+                                Modifier
+                            } else {
+                                Modifier.semantics {
+                                    contentDescription = "Print"
+                                    customActions = printActions
+                                }
+                            },
+                        )
+                        .then(sheetDrag())
+                        .then(
+                            groundGestures(
+                                // In Sessions style the pager takes the leftward swipe to page 1;
+                                // Print style keeps opening the chosen AI app.
+                                onSwipeLeft = if (twoPages) null else askBySwipe,
+                                onSwipeRight = googleBySwipe,
+                                allowNextPrint = true,
+                            ),
+                        ),
+                )
+                // The hint stacks under the clock: on the clock's own top anchor it covered the quote.
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .then(if (pass) Modifier.fillMaxSize() else Modifier),
+                        .align(Alignment.TopCenter),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Composed whenever home is idle: with Show clock off, the clock's slot is still the way into Settings.
-                    if (!searchOpen && !askOpen && state.onboarding == null) {
-                        ClockCluster(
-                            showClock = state.showClock,
-                            dimClock = namedLook == RingerVisual.Silent && (!developing || revealProgress.value > 0.45f),
-                            showCharge = chargeHairlineVisible(state.charging, state.charge),
-                            charge = state.charge,
-                            chargeColor = chargeOvalColor(state.charging, namedLook),
-                            quote = shownQuote,
-                            quoteAuthor = shownQuoteAuthor,
-                            sessions = state.openCodeSessions,
-                            sessionsReadAtMs = state.openCodeReadAtMs,
-                            homeLink = state.homeLink,
-                            linkClock = passClock,
-                            boardPreRead = state.boardPreRead,
-                            // The pass draws its own rows below the clock; with the photo the quote's slot
-                            // is the Pulse Rail's while the board has rows, exactly as Print style has it.
-                            sessionSlot = !pass,
-                            accent = state.accent,
-                            onOpenSession = onOpenPeek,
-                            onHoldSession = holdSession,
-                            homeLines = state.homeLines,
-                            homeLineActionLabel = { line -> homeLineTapLabel(line, state.apps) },
-                            onHomeLineTap = onHomeLineTap,
-                            onHomeLineDismiss = onHomeLineDismiss,
-                            hintShowing = hint != null,
-                            motionStill = motion.still,
-                            homeLinesDrag = sheetDrag(),
-                            // The date's tail while the ringer is off Sound (brief folio-sil-1): the
-                            // develop's label comes and goes, this stays until the ringer moves.
-                            ringerMark = if (state.mode == RingerVisual.Sound) null else state.mode.label(),
-                            lookName = if (developing || flashLook) namedLook.label() else null,
-                            caption = if (pass) "" else state.wallpaperCaption,
-                            captionBusy = if (pass) false else state.wallpaperBusy,
-                            onClockTap = { },
-                            onClockLongPress = onOpenSettings,
-                            onPrintLongPress = { cycleRingerFrom(it) },
-                            modifier = Modifier
-                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                                .padding(top = (paneHeight * 0.045f).coerceIn(18.dp, 32.dp))
-                                .graphicsLayer {
-                                    val span = (maxSheetPx - peekSheetPx).coerceAtLeast(1f)
-                                    val pastPeek = ((pull.px - peekSheetPx) / span).coerceIn(0f, 1f)
-                                    alpha = 1f - pastPeek * 0.92f
-                                    translationY = -pastPeek * 18f
-                                },
-                        )
-                    }
+                    homeClock(true, state.wallpaperCaption, state.wallpaperBusy)
                     hint?.let { (text, action) ->
                         Box(
                             Modifier
@@ -729,7 +805,43 @@ fun HomeScreen(
                             )
                         }
                     }
-                    if (pass && !searchOpen && !askOpen && state.onboarding == null) {
+                }
+            }
+        }
+
+        // Page 1: the pass in the room it has today. The pager owns its horizontal swipes; the
+        // room's rows and the sheet pull keep their own taps and vertical drags.
+        val passPage: @Composable () -> Unit = {
+            Box(Modifier.fillMaxSize()) {
+                val passActions = pageActions(includeNextPrint = false)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (passActions.isEmpty()) {
+                                Modifier
+                            } else {
+                                Modifier.semantics {
+                                    contentDescription = "Home"
+                                    customActions = passActions
+                                }
+                            },
+                        )
+                        .then(sheetDrag())
+                        .then(
+                            groundGestures(
+                                onSwipeLeft = null,
+                                onSwipeRight = null,
+                                allowNextPrint = false,
+                            ),
+                        ),
+                )
+                Column(
+                    Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    homeClock(false, "", false)
+                    if (!searchOpen && !askOpen && state.onboarding == null) {
                         // The pass's own room: from under the clock down to the strip's top, inside the
                         // safe-drawing insets (never a share of the raw screen). Its rows pull the sheet
                         // exactly as the bare ground does, so a drag that starts on a row still opens it.
@@ -744,7 +856,7 @@ fun HomeScreen(
                                 )
                                 // The wash's circle is drawn on the screen (brief folio-sil-1), so this
                                 // room's place in it is kept to bring a hold's finger back to it.
-                                .onGloballyPositioned { passRoomInRoot = it.positionInRoot() }
+                                .onGloballyPositioned { passRoomInRoot.value = it.positionInRoot() }
                                 // The pass's ground takes home's gestures itself (brief sh-3f note 2): its
                                 // rows and the sheet pull are inside, so they see a touch first and keep
                                 // their own taps and drags — and the tap and hold detectors skip any
@@ -752,7 +864,10 @@ fun HomeScreen(
                                 .then(
                                     groundGestures(
                                         requireUnconsumed = true,
-                                        screenOffset = { passRoomInRoot - screenInRoot },
+                                        screenOffset = { passRoomInRoot.value - screenInRoot },
+                                        onSwipeLeft = null,
+                                        onSwipeRight = null,
+                                        allowNextPrint = false,
                                     ),
                                 ),
                         ) {
@@ -771,6 +886,9 @@ fun HomeScreen(
                                     onOpenSettings = onOpenSettings,
                                     // Still while the sheet is open or an overlay covers the home.
                                     paused = passStill || boardOpen,
+                                    // Brief b5: motion and the "Service." moment only while page 1 is
+                                    // the settled page.
+                                    visible = showPass,
                                     // An old board stands still until this start's read lands (brief fl-1b).
                                     preRead = state.boardPreRead,
                                     // The counts line opens the whole board: a group with no room is one tap away.
@@ -805,11 +923,27 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (pass != showPass) {
-                    // The side that is leaving draws out but takes no press (brief ip-1f note 5).
-                    Box(Modifier.matchParentSize().inert())
+            }
+        }
+
+        if (twoPages && pagerState != null) {
+            val ps = pagerState
+            HorizontalPager(
+                state = ps,
+                modifier = Modifier.fillMaxSize(),
+                // Brief b5: a vertical drag still goes to the sheet/shade on both pages; the pager
+                // only scrolls horizontally, and paging is off while the sheet is off its rest or
+                // an overlay is open (gesturesEnabled).
+                userScrollEnabled = gesturesEnabled && sheetAtRest,
+                beyondViewportPageCount = 0,
+            ) { page ->
+                when (page) {
+                    0 -> printPage()
+                    else -> passPage()
                 }
             }
+        } else {
+            printPage()
         }
 
         Box(
@@ -820,6 +954,17 @@ fun HomeScreen(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
                 ),
         ) {
+            // Two small dots between the dock and the playback strip, clear of both: shown only
+            // when there are two pages. Drawn under the dock so a rising sheet covers them.
+            if (twoPages && pagerState != null) {
+                PageDots(
+                    pagerState = pagerState,
+                    waiting = state.sessionGroups.waiting.isNotEmpty(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 147.dp),
+                )
+            }
             // Under the dock: once the sheet rises over the faded strip, taps there are for the apps.
             // Under an overlay (the pin picker too) there is no strip, so TalkBack can't reach it either.
             if (state.onboarding == null && !searchOpen && !askOpen && pinSlot < 0) {
@@ -1138,40 +1283,35 @@ private fun DrawScope.drawRingerWash(origin: Offset, progress: Float) {
 }
 
 /**
- * The one switch between the pass and the print (brief ip-1): one target, one 300 ms fade on each of
- * home's own sides — the ground, and the clock slot with the pass or the rail — in the house's
- * develop easing, or an instant swap under Remove animations | power saving.
+ * Two page dots (brief b5): 6 dp, PrintInk at full alpha on the settled side and reduced on the
+ * other, with the print's hard shadow; the second dot is PassOrange while a session is waiting.
+ * The alpha follows the pager's offset in draw only — no composition read, no animation beyond it.
  */
 @Composable
-private fun HomeSwitch(
-    showPass: Boolean,
-    instant: Boolean,
+private fun PageDots(
+    pagerState: PagerState,
+    waiting: Boolean,
     modifier: Modifier = Modifier,
-    content: @Composable (Boolean) -> Unit,
 ) {
-    Crossfade(
-        targetState = showPass,
-        modifier = modifier,
-        animationSpec = if (instant) snap() else switchSpec(),
-        label = "home-switch",
-    ) { pass -> content(pass) }
+    val dot = 6.dp
+    val gap = 10.dp
+    Canvas(modifier.size(width = dot * 2 + gap, height = dot)) {
+        val position = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+        val radius = dot.toPx() / 2f
+        val shadowDy = 1.2.dp.toPx()
+        val firstCenter = Offset(radius, size.height / 2f)
+        val secondCenter = Offset(size.width - radius, size.height / 2f)
+        drawCircle(Color.Black.copy(alpha = 0.84f), radius, firstCenter + Offset(0f, shadowDy))
+        drawCircle(Color.Black.copy(alpha = 0.84f), radius, secondCenter + Offset(0f, shadowDy))
+        drawCircle(PrintInk.copy(alpha = lerp(1f, 0.42f, position)), radius, firstCenter)
+        val secondColor = if (waiting) PassOrange else PrintInk
+        drawCircle(secondColor.copy(alpha = lerp(0.42f, 1f, position)), radius, secondCenter)
+    }
 }
 
-private fun switchSpec(): FiniteAnimationSpec<Float> = tween(
-    durationMillis = 300,
-    easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f),
-)
-
-/**
- * A branch of the switch that is leaving (brief ip-1f note 5): it draws out, but takes no press, so a
- * fading pass row or rail mark can't open anything while the other side takes over.
- */
-private fun Modifier.inert(): Modifier = pointerInput("inert") {
-    awaitPointerEventScope {
-        while (true) {
-            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-        }
-    }
+/** A plain holder for the pass room's root origin; it slides with page 1 and must not recompose home. */
+private class RootOffset {
+    var value: Offset = Offset.Zero
 }
 
 private fun RingerVisual.nextRinger(): RingerVisual = when (this) {

@@ -60,7 +60,7 @@ release by marking it prerelease (or deleting it); a phone drops it at its next 
 
 - Values that change every frame are read in layout/draw, never in composition (`SheetPull.px`, the pass motion).
 - One shared `rememberInfiniteTransition` for the rail, and none when nothing is working or waiting.
-- Home never scrolls; only the sheet's grid and the board behind "+N more" do.
+- Home never scrolls; only the sheet's grid and the board behind "+N more" do; the home's two pages swipe sideways.
 - Safe mode touches no ViewModel and no prefs, and composes `SafeModeHome` from the ledger alone.
 - A tap is a tap and a hold is a hold, never both; the peek docket ignores presses begun in its first 350 ms.
 - Silent stashes the owner's DND policy in `folio_dnd` and restores it on every ringer/DND broadcast and resume.

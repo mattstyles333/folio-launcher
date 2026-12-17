@@ -13,16 +13,20 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/** Idle print: swipe left for the AI app, swipe right for Google. Vertical is the sheet. */
+/**
+ * Idle print: swipe left for the AI app, swipe right for Google. Vertical is the sheet.
+ * A direction whose callback is null belongs to a parent (the Sessions pager): the drag is left
+ * unconsumed so the parent scrolls it.
+ */
 fun Modifier.detectPrintSwipe(
     enabled: Boolean,
-    onSwipeLeft: () -> Unit,
-    onSwipeRight: () -> Unit,
+    onSwipeLeft: (() -> Unit)?,
+    onSwipeRight: (() -> Unit)?,
 ): Modifier = composed {
     val left = rememberUpdatedState(onSwipeLeft)
     val right = rememberUpdatedState(onSwipeRight)
-    pointerInput(enabled) {
-        if (!enabled) return@pointerInput
+    pointerInput(enabled, onSwipeLeft == null, onSwipeRight == null) {
+        if (!enabled || (onSwipeLeft == null && onSwipeRight == null)) return@pointerInput
         val slop = viewConfiguration.touchSlop * 4f
         // A fling counts only when the finger also travelled its way: flicking back out of
         // a swipe right is not a swipe left.
@@ -47,6 +51,8 @@ fun Modifier.detectPrintSwipe(
                         continue
                     }
                     if (abs(dx) > abs(dy)) {
+                        val handler = if (dx > 0f) right.value else left.value
+                        if (handler == null) break
                         dragging = true
                     } else {
                         break
@@ -56,8 +62,8 @@ fun Modifier.detectPrintSwipe(
                 if (!change.pressed) {
                     val threshold = size.width * 0.18f
                     val vx = tracker.calculateVelocity().x
-                    if (dx > threshold || (dx > flingTravel && vx > 900f)) right.value()
-                    else if (dx < -threshold || (dx < -flingTravel && vx < -900f)) left.value()
+                    if (dx > threshold || (dx > flingTravel && vx > 900f)) right.value?.invoke()
+                    else if (dx < -threshold || (dx < -flingTravel && vx < -900f)) left.value?.invoke()
                     break
                 }
             }
