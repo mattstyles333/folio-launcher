@@ -1,7 +1,8 @@
 # Opagent — OpenCode
 
 Opagent reads the owner's own OpenCode server and, on an explicit press, answers, steers or stops it.
-This is the whole edge: what is read, when the poll and SSE stream run, the board and its docket, and the five writes.
+This is the whole edge: what is read, when the poll and SSE stream run, the board and its docket, the
+client-MCP phone socket, and the five writes.
 
 ## Architecture
 
@@ -137,6 +138,38 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   twice, scored 7-day sends ×4 plus 30-day sends, ties to the most recent send, top three. Form
   answers, permissions, stop and Ask are never learned, and nothing on another outcome is.
   Settings › Advanced › Clear reply chips shows how many lines are kept and clears them.
+
+### Phone tools
+
+- With the owner's OpenCode saved, Opagent can offer the owner's agents a few read-only phone
+  tools. Off by default: Settings › OpenCode › Phone tools has a master switch (off) and one switch
+  per tool (off). A tool that needs an Android permission asks for exactly that list when its switch
+  is turned on, and is neither listed nor callable until granted. More tools are listed in
+  Settings › OpenCode › Phone tools.
+- The socket is `GET /api/experimental/client-mcp?name=phone&location[directory]=…` upgraded to a
+  wss WebSocket on the saved server with the saved Basic pair (`OpenCodeWire.openClientMcp`).
+  OpenCode is the MCP client and the phone the MCP server: one JSON-RPC 2.0 message per text frame
+  (`initialize`, `ping`, `tools/list`, `tools/call`; notifications get no reply; Opagent sends
+  `notifications/tools/list_changed` when the offered list changes). The tool list is read fresh on
+  every frame, so a switched-off or unpermitted tool is never listed or callable.
+- A socket is open only while Opagent is on screen with a live OpenCode link, the master switch is
+  on, at least one switched-on tool has its Android permissions, and there is a recent project
+  directory. Leaving the screen, a link failure, a 401, a server or pair change, switching the
+  master off or switching off the last usable tool closes every socket and stops reconnecting.
+- One socket per recent project directory, four at most (`SessionBoard.projects`: unarchived roots
+  newest first, one per directory, worktrees and `/tmp/` skipped). A client-MCP server attached under
+  a directory is visible only to sessions in that directory, so a session in another directory would
+  not see the phone.
+- Failures and server closes reconnect on the poll's back-off ladder (5 → 10 → 20 → 40 → 60 s; a
+  socket that stayed up 30 s or more resets it). HTTP 401/403 (`refused`) and 404 (`unsupported`)
+  stop that link for good and show on Settings' Phone tools row ("OpenCode refused the connection" /
+  "this OpenCode has no phone tools yet").
+- Only each tool's name and last call time are stored, in `Prefs` (`phoneTools`, `phoneToolsOn`,
+  `phoneToolReads`). Arguments and results are never logged, telemetered or stored.
+- `status` (no arguments, no permission) returns JSON with the fields the system gives up: `time`
+  (local ISO offset time), `zone`, `battery_percent`, `charging`, `ringer` (`sound`/`vibrate`/
+  `silent`), `network` (`wifi`/`cellular`/`other`/`none`) and `screen_on`; a field the system won't
+  answer is left out.
 
 ### Ask with OpenCode chosen
 

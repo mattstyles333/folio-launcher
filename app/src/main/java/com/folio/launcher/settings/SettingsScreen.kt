@@ -78,8 +78,8 @@ import com.folio.launcher.ui.rememberFrostedPrint
 import com.folio.launcher.update.UpdatePanel
 import com.folio.launcher.update.UpdateStep
 
-/** The two pages of Settings: the main list, and the sub-page it opens. */
-private enum class SettingsPage { Main, Advanced }
+/** The three pages of Settings: the main list, and the sub-pages it opens. */
+private enum class SettingsPage { Main, Advanced, PhoneTools }
 
 @Composable
 fun SettingsScreen(
@@ -111,6 +111,13 @@ fun SettingsScreen(
     onConnectOpenCode: suspend (address: String, password: String) -> OpenCodeConnectResult,
     /** Settings' OpenCode form, Disconnect: both go, and so does the poll. */
     onClearOpenCode: () -> Unit = {},
+    /** Settings › OpenCode › Phone tools: the master switch and one tool's switch. */
+    onSetPhoneTools: (Boolean) -> Unit = {},
+    onSetPhoneTool: (String, Boolean) -> Unit = { _, _ -> },
+    /** Asks Android for exactly the permissions a phone tool needs. */
+    onRequestPhonePermissions: (List<String>) -> Unit = {},
+    /** Phone permissions Android will no longer ask for: the row opens App info instead. */
+    phonePermissionsDeniedForGood: Set<String> = emptySet(),
     /** Settings › Updates: the switch, the status line and the three buttons (the updater's panel). */
     updatePanel: UpdatePanel = UpdatePanel(),
     onUpdateAutomatic: (Boolean) -> Unit = {},
@@ -132,6 +139,7 @@ fun SettingsScreen(
     // Hoisted so leaving a page and coming back lands where the owner was.
     val mainScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     val advancedScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val phoneScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     LaunchedEffect(state.brain) {
         val key = pendingKey ?: return@LaunchedEffect
         when (state.brain) {
@@ -304,6 +312,28 @@ fun SettingsScreen(
                             OpenCodeLink.Unreachable -> "Not answering. Tap to check."
                         },
                     ) { openCodeForm = true }
+                    // Phone tools live under OpenCode: off by default, and unreachable until it is set up.
+                    val phone = state.phoneTools
+                    val phoneToolsOn = phone.tools.count { it.on }
+                    SettingsRow(
+                        "Phone tools",
+                        when {
+                            state.openCodeLink == OpenCodeLink.NotSet -> "Connect OpenCode first"
+                            !phone.on -> "Off"
+                            phone.linkStatus == "refused" -> "On · OpenCode refused the connection"
+                            phone.linkStatus == "unsupported" -> "On · this OpenCode has no phone tools yet"
+                            phoneToolsOn == 0 -> "On · no tool switched on"
+                            phone.connectedLinks > 0 ->
+                                "On · $phoneToolsOn ${if (phoneToolsOn == 1) "tool" else "tools"} · " +
+                                    "${phone.connectedLinks} ${if (phone.connectedLinks == 1) "project" else "projects"} attached"
+                            else -> "On · $phoneToolsOn ${if (phoneToolsOn == 1) "tool" else "tools"} · not attached"
+                        },
+                        enabled = state.openCodeLink != OpenCodeLink.NotSet,
+                    ) {
+                        if (state.openCodeLink != OpenCodeLink.NotSet && !overlayOpen) {
+                            page = SettingsPage.PhoneTools
+                        }
+                    }
 
                     SectionLabel("PHONE")
                     // One switch for the automatic updater, then one line of status with the three
@@ -387,6 +417,15 @@ fun SettingsScreen(
                 onClearReplyChips = onClearReplyChips,
                 onBackToSettings = { page = SettingsPage.Main },
             )
+            SettingsPage.PhoneTools -> SettingsPhoneToolsPage(
+                state = state,
+                scroll = phoneScroll,
+                permissionsDeniedForGood = phonePermissionsDeniedForGood,
+                onSetPhoneTools = onSetPhoneTools,
+                onSetPhoneTool = onSetPhoneTool,
+                onRequestPermissions = onRequestPhonePermissions,
+                onBackToSettings = { page = SettingsPage.Main },
+            )
         }
     }
     if (hiddenOpen) {
@@ -456,24 +495,49 @@ internal fun SwitchRow(
     enabled: Boolean,
     tag: String,
     onChange: (Boolean) -> Unit,
+    detail: String? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
             .padding(vertical = 16.dp)
             .testTag(tag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = PrintInk, fontSize = 16.sp)
-            Text(subtitle, color = PrintInk.copy(0.4f), fontSize = 12.sp)
+            Text(
+                title,
+                color = PrintInk.copy(alpha = if (enabled) 1f else 0.4f),
+                fontSize = 16.sp,
+            )
+            Text(
+                subtitle,
+                color = PrintInk.copy(alpha = if (enabled) 0.4f else 0.24f),
+                fontSize = 12.sp,
+            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    color = PrintInk.copy(alpha = if (enabled) 0.4f else 0.24f),
+                    fontSize = 12.sp,
+                )
+            }
         }
         Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,
             onCheckedChange = onChange,
             enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = "$title, ${if (checked) "on" else "off"}" },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = VoidBlack,
                 checkedTrackColor = accent,
