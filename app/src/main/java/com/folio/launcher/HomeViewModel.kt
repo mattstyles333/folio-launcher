@@ -20,6 +20,8 @@ import com.folio.launcher.data.BrainStatus
 import com.folio.launcher.data.DefaultApps
 import com.folio.launcher.data.DocketCoordinator
 import com.folio.launcher.data.FieldInput
+import com.folio.launcher.data.HomeLine
+import com.folio.launcher.data.HomeLineKind
 import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
@@ -58,6 +60,11 @@ import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
 import com.folio.launcher.phone.PhoneToolsCoordinator
+import com.folio.launcher.phone.Tidbit
+import com.folio.launcher.phone.TidbitKind
+import com.folio.launcher.phone.TidbitRules
+import com.folio.launcher.phone.TidbitState
+import com.folio.launcher.phone.TidbitsSnapshot
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +93,7 @@ class HomeViewModel(
     private val prefsStore = app.prefsStore
     private val usageStore = app.usageStore
     private val replyChipsStore = app.replyChipsStore
+    private val tidbitsStore = app.tidbitsStore
     private val appsRepo = app.appRepository
     private val ringer = app.ringer
 
@@ -223,11 +231,11 @@ class HomeViewModel(
                 replyChipsStore.chips,
                 replyChipsStore.count,
                 phone.state,
-            ) { chips, kept, phoneTools -> Triple(chips, kept, phoneTools) },
-        ) { p, e, _, _, replies -> Triple(p, e, replies) },
-    ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState, replies) ->
-        val (chips, kept, phoneTools) = replies
-        buildState(prefs, usage, apps, visual, needsDnd, printState, extraState, chips to kept, phoneTools)
+                tidbitsStore.state,
+            ) { chips, kept, phoneTools, tidbits -> HomeAux(chips, kept, phoneTools, tidbits) },
+        ) { p, e, _, _, aux -> Triple(p, e, aux) },
+    ) { prefs, usage, apps, (visual, needsDnd), (printState, extraState, aux) ->
+        buildState(prefs, usage, apps, visual, needsDnd, printState, extraState, aux)
     }
         .flowOn(Dispatchers.Default)
         .stateIn(
@@ -269,6 +277,7 @@ class HomeViewModel(
         app.connectivity.refresh()
         openCode.pollNow()
         phone.refreshPermissions()
+        tidbitsStore.prune(System.currentTimeMillis())
         val grants = access.grants()
         val wasGranted = extra.value.grants.usage
         extra.value = extra.value.copy(
@@ -432,6 +441,10 @@ class HomeViewModel(
 
     fun refreshPhonePermissions() = phone.refreshPermissions()
 
+    fun tapHomeLine(id: String) = tidbitsStore.mark(id, TidbitState.Tapped, System.currentTimeMillis())
+
+    fun dismissHomeLine(id: String) = tidbitsStore.mark(id, TidbitState.Dismissed, System.currentTimeMillis())
+
     fun openSession(host: Context, sessionId: String) = docket.openSession(host, sessionId)
 
     fun openInOpenCode(host: Context, session: BoardSession) = docket.openInOpenCode(host, session)
@@ -484,8 +497,18 @@ class HomeViewModel(
      */
     private fun initialFrame(stored: StoredBoard?): HomeUiState {
         val mode = ringer.visual.value
-        if (stored == null) return HomeUiState(versionName = BuildConfig.VERSION_NAME, mode = mode)
         val now = System.currentTimeMillis()
+        val liveTidbits = TidbitRules.live(tidbitsStore.state.value.current, now)
+        val firstLines = TidbitRules.lines(liveTidbits).map { it.toHomeLine() }
+        val firstQuote = TidbitRules.quote(liveTidbits)?.toHomeLine()
+        if (stored == null) {
+            return HomeUiState(
+                versionName = BuildConfig.VERSION_NAME,
+                mode = mode,
+                homeLines = firstLines,
+                agentQuote = firstQuote,
+            )
+        }
         val link = OpenCodeLink.Checking
         val homeLink = LinkPolicy.decide(
             configured = stored.identity.isNotEmpty(),
@@ -518,6 +541,8 @@ class HomeViewModel(
             showPass = stepped.showPass,
             openCodeReadAtMs = stored.readAtMs,
             boardPreRead = now - stored.readAtMs > BOARD_OLD_MS,
+            homeLines = firstLines,
+            agentQuote = firstQuote,
         )
     }
 
@@ -529,8 +554,7 @@ class HomeViewModel(
         needsDnd: Boolean,
         printState: PrintState,
         extraState: ExtraState,
-        replies: Pair<List<String>, Int>,
-        phoneTools: PhoneToolsState,
+        aux: HomeAux,
     ): HomeUiState {
         val index = AppIndex(apps)
         val hidden = prefs.hiddenPackages.toSet()
@@ -546,6 +570,9 @@ class HomeViewModel(
         val bank = QuoteBank.load(app)
         val quote = bank.getOrNull(prefs.quoteFit)?.takeIf { prefs.isBingPrint }
             ?: QuoteBank.pick(bank, QuoteBank.todayIndex(), prefs.quoteSalt)
+        val liveTidbits = TidbitRules.live(aux.tidbits.current, System.currentTimeMillis())
+        val homeLines = TidbitRules.lines(liveTidbits).map { it.toHomeLine() }
+        val agentQuote = TidbitRules.quote(liveTidbits)?.toHomeLine()
         val packages = apps.mapTo(HashSet()) { it.packageName }
         val aiInstalled = AiApps.installedFrom(packages)
         val aiKind = AiApps.resolve(prefs.aiPackage, aiInstalled)
@@ -682,11 +709,34 @@ class HomeViewModel(
             askSending = extraState.askSending,
             askOutcome = extraState.askOutcome,
             peek = extraState.peek,
-            replyChips = replies.first,
-            replyChipsKept = replies.second,
-            phoneTools = phoneTools,
+            replyChips = aux.chips,
+            replyChipsKept = aux.kept,
+            phoneTools = aux.phoneTools,
+            homeLines = homeLines,
+            agentQuote = agentQuote,
         )
     }
+
+    private data class HomeAux(
+        val chips: List<String>,
+        val kept: Int,
+        val phoneTools: PhoneToolsState,
+        val tidbits: TidbitsSnapshot,
+    )
+
+    private fun Tidbit.toHomeLine(): HomeLine = HomeLine(
+        id = id,
+        kind = when (kind) {
+            TidbitKind.Nudge -> HomeLineKind.Nudge
+            TidbitKind.Quote -> HomeLineKind.Quote
+            TidbitKind.Session -> HomeLineKind.Session
+            TidbitKind.Weather -> HomeLineKind.Weather
+            TidbitKind.Info -> HomeLineKind.Info
+        },
+        text = text,
+        detail = detail,
+        action = action,
+    )
 
     internal data class ExtraState(
         val isDefaultHome: Boolean = false,

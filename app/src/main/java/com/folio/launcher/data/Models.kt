@@ -120,6 +120,18 @@ data class PhoneToolsState(
     val linkStatus: String? = null,
 )
 
+/** What kind of agent-set line a [HomeLine] is, for the home's own styling. */
+enum class HomeLineKind { Nudge, Quote, Session, Weather, Info }
+
+/** One agent-set line on the home print, with its optional action string as data only. */
+data class HomeLine(
+    val id: String,
+    val kind: HomeLineKind,
+    val text: String,
+    val detail: String? = null,
+    val action: String? = null,
+)
+
 data class HomeUiState(
     val apps: List<LaunchableApp> = emptyList(),
     val rail: List<RailSlot> = List(Ranking.RAIL_SLOTS) { RailSlot() },
@@ -219,4 +231,8 @@ data class HomeUiState(
     val replyChipsKept: Int = 0,
     /** Phone tools state: on by default, nothing attached until a link is live. */
     val phoneTools: PhoneToolsState = PhoneToolsState(),
+    /** Up to three live non-quote agent-set lines for the home print; empty when none. */
+    val homeLines: List<HomeLine> = emptyList(),
+    /** The first live agent-set quote, drawn in the quote's place; null when none. */
+    val agentQuote: HomeLine? = null,
 )
