@@ -37,12 +37,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.home.HomeScreen
 import com.folio.launcher.onboarding.AccessScreen
+import com.folio.launcher.phone.ScreenSource
 import com.folio.launcher.safemode.SafeModeHome
 import com.folio.launcher.settings.SettingsScreen
 import com.folio.launcher.ui.FolioTheme
@@ -119,6 +121,17 @@ class MainActivity : ComponentActivity() {
                 val updatePanel by app.updates.panel.collectAsStateWithLifecycle()
                 val nav = rememberNavController()
                 var idleEpoch by remember { mutableIntStateOf(0) }
+                val backStack by nav.currentBackStackEntryAsState()
+                val screenLabel = when {
+                    backStack?.destination?.route == "settings" -> "settings"
+                    state.onboarding != null -> "onboarding"
+                    state.peek != null -> "docket"
+                    state.showPass -> "home_pass"
+                    else -> "home_print"
+                }
+                LaunchedEffect(screenLabel) {
+                    ScreenSource.setLabel(this@MainActivity, screenLabel)
+                }
 
                 LaunchedEffect(Unit) {
                     nav.followIdle(idleTick = viewModel.idleTick) { idleEpoch++ }
@@ -386,11 +399,13 @@ class MainActivity : ComponentActivity() {
         // pull Opagent over the app in front (see AfterUpdateReceiver).
         HomeInFront.homeStarted = true
         HomeInFront.set(this, false)
+        ScreenSource.attach(this, if (bare) "safe_mode" else null)
         if (bare) return
         viewModel.onStarted(true)
     }
 
     override fun onStop() {
+        ScreenSource.detach(this)
         // The display is sleeping on Opagent's own home: only then may an update installed asleep
         // bring it back. Both modes, before any bare-mode return. A stop while the phone is in use
         // means the user left for another app, so the in-memory half goes false too.
