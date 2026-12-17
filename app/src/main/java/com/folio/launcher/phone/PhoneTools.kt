@@ -13,5 +13,6 @@ internal object PhoneTools {
         AppsTool(app),
         SettingsTool(app, passHeld),
         MediaTool(app),
+        ScreenTool(app),
     )
 }

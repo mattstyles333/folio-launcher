@@ -17,4 +17,11 @@ internal interface PhoneTool {
     suspend fun call(args: JsonObject): PhoneToolResult
 }
 
-internal data class PhoneToolResult(val text: String, val isError: Boolean = false)
+internal data class PhoneToolResult(
+    val text: String,
+    val isError: Boolean = false,
+    val image: PhoneImage? = null,
+)
+
+/** Image content returned by a tool; [bytes] are the encoded image, held only for the reply. */
+internal class PhoneImage(val bytes: ByteArray, val mimeType: String)
