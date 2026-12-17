@@ -1,6 +1,5 @@
 package com.folio.launcher.phone
 
-import com.folio.launcher.data.AnswerOutcome
 import com.folio.launcher.data.AskStart
 import com.folio.launcher.data.HomeRefreshState
 import com.folio.launcher.data.OpenCodeClient
@@ -20,14 +19,19 @@ import kotlinx.coroutines.launch
 
 /**
  * The agent-dressed home's decision rules, pure. A refresh is due when none is running, fewer
- * than 24 were sent today (local day), and the last send was at least 30 minutes ago (or never,
- * or on an earlier local day). One counts as running from the moment it is sent until either
- * `home_show` stores a newer line or three minutes pass.
+ * than 24 were sent today (local day), and the last send was at least 30 minutes ago — whatever
+ * the local day or the clock says: a day change never shortens the gap, and a clock set back
+ * keeps it not due until 30 minutes past the stored time. A stored send time more than 24 hours
+ * ahead of now is a wildly wrong clock and is treated as never sent. One counts as running from
+ * the moment it is sent until either `home_show` stores a newer line or three minutes pass.
  */
 internal object HomeRefreshRules {
     const val MIN_INTERVAL_MS = 30L * 60 * 1000
     const val MAX_PER_DAY = 24
     const val RUNNING_TIMEOUT_MS = 3L * 60 * 1000
+
+    /** A stored send time further ahead than this is a wrong clock, not a real send. */
+    const val FUTURE_GUARD_MS = 24L * 60 * 60 * 1000
 
     /** The prompt is this one word; no phone data ever goes in it. */
     const val PROMPT = "refresh"
@@ -48,10 +52,16 @@ internal object HomeRefreshRules {
         val todayCount = if (lastSentAtMs > 0L && dayOfLastSend != today) 0 else sentToday
         if (todayCount >= MAX_PER_DAY) return false
         if (lastSentAtMs <= 0L) return true
+        // A stored time more than a day ahead is a wildly wrong clock: treat it as never sent.
+        if (lastSentAtMs - nowMs > FUTURE_GUARD_MS) return true
         val answered = newestLineAtMs > lastSentAtMs
-        val active = !answered && nowMs - lastSentAtMs < RUNNING_TIMEOUT_MS
-        if (active) return false
-        if (dayOfLastSend == today && nowMs - lastSentAtMs < MIN_INTERVAL_MS) return false
+        val elapsed = nowMs - lastSentAtMs
+        // Running is judged by elapsed time, never by the local day: a negative gap (clock set
+        // back) is still within the running window, so it cannot start a second refresh.
+        if (!answered && elapsed < RUNNING_TIMEOUT_MS) return false
+        // The minimum gap applies whatever the day or the clock: a day change or a clock set back
+        // can never allow a send sooner than 30 minutes after the previous one.
+        if (elapsed < MIN_INTERVAL_MS) return false
         return true
     }
 }
@@ -62,9 +72,9 @@ internal object HomeRefreshRules {
  * while Opagent is on screen (the same hook [PhoneToolsCoordinator.linkLive] is called from), and
  * sends only when the link is live, phone tools and `home_show` are usable, the refresh switch is
  * on, the home folder is present and its socket is connected right now. One in-flight guard of its
- * own; it never touches Ask's or the docket's flags, outcome or overlays. Counters (and a new
- * session's id) are persisted BEFORE the send, and no failed or uncertain send is retried in the
- * same pass.
+ * own; it never touches Ask's or the docket's flags, outcome or overlays. Every refresh is a new
+ * session in the home folder through [OpenCodeClient.ask]. Counters are persisted BEFORE the send,
+ * and no failed or uncertain send is retried in the same pass.
  */
 internal class HomeRefresh(
     private val scope: CoroutineScope,
@@ -168,58 +178,30 @@ internal class HomeRefresh(
             ) {
                 return
             }
-            val storedId = stored.homeSessionId
-                .takeIf { stored.homeSessionDay == today && it.isNotEmpty() }
-            val newSession = storedId == null
-            val sessionId = storedId ?: client.newSessionId()
             val count = sentToday + 1
-            // Persist the counters and (when creating) the new session's id BEFORE any POST: a
-            // crash or a lost reply can never cause a burst on the next start or check.
+            // Persist the counters BEFORE any POST: a crash or a lost reply can never cause a
+            // burst on the next start or check.
             prefsStore.update { p ->
                 p.copy(
                     homeRefreshSentAtMs = now,
                     homeRefreshDay = today,
                     homeRefreshCount = count,
-                    homeSessionId = if (newSession) sessionId else p.homeSessionId,
-                    homeSessionDay = if (newSession) today else p.homeSessionDay,
                 )
             }
             currentPrefs = (currentPrefs ?: stored).copy(
                 homeRefreshSentAtMs = now,
                 homeRefreshDay = today,
                 homeRefreshCount = count,
-                homeSessionId = if (newSession) sessionId else (currentPrefs ?: stored).homeSessionId,
-                homeSessionDay = if (newSession) today else (currentPrefs ?: stored).homeSessionDay,
             )
             publish(currentPrefs)
             // The switch, a tool, the link or the folder's socket may have changed while the
             // counters were being written: nothing is sent if any gate fell.
-            if (!gatesHold(client, folder)) {
-                if (newSession) clearSession(sessionId)
-                return
+            if (!gatesHold(client, folder)) return
+            val outcome = client.ask(folder, HomeRefreshRules.PROMPT)
+            if (outcome == AskStart.Unauthorized) {
+                noteUnauthorizedIfCurrent(client, stored.openCodeUrl, stored.openCodePassword)
             }
-            if (newSession) {
-                val outcome = client.ask(folder, HomeRefreshRules.PROMPT, sessionId = sessionId)
-                when (outcome) {
-                    AskStart.Unauthorized ->
-                        noteUnauthorizedIfCurrent(client, stored.openCodeUrl, stored.openCodePassword)
-                    // Nothing was created: clear the id so the next due check makes a fresh one.
-                    AskStart.Unreachable, AskStart.NotSet, is AskStart.Refused -> clearSession(sessionId)
-                    // A created session, an empty-session failure or an uncertain create keeps the
-                    // id; the next due check's follow-up either works or answers gone/not found.
-                    else -> Unit
-                }
-                noteCreate(outcome)
-            } else {
-                val outcome = client.sendFollowUp(sessionId, HomeRefreshRules.PROMPT)
-                when (outcome) {
-                    AnswerOutcome.Unauthorized ->
-                        noteUnauthorizedIfCurrent(client, stored.openCodeUrl, stored.openCodePassword)
-                    is AnswerOutcome.Gone, is AnswerOutcome.NotFound -> clearSession(sessionId)
-                    else -> Unit
-                }
-                noteFollowUp(outcome)
-            }
+            noteCreate(outcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -246,18 +228,6 @@ internal class HomeRefresh(
         if (!phone.isConnected(folder)) return false
         if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return false
         return client.serves(prefs.openCodeUrl, prefs.openCodePassword)
-    }
-
-    private suspend fun clearSession(id: String) {
-        runCatching {
-            prefsStore.update { p ->
-                if (p.homeSessionId == id) p.copy(homeSessionId = "", homeSessionDay = 0) else p
-            }
-        }
-        val local = currentPrefs
-        if (local != null && local.homeSessionId == id) {
-            currentPrefs = local.copy(homeSessionId = "", homeSessionDay = 0)
-        }
     }
 
     private fun newestLineAtMs(): Long =
@@ -310,29 +280,6 @@ internal class HomeRefresh(
         note("create", result, status)
     }
 
-    private fun noteFollowUp(outcome: AnswerOutcome) {
-        val result = when (outcome) {
-            is AnswerOutcome.Sent -> "sent"
-            is AnswerOutcome.Gone -> "gone"
-            is AnswerOutcome.NotFound -> "not_found"
-            is AnswerOutcome.Refused -> "refused"
-            AnswerOutcome.Changed -> "changed"
-            AnswerOutcome.Unauthorized -> "unauthorized"
-            AnswerOutcome.Unreachable -> "unreachable"
-            AnswerOutcome.Unknown -> "unknown"
-            AnswerOutcome.NotSet -> "not_set"
-            AnswerOutcome.ServerChanged -> "server_changed"
-        }
-        val status = when (outcome) {
-            is AnswerOutcome.Sent -> outcome.status
-            is AnswerOutcome.Refused -> outcome.status
-            is AnswerOutcome.Gone -> outcome.status
-            is AnswerOutcome.NotFound -> outcome.status
-            else -> null
-        }
-        note("followup", result, status)
-    }
-
     private fun note(kind: String, result: String, status: Int?) {
         val attrs = buildMap<String, Any> {
             put("kind", kind)
@@ -340,7 +287,7 @@ internal class HomeRefresh(
             status?.let { put("http_status", it) }
             if (result == "unauthorized") put("http_status", 401)
         }
-        if (result == "started" || result == "sent") {
+        if (result == "started") {
             Telemetry.event("opencode.home_refresh", attrs)
         } else {
             Telemetry.warn("opencode.home_refresh", null, attrs)

@@ -4,6 +4,7 @@ import android.os.SystemClock
 import com.folio.launcher.data.OpenCodeClient.AuthFailure
 import com.folio.launcher.data.OpenCodeClient.Companion.ACTIVE
 import com.folio.launcher.data.OpenCodeClient.Companion.JOBS
+import com.folio.launcher.data.OpenCodeClient.Companion.inDirectory
 import com.folio.launcher.data.OpenCodeClient.Companion.MAX_IN_FLIGHT
 import com.folio.launcher.data.OpenCodeClient.Companion.PARENT_CACHE_MAX
 import com.folio.launcher.data.OpenCodeClient.Companion.PARENT_GETS_MAX
@@ -25,7 +26,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen: Map<String, Long>, baselineMs: Long): SessionFetch {
+internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen: Map<String, Long>, baselineMs: Long): SessionFetch = coroutineScope {
     val index = reads
     reads++
     lastFail = null
@@ -35,11 +36,11 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
     val parents = HashMap<String, String?>()
     val gate = Semaphore(MAX_IN_FLIGHT)
 
-    // Find (once per client) and check (once per link start) the home agent's folder. Quiet:
-    // a failed or refused read never changes this tick's link outcome; the board's own reads
-    // answer that. The folder is passed to [SessionRules.board] so the home agent's sessions
-    // are dropped at the one place rows enter the board.
-    resolveHomeFolder()
+    // Find (once per client) and check (once per link start) the home agent's folder — started
+    // concurrently with this tick's own reads, never before them, and awaited only to drop its
+    // sessions at intake. Quiet: a failed or refused read never changes this tick's link outcome;
+    // the board's own reads answer that.
+    val homeCheck = async { resolveHomeFolder() }
 
     // Contract §3: the active map and the jobs on every tick. They come first because their ids
     // say whether this tick also needs the roots list.
@@ -49,8 +50,8 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         activeReply.await() to jobReply.await()
     }
     // Rule 9: only "running" counts; an unknown type is not running.
-    val activeIds = activeBody.data.filterValues { it.type == RUNNING }.keys.toSet()
-    val jobs = jobDtos
+    var activeIds = activeBody.data.filterValues { it.type == RUNNING }.keys.toSet()
+    var jobs = jobDtos
         .filter { it.status == null || it.status == RUNNING }
         .mapNotNull { job ->
             val parent = job.sessionID ?: return@mapNotNull null
@@ -77,16 +78,54 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
     // and again on the tick after one that didn't land, so a failed first read costs one GET
     // rather than a 30 s blind spell. The other ticks use the roots read before this one.
     val rows = LinkedHashMap<String, SessionRow>()
+    /** Ids of the home agent's sessions seen this tick: dropped at intake, never read or shown. */
+    val homeIds = HashSet<String>()
+
+    // Drops rows, active ids and jobs inside the home agent's folder before any probe, to-do or
+    // said-line read is chosen. Rows are dropped once, at intake; the board never sees them.
+    fun dropHomeRows() {
+        val folder = homeFolder ?: return
+        rows.values.filter { inDirectory(it.directory, folder) }.map { it.id }.forEach { homeIds += it }
+        // Any known child of a home session belongs to the home agent too.
+        var changed = true
+        while (changed) {
+            changed = false
+            for ((id, parent) in parents) {
+                if (parent != null && parent in homeIds && id !in homeIds) {
+                    homeIds += id
+                    changed = true
+                }
+            }
+        }
+        if (homeIds.isEmpty()) return
+        for (id in homeIds) {
+            rows.remove(id)
+            rootRows.remove(id)
+            todoCache.remove(id)
+            saidCache.keys.removeAll { it.rootId == id }
+        }
+        parents.entries.removeAll { (id, parent) -> id in homeIds || (parent != null && parent in homeIds) }
+        activeIds = activeIds.filterTo(LinkedHashSet()) { it !in homeIds }
+        jobs = jobs.filter { it.parentId !in homeIds && it.childId !in homeIds }
+        ids.retainAll { it !in homeIds }
+    }
+
     val refreshRoots = rootsDue || index % ROOTS_EVERY == 0
     if (refreshRoots) {
         val fresh = LinkedHashMap<String, SessionRow>()
         val landed = fetchRoots()
+        homeCheck.await()
         // A list that came back at the limit may have older sessions behind it (brief sh-1).
         rootsFull = landed.size >= ROOTS_LIMIT
         for (dto in landed) {
+            val directory = dto.location?.directory
+            if (inDirectory(directory.orEmpty(), homeFolder)) {
+                homeIds += dto.id
+                continue
+            }
             dto.toRow()?.let { fresh[it.id] = it }
             parents[dto.id] = dto.parentID
-            rememberDirectory(dto.id, dto.location?.directory)
+            rememberDirectory(dto.id, directory)
         }
         // A failed read leaves the last list in place: nothing is swapped in half-read.
         rootRows.clear()
@@ -104,12 +143,14 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         if (!rootsReady) {
             // Contract §3: never a board off a roots list that hasn't been read since the start.
             lastFail = mapOf("call" to "roots", "type" to "no_roots")
-            return SessionFetch(OpenCodeLink.Unreachable, null)
+            return@coroutineScope SessionFetch(OpenCodeLink.Unreachable, null)
         }
+        homeCheck.await()
         rows.putAll(rootRows)
         // Everything the roots list holds is a root.
         for (id in rootRows.keys) parents.putIfAbsent(id, null)
     }
+    dropHomeRows()
 
     val seeds = LinkedHashSet<String>()
     seeds += activeIds
@@ -117,7 +158,9 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         seeds += job.parentId
         seeds += job.childId
     }
-    resolveParents(seeds.toList(), rows, parents, gate)
+    resolveParents(seeds.toList(), rows, parents, gate, homeFolder, homeIds)
+    dropHomeRows()
+    seeds.removeAll(homeIds)
 
     // Brief ind-1: a running root's todo progress, read only on the probes' cadence and only
     // when its own `time.updated` moved since the last todo read, at most TODO_READS_MAX a pass,
@@ -299,9 +342,8 @@ internal suspend fun OpenCodeClient.tick(knownAskTimes: Map<String, Long>, seen:
         activities = activities,
         seen = seen,
         saidLines = saidLines,
-        excludeDirectory = homeFolder,
     )
-    return SessionFetch(
+    return@coroutineScope SessionFetch(
         OpenCodeLink.Ok,
         board,
         askTimes = if (stored == knownAskTimes) null else stored,
@@ -319,6 +361,8 @@ internal suspend fun OpenCodeClient.resolveParents(
     rows: MutableMap<String, SessionRow>,
     parents: MutableMap<String, String?>,
     gate: Semaphore,
+    homeFolder: String? = null,
+    homeIds: MutableSet<String> = HashSet(),
 ) {
     for (id in ids) recall(id, parents)
     var frontier = ids.distinct().filter { it !in parents }
@@ -337,6 +381,12 @@ internal suspend fun OpenCodeClient.resolveParents(
                 is WireReply.Body -> {
                     val dto = parseSession(reply.text) ?: continue
                     if (dto.id.isEmpty()) continue
+                    // A home agent session found here is dropped at intake too: no row, parent
+                    // edge, cache entry or later read.
+                    if (inDirectory(dto.location?.directory.orEmpty(), homeFolder)) {
+                        homeIds += dto.id
+                        continue
+                    }
                     parents[dto.id] = dto.parentID
                     remember(dto.id, dto.parentID)
                     rememberDirectory(dto.id, dto.location?.directory)

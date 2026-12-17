@@ -108,9 +108,6 @@ data class Prefs(
     val phoneToolReads: Map<String, Long> = emptyMap(),
     /** Agent dresses the home: automatic `refresh` prompt to the home agent, on by default. */
     val homeRefresh: Boolean = true,
-    /** The home agent's session for [homeSessionDay] (local epoch day); reused with a follow-up. */
-    val homeSessionId: String = "",
-    val homeSessionDay: Long = 0,
     /** Last home refresh send (ms), and the local epoch day its daily count belongs to. */
     val homeRefreshSentAtMs: Long = 0,
     val homeRefreshDay: Long = 0,

@@ -241,19 +241,7 @@ object SessionRules {
         seen: Map<String, Long> = emptyMap(),
         /** Finished rows' one-line said cache, by root id and finish time. */
         saidLines: Map<SaidKey, String?> = emptyMap(),
-        /**
-         * The home agent's folder (`<server default directory>/opagent-home`): rows whose
-         * directory is it or inside it are dropped here, at the one place rows enter the board,
-         * so they reach neither the rail, the pass, the groups, the buzz, the saved board nor Ask's
-         * project chips.
-         */
-        excludeDirectory: String? = null,
     ): SessionBoard {
-        val rows = if (excludeDirectory == null) {
-            rows
-        } else {
-            rows.filterValues { !inDirectory(it.directory, excludeDirectory) }
-        }
         // Rule 1: every active id and every running job walks up to its root. A chain with a hop
         // nobody knows, a loop, or more than MAX_HOPS is dropped, never guessed.
         val seeds = LinkedHashSet<String>()
@@ -532,14 +520,6 @@ object SessionRules {
     /** A worktree or a temp directory is an agent's scratch place, not a project to start work in. */
     private fun scratch(directory: String): Boolean =
         directory.contains("/.claude/worktrees/") || directory == "/tmp" || directory.startsWith("/tmp/")
-
-    /** True when [path] is [folder] itself or inside it, on normalised absolute paths. */
-    private fun inDirectory(path: String, folder: String): Boolean {
-        val p = OpenCodeClient.normalizeDirectory(path)
-        val f = OpenCodeClient.normalizeDirectory(folder)
-        if (p.isEmpty() || f.isEmpty()) return false
-        return p == f || p.startsWith("$f/")
-    }
 
     /**
      * One label per directory, all distinct: the last segment, and for any that still match, one

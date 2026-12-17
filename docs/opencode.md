@@ -104,7 +104,7 @@ client-MCP phone socket, the five writes and the home refresh.
   folder), alongside Opagent's own client-made id, and — while phone tools are on — each attached
   project directory and the home folder when its refresh is on in its client-MCP socket's
   `location[directory]` query, plus the two quiet `GET /api/location` reads that find and check the
-  home folder once.
+  home folder, retried at most once a minute while either answer is unknown.
 - GETs per tick, on top of the two every tick already costs:
 
   | Tick | GETs |
@@ -250,25 +250,30 @@ client-MCP phone socket, the five writes and the home refresh.
 
 - The owner's own agent lives in the folder `<server default directory>/opagent-home` (found by one
   quiet `GET /api/location` per client; its existence is checked once per link start with a second
-  `GET /api/location?location[directory]=…` — a 200 naming the folder means present, a 4xx absent,
-  shown in Settings until the next link start). Whenever Opagent is on screen with a live link,
+  `GET /api/location?location[directory]=…` — a 200 naming the folder means present, a 404 absent
+  (kept until the next link start), any other status unknown; while unknown each read retries at
+  most once a minute, and the read runs concurrently with the board tick's own reads and never
+  delays them, shown in Settings until the next link start). Whenever Opagent is on screen with a
+  live link,
   phone tools on, `home_show` usable, the refresh switch on and that folder present, the folder's
   client-MCP socket is attached first so the agent can reach the phone's tools.
 - Each time a board read lands while on screen, and that folder's socket is connected right now,
   the phone checks the pure `HomeRefreshRules.due`: nothing running, fewer than 24 refreshes sent
-  today (local day), and the last sent at least 30 minutes ago (or never, or on an earlier local
-  day). A refresh counts as running from the send until `home_show` stores a newer line or three
-  minutes pass; one in-flight guard prevents two at once, and no failed or uncertain send is retried
-  in the same pass. Its prompt is exactly the single word `refresh` — no phone data goes in it; the
-  agent reads the phone through the tools and answers with `home_show`.
-- One session per local day: the first refresh creates a session in the home folder and stores its
-  client-made id, later refreshes send a follow-up to it; a gone or not-found answer clears the id
-  and the next due check starts a new one. Counters (and a new id) are persisted before the request
-  is sent; a 401 follows the usual refused-password path. Session ids and the folder path are never
-  logged; telemetry carries only a name and a result/status. The home agent's sessions (directory
-  equal to or inside the home folder) are dropped at the one place rows enter the board, so they
-  appear nowhere: not the board, rail, pass, "+N more", Since-you-left lines, needs-you buzz or
-  Ask's project chips. The switch is Settings › OpenCode › Phone tools › "Agent dresses the home"
+  today (local day), and the last sent at least 30 minutes ago — across a local-day change and a
+  clock set back too (a stored send time more than 24 hours ahead of now is treated as never sent).
+  A refresh counts as running from the send until `home_show` stores a newer line or three minutes
+  pass, judged by elapsed time so a day change cannot skip it; one in-flight guard prevents two at
+  once, and no failed or uncertain send is retried in the same pass. Its prompt is exactly the
+  single word `refresh` — no phone data goes in it; the agent reads the phone through the tools and
+  answers with `home_show`.
+- A new session for each refresh: every refresh creates a session in the home folder and sends it
+  the one prompt (`ask`: create + first prompt); no session id is stored or followed up on.
+  Counters are persisted before the request is sent; a 401 follows the usual refused-password path.
+  Session ids and the folder path are never logged; telemetry carries only a name and a
+  result/status. The home agent's sessions (directory equal to or inside the home folder) are
+  dropped at intake in the board tick, before any probe, to-do or said-line read is chosen, so they
+  cost no per-session GET and appear nowhere: not the board, rail, pass, "+N more", Since-you-left
+  lines, needs-you buzz or Ask's project chips. The switch is Settings › OpenCode › Phone tools › "Agent dresses the home"
   (on by default); with it off, phone tools off or no folder, nothing is sent and the folder is not
   attached, and with `home_show` off nothing is sent either.
 
