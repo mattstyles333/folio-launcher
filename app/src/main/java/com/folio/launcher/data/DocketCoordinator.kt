@@ -30,6 +30,7 @@ internal class DocketCoordinator(
     private val extra: MutableStateFlow<ExtraState>,
     private val openCode: OpenCodeCoordinator,
     private val onFollowUpSent: (String) -> Unit,
+    private val onSeenChanged: (Map<String, Long>) -> Unit,
 ) {
     /**
      * The peek's own read lock, never the board's (brief folio-7-fix note 1): at most one peek
@@ -166,6 +167,11 @@ internal class DocketCoordinator(
                     .filterValues { SessionRules.ageMs(now, it) < SessionRules.SEEN_KEEP_MS }
                 prefs.copy(openCodeSeen = kept + (rootId to finishedMs))
             }
+            // The saved rail follows the map at once, not only on the next Ok poll's rewrite: a
+            // cold start draws its first frame from disk before prefs load. Unconditional because
+            // the callback is a no-op when the stored rail already matches (the "already seen" path
+            // included, which heals a rail saved before this ran).
+            onSeenChanged(prefsStore.data.first().openCodeSeen)
         }
     }
 

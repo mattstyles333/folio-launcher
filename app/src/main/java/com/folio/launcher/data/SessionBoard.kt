@@ -371,14 +371,15 @@ object SessionRules {
     }
 
     /**
-     * The rail as the photo shows it (brief fp-2): [rail] less every failed row already read here —
-     * its docket opened in Opagent — exactly as the pass's finished group already reads it. The
-     * server's own `time.viewed` was the only way off before, so a failure opened on the phone sat
-     * over the photo for its whole 24 h. [board] drops them before its cap at the next read; this
-     * takes them off at once, and off a board kept on disk from before they were read.
+     * The rail as the photo shows it (brief fp-2): [rail] less every failed row already read here,
+     * with the kept line cleared from every remaining row read here or on the server.
      */
-    fun railShown(rail: List<BoardSession>, seen: Map<String, Long>): List<BoardSession> =
-        if (seen.isEmpty()) rail else rail.filterNot { it.state == SessionState.Failed && wasSeen(it, seen) }
+    fun railShown(rail: List<BoardSession>, seen: Map<String, Long>): List<BoardSession> {
+        val shown = if (seen.isEmpty()) rail else rail.filterNot { it.state == SessionState.Failed && wasSeen(it, seen) }
+        return shown.map { row ->
+            if (row.saidLine != null && wasSeen(row, seen)) row.copy(saidLine = null) else row
+        }
+    }
 
     private fun wasSeen(row: BoardSession, seen: Map<String, Long>): Boolean {
         val finished = row.finishedMs ?: return false
