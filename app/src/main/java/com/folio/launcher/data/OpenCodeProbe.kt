@@ -3,6 +3,9 @@ package com.folio.launcher.data
 import com.folio.launcher.data.OpenCodeClient.AuthFailure
 import com.folio.launcher.data.OpenCodeClient.Companion.LAST_ASSISTANT
 import com.folio.launcher.data.OpenCodeClient.Companion.MAX_BODY_BYTES
+import com.folio.launcher.data.OpenCodeClient.Companion.SAID_CANDIDATES_MAX
+import com.folio.launcher.data.OpenCodeClient.Companion.SAID_READS_MAX
+import com.folio.launcher.data.OpenCodeClient.Companion.SAID_RETRY_MAX
 import com.folio.launcher.data.OpenCodeClient.Companion.TODO_BODY_BYTES
 import com.folio.launcher.data.OpenCodeClient.Companion.TODO_FIRST_LIMIT
 import com.folio.launcher.data.OpenCodeClient.Companion.TODO_LARGE_LIMIT
@@ -124,6 +127,110 @@ internal suspend fun OpenCodeClient.toolCreated(sessionId: String, tool: ToolRef
         WireReply.Unauthorized -> throw AuthFailure()
         else -> null
     }
+}
+
+/**
+ * The said-line reads one probe pass owes (brief f2a): the newest [SAID_CANDIDATES_MAX] finished,
+ * unread roots (never one still working or waiting, [workingRoots]) whose finish time is inside
+ * [SessionRules.UNREAD_WINDOW_MS], each with no settled
+ * cache entry yet, at most [SAID_READS_MAX] GETs this pass, under the same [gate] and the normal
+ * body cap. A failed GET is tried on at most [SAID_RETRY_MAX] later passes, then settles as
+ * "nothing"; a landed read settles at once, a line or nothing (so an empty message never loops).
+ * These reads are quiet: a failure never marks the link failed or changes the back-off.
+ */
+internal suspend fun OpenCodeClient.readSaidLines(
+    rows: Map<String, SessionRow>,
+    workingRoots: Set<String>,
+    seen: Map<String, Long>,
+    baselineMs: Long,
+    nowMs: Long,
+    gate: Semaphore,
+): Map<SaidKey, SaidEntry> {
+    val newest = finishedUnread(rows, workingRoots, seen, baselineMs, nowMs).take(SAID_CANDIDATES_MAX)
+    val due = newest.filter { saidCache[it]?.settled != true }.take(SAID_READS_MAX)
+    if (due.isEmpty()) return emptyMap()
+    val results = coroutineScope {
+        due.map { key -> async { key to saidLineRead(key.rootId, gate) } }.awaitAll()
+    }
+    val out = HashMap<SaidKey, SaidEntry>()
+    for ((key, outcome) in results) {
+        val previous = saidCache[key]
+        out[key] = when (outcome) {
+            is SaidOutcome.Found -> SaidEntry(line = outcome.line, settled = true)
+            SaidOutcome.Failed -> {
+                val failures = (previous?.failures ?: 0) + 1
+                SaidEntry(line = null, failures = failures, settled = failures > SAID_RETRY_MAX)
+            }
+        }
+    }
+    return out
+}
+
+/**
+ * Finished, unread root runs in this read, newest finished first: the same unread test as
+ * [SessionRules.visibleRow] (baseline known, finished at/after it, not seen here and not viewed
+ * on the server since it finished), and only inside the unread window.
+ */
+private fun finishedUnread(
+    rows: Map<String, SessionRow>,
+    workingRoots: Set<String>,
+    seen: Map<String, Long>,
+    baselineMs: Long,
+    nowMs: Long,
+): List<SaidKey> {
+    if (baselineMs <= 0L) return emptyList()
+    return rows.values
+        .asSequence()
+        .mapNotNull { row ->
+            if (row.parentId != null || row.id in workingRoots) return@mapNotNull null
+            if ((row.archivedMs ?: 0L) > 0L) return@mapNotNull null
+            val finished = row.idleMs ?: return@mapNotNull null
+            if (row.outcome !in FINISHED_OUTCOMES) return@mapNotNull null
+            if (SessionRules.ageMs(nowMs, finished) > SessionRules.UNREAD_WINDOW_MS) return@mapNotNull null
+            if (finished < baselineMs) return@mapNotNull null
+            if (seen[row.id] == finished) return@mapNotNull null
+            if (row.viewedMs?.let { it >= finished } == true) return@mapNotNull null
+            SaidKey(row.id, finished)
+        }
+        .sortedWith(compareByDescending<SaidKey> { it.finishedMs }.thenBy { it.rootId })
+        .toList()
+}
+
+private suspend fun OpenCodeClient.saidLineRead(rootId: String, gate: Semaphore): SaidOutcome {
+    val reply = gate.withPermit { getQuiet("/api/session/$rootId/message?$LAST_ASSISTANT", "message") }
+    return when (reply) {
+        is WireReply.Body -> {
+            val messages = runCatching { parseMessages(reply.text) }.getOrNull()
+                ?: return SaidOutcome.Failed
+            SaidOutcome.Found(saidLineOf(messages))
+        }
+        // Any non-answer, 401 included, is just a failed GET here: quiet, no link change.
+        else -> SaidOutcome.Failed
+    }
+}
+
+/** The newest assistant message's text parts joined, shaped to one clean line (null when nothing). */
+internal fun saidLineOf(messages: List<PeekMessage>): String? {
+    val newest = messages.firstOrNull { it.type.equals("assistant", ignoreCase = true) } ?: return null
+    val joined = newest.parts
+        .asSequence()
+        .filter { it.type.equals("text", ignoreCase = true) }
+        .joinToString("\n\n") { it.text.take(PeekText.MAX_PART_CHARS) }
+    return PeekText.oneLine(joined)
+}
+
+private val FINISHED_OUTCOMES = setOf("failed", "succeeded", "interrupted")
+
+/** A finished run's cached said-line state: the line (null = nothing), failures so far, and settled. */
+internal data class SaidEntry(
+    val line: String?,
+    val failures: Int = 0,
+    val settled: Boolean = false,
+)
+
+internal sealed interface SaidOutcome {
+    data class Found(val line: String?) : SaidOutcome
+    data object Failed : SaidOutcome
 }
 
 internal fun toolPartCreated(body: String, tool: ToolRef): Long? {

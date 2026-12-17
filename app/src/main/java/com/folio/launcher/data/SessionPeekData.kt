@@ -616,6 +616,9 @@ object PeekText {
     /** A long report value is capped here, with the same ellipsis. */
     const val MAX_SAID_MARKDOWN_CHARS = 4000
 
+    /** A finished row's one-line said text is capped here, ellipsis included (brief f2a). */
+    const val MAX_SAID_LINE_CHARS = 140
+
     /** One ask's block of text is capped here, with [MORE_IN_OPENCODE] saying the rest is in the app. */
     const val MAX_ASK_CHARS = 4000
     const val MORE_IN_OPENCODE = "… more in OpenCode"
@@ -656,6 +659,66 @@ object PeekText {
             if (signal is SessionSignal.Final) return signal
         }
         return SessionSignal.None
+    }
+
+    /**
+     * One clean line from a finished assistant message's joined text (brief f2a): fenced code blocks
+     * are dropped whole (fences and their bodies), [plain] cleans the rest, list markers are
+     * stripped, blank and heading and marker/punctuation-only lines are skipped, and the first
+     * sentence containing a letter is whitespace-collapsed and capped at [MAX_SAID_LINE_CHARS] with
+     * an ellipsis. Null when nothing is left. Pure; never throws.
+     */
+    fun oneLine(text: String): String? {
+        if (text.isBlank()) return null
+        val kept = ArrayList<String>()
+        var inFence = false
+        for (raw in text.lineSequence()) {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("```")) {
+                inFence = !inFence
+                continue
+            }
+            if (inFence) continue
+            if (trimmed.isEmpty()) continue
+            if (HEADING_LINE.matches(trimmed)) continue
+            if (trimmed.none { it.isLetter() }) continue
+            kept += raw
+        }
+        if (kept.isEmpty()) return null
+        val cleaned = plain(kept.joinToString("\n"))
+        for (line in cleaned.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (HEADING_LINE.matches(trimmed)) continue
+            val body = trimmed.replaceFirst(LIST_MARKER, "").trim()
+            if (body.isEmpty() || body.none { it.isLetter() }) continue
+            val sentence = firstSentence(body) ?: continue
+            val collapsed = sentence.replace(WHITESPACE, " ").trim()
+            if (collapsed.isEmpty()) continue
+            return clip(collapsed, MAX_SAID_LINE_CHARS)
+        }
+        return null
+    }
+
+    /** The first sentence in [line] (ends at .!? followed by space or end, or the line end) with a letter. */
+    private fun firstSentence(line: String): String? {
+        var start = 0
+        var at = 0
+        while (at < line.length) {
+            val ch = line[at]
+            val ends = ch == '.' || ch == '!' || ch == '?'
+            if (ends && (at + 1 == line.length || line[at + 1].isWhitespace())) {
+                val candidate = line.substring(start, at + 1).trim()
+                if (candidate.any { it.isLetter() }) return candidate
+                start = at + 1
+            }
+            at++
+        }
+        if (start < line.length) {
+            val rest = line.substring(start).trim()
+            if (rest.any { it.isLetter() }) return rest
+        }
+        return null
     }
 
     /** Markdown as plain text: fences lose their marker lines, links keep their words. */
@@ -712,6 +775,9 @@ object PeekText {
     private val BOLD_UNDER = Regex("__([^_\\n]+)__")
     private val ITALIC = Regex("\\*([^*\\n]+)\\*")
     private val THREE_BLANKS = Regex("\\n{3,}")
+    private val HEADING_LINE = Regex("^#{1,6}(?:[ \\t].*)?$")
+    private val LIST_MARKER = Regex("^(?:[-*+•·]|\\d+[.)])\\s+")
+    private val WHITESPACE = Regex("\\s+")
 }
 
 /** An ask's capped text: what the card draws, and whether a "… more in OpenCode" line follows. */
