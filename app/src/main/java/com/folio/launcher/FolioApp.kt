@@ -8,6 +8,7 @@ import com.folio.launcher.telemetry.Telemetry
 import com.folio.launcher.data.AppRepository
 import com.folio.launcher.data.Connectivity
 import com.folio.launcher.data.PrefsStore
+import com.folio.launcher.data.ReplyChipsStore
 import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.UsageStore
 import com.folio.launcher.data.DeviceSignals
@@ -51,6 +52,8 @@ class FolioApp : Application() {
     lateinit var prefsStore: PrefsStore
         private set
     lateinit var usageStore: UsageStore
+        private set
+    internal lateinit var replyChipsStore: ReplyChipsStore
         private set
     lateinit var appRepository: AppRepository
         private set
@@ -101,6 +104,7 @@ class FolioApp : Application() {
             }
         }
         usageStore = UsageStore(this)
+        replyChipsStore = ReplyChipsStore(this)
         appRepository = AppRepository(this)
         ringer = RingerController(this)
         wallpaper = WallpaperRepository(this)
