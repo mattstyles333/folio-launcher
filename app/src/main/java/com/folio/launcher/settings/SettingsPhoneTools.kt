@@ -29,8 +29,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Settings › OpenCode › Phone tools: the master switch, one row per tool from the state (no tool
- * named here), a tap to ask for a missing permission, and how many projects are attached now.
+ * Settings › OpenCode › Phone tools: the master switch, an "Allow all" row for every missing
+ * permission of the tools left on, one row per tool from the state (no tool named here), quiet
+ * rows for the two special accesses while missing, and how many projects are attached now.
  */
 @Composable
 internal fun ColumnScope.SettingsPhoneToolsPage(
@@ -40,6 +41,8 @@ internal fun ColumnScope.SettingsPhoneToolsPage(
     onSetPhoneTools: (Boolean) -> Unit,
     onSetPhoneTool: (String, Boolean) -> Unit,
     onRequestPermissions: (List<String>) -> Unit,
+    onOpenUsageAccess: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
     onBackToSettings: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -59,7 +62,7 @@ internal fun ColumnScope.SettingsPhoneToolsPage(
     ) {
         Text(
             "Lets your agents ask this phone things while this screen is showing. " +
-                "Nothing is sent unless an agent asks, and only for what you switch on.",
+                "Nothing is sent unless an agent asks, and only for what you leave on.",
             color = PrintInk.copy(alpha = 0.4f),
             fontSize = 12.sp,
         )
@@ -74,6 +77,15 @@ internal fun ColumnScope.SettingsPhoneToolsPage(
             onChange = onSetPhoneTools,
             onClick = { onSetPhoneTools(!phone.on) },
         )
+        val onMissingPermission = phone.tools.filter { it.on && it.needs.isNotEmpty() && !it.granted }
+        if (phone.on && onMissingPermission.isNotEmpty()) {
+            val missing = onMissingPermission.flatMap { it.needs }.distinct()
+            val count = onMissingPermission.size
+            SettingsRow(
+                "Allow all",
+                "$count ${if (count == 1) "tool needs" else "tools need"} permission",
+            ) { onRequestPermissions(missing) }
+        }
         for (tool in phone.tools) {
             val needsPermission = tool.needs.isNotEmpty() && !tool.granted
             val deniedForGood = tool.needs.any { it in permissionsDeniedForGood }
@@ -121,13 +133,19 @@ internal fun ColumnScope.SettingsPhoneToolsPage(
                 detail = detail,
                 onClick = {
                     if (needsPermission) {
-                        if (tool.on) onSetPhoneTool(tool.name, false)
+                        if (deniedForGood && tool.on) onSetPhoneTool(tool.name, false)
                         askPermission()
                     } else {
                         onSetPhoneTool(tool.name, !tool.on)
                     }
                 },
             )
+        }
+        if (!state.hasUsageAccess) {
+            SettingsRow("Usage access", "Lets apps report screen time") { onOpenUsageAccess() }
+        }
+        if (!state.hasNowPlayingAccess) {
+            SettingsRow("Notification access", "Lets notifications and media work") { onOpenNotificationAccess() }
         }
     }
     Spacer(Modifier.height(12.dp))
