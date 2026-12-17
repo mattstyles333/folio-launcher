@@ -1,5 +1,6 @@
 package com.folio.launcher.phone
 
+import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -92,10 +93,25 @@ internal class PhoneMcp(
         }
         return replyFrame(id) {
             putJsonArray("content") {
-                add(buildJsonObject {
-                    put("type", "text")
-                    put("text", result.text)
-                })
+                val image = result.image
+                if (image != null) {
+                    add(buildJsonObject {
+                        put("type", "image")
+                        put("data", Base64.getEncoder().encodeToString(image.bytes))
+                        put("mimeType", image.mimeType)
+                    })
+                    if (result.text.isNotBlank()) {
+                        add(buildJsonObject {
+                            put("type", "text")
+                            put("text", result.text)
+                        })
+                    }
+                } else {
+                    add(buildJsonObject {
+                        put("type", "text")
+                        put("text", result.text)
+                    })
+                }
             }
             put("isError", result.isError)
         }

@@ -169,6 +169,7 @@ class HomeViewModel(
         app = app,
         scope = viewModelScope,
         prefsStore = prefsStore,
+        passHeld = { extra.value.passHeld },
     )
 
     private val docket: DocketCoordinator = DocketCoordinator(

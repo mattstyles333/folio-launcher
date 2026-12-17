@@ -3,11 +3,14 @@ package com.folio.launcher.phone
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.Build
 import android.os.PowerManager
+import com.folio.launcher.BuildConfig
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -19,14 +22,15 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
 /**
- * The phone's own state: local time and zone, battery, ringer, network and whether the screen is
- * on. Read-only and permissionless; any field the system won't give up is left out, never guessed.
+ * The phone's own state: local time and zone, battery, ringer, network, screen, Opagent's version,
+ * phone model, Android version, font scale and dark mode. Read-only and permissionless; any field
+ * the system won't give up is left out, never guessed.
  */
 internal class StatusTool(private val app: Context) : PhoneTool {
     override val name: String = "status"
     override val title: String = "Phone status"
     override val description: String =
-        "Reads the phone's current state: local time and time zone, battery percent and whether it is charging, ringer mode, network type and whether the screen is on."
+        "Reads the phone's current state: local time and time zone, battery percent and whether it is charging, ringer mode, network type, screen, Opagent version, model, Android version, font scale and dark mode."
     override val inputSchema: JsonObject = buildJsonObject {
         put("type", "object")
         putJsonObject("properties") {}
@@ -43,6 +47,16 @@ internal class StatusTool(private val app: Context) : PhoneTool {
         val ringer = readRinger()
         val network = readNetwork()
         val screenOn = readScreenOn()
+        val model = runCatching { Build.MODEL }.getOrNull()?.takeIf { it.isNotBlank() }
+        val android = runCatching { Build.VERSION.RELEASE }.getOrNull()?.takeIf { it.isNotBlank() }
+        val fontScale = runCatching {
+            val scale = app.resources.configuration.fontScale
+            if (scale > 0f) (scale * 100f).roundToInt() / 100.0 else null
+        }.getOrNull()
+        val darkMode = runCatching {
+            (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }.getOrNull()
 
         val body = buildJsonObject {
             if (now != null) put("time", now)
@@ -52,6 +66,12 @@ internal class StatusTool(private val app: Context) : PhoneTool {
             if (ringer != null) put("ringer", ringer)
             if (network != null) put("network", network)
             if (screenOn != null) put("screen_on", screenOn)
+            val version = runCatching { BuildConfig.VERSION_NAME }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (version != null) put("app_version", version)
+            if (model != null) put("model", model)
+            if (android != null) put("android", android)
+            if (fontScale != null) put("font_scale", fontScale)
+            if (darkMode != null) put("dark_mode", darkMode)
         }
         return PhoneToolResult(body.toString())
     }

@@ -96,10 +96,14 @@ data class Prefs(
      * resolution is kept so a restart can't re-read a newer time and make an old ask look fresh.
      */
     val openCodeAskTimes: Map<String, Long> = emptyMap(),
-    /** Phone tools for agents on the saved OpenCode server: off unless the owner switches it on. */
-    val phoneTools: Boolean = false,
-    /** Tool names switched on under the master switch; only these are offered. */
-    val phoneToolsOn: Set<String> = emptySet(),
+    /**
+     * Phone tools for agents on the saved OpenCode server, on by default. The 2.10.0 keys
+     * `phoneTools` / `phoneToolsOn` are deleted: the stored blob ignores unknown keys, so a phone
+     * that saved "off" under 2.10.0 comes up ON — intended.
+     */
+    val phoneToolsEnabled: Boolean = true,
+    /** Tool names switched off under the master switch; every other tool is on. */
+    val phoneToolsOff: Set<String> = emptySet(),
     /** Tool name → last call time (ms): names and times only, never results or arguments. */
     val phoneToolReads: Map<String, Long> = emptyMap(),
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */

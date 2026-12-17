@@ -22,13 +22,14 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   "always" — a session create, a prompt / follow-up prompt, and a hold-to-stop interrupt),
   only on a press: Send, Deny, a full approve-hold or stop-hold on the docket, or Ask's Send with
   OpenCode chosen, with Basic auth; plus the client-MCP WebSocket (`/api/experimental/client-mcp`,
-  wss, saved server only, saved pair only, only while Opagent is on screen, off by default and
-  answering only the phone tools the owner has switched on and permitted); and the diagnostics
+  wss, saved server only, saved pair only, only while Opagent is on screen, on by default and
+  answering only the phone tools the owner has left on and permitted); and the diagnostics
   endpoint baked in by release CI (`FOLIO_DIAGNOSTICS_URL`; crash reports, errors and start-up time
   only, no content, no keys; off via Settings › Advanced › Diagnostics). Phone tool results never
-  reach logs, telemetry or prefs: only the tool's name and call time are stored — except the
-  lines an agent sends with `home_show`, which are kept on the phone in `tidbits.json` to be drawn
-  and never reach logs or telemetry.
+  reach logs, telemetry or prefs: only the tool's name and call time are stored, and no tool ever
+  returns the OpenCode address or password, the OpenRouter key or any token. The one exception to
+  "not stored": lines an agent sends with `home_show` are kept on the phone in `tidbits.json` to
+  be drawn, and never reach logs or telemetry.
 - Never write that URL in code, tests, docs or commits. Never build an API key or server credential
   into the APK or CI: the repo and its Releases are public.
 - The OpenRouter key is pasted in Settings → Advanced → Jev and lives only in `Prefs`; the OpenCode

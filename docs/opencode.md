@@ -144,12 +144,17 @@ client-MCP phone socket, and the five writes.
 ### Phone tools
 
 - With the owner's OpenCode saved, Opagent can offer the owner's agents a few read-only phone
-  tools. Off by default: Settings › OpenCode › Phone tools has a master switch (off) and one switch
-  per tool (off). A tool that needs an Android permission asks for exactly that list when its switch
-  is turned on, stays off if that is refused, and is neither listed nor callable until granted.
-  Tapping a row that says it needs a permission asks again; when Android will no longer show the
-  dialog, it opens the app's App info page instead. The tools are `status`, `location`,
-  `calendar`, `notifications`, `clipboard`, `home_show` and `home_read`, described below.
+  tools. On by default: Settings › OpenCode › Phone tools has a master switch (on) and one switch
+  per tool (on); a tool is off only when its switch is turned off. A tool that needs an Android
+  permission asks for exactly that list when its switch is turned on, stays off if that is refused,
+  and is neither listed nor callable until granted. When the master is on and any switched-on tool
+  lacks a permission, an "Allow all" row at the top of the list asks for every missing permission of
+  those tools in one request. Under the list, Usage access and Notification access rows open the
+  system pages while either special access is missing (`apps` needs usage access; `notifications`
+  and `media` need notification access). Tapping a row that says it needs a permission asks again;
+  when Android will no longer show the dialog, it opens the app's App info page instead. The tools
+  are `status`, `location`, `calendar`, `notifications`, `clipboard`, `apps`, `settings`,
+  `media`, `screen`, `home_show` and `home_read`, described below.
 - The socket is `GET /api/experimental/client-mcp?name=phone&location[directory]=…` upgraded to a
   wss WebSocket on the saved server with the saved Basic pair (`OpenCodeClient.openClientMcp` over
   the `data/OpenCodeWire.kt` transport).
@@ -158,7 +163,7 @@ client-MCP phone socket, and the five writes.
   `notifications/tools/list_changed` when the offered list changes). The tool list is read fresh on
   every frame, so a switched-off or unpermitted tool is never listed or callable.
 - A socket is open only while Opagent is on screen with a live OpenCode link, the master switch is
-  on, at least one switched-on tool has its Android permissions, and there is a recent project
+  on, at least one tool left on has its Android permissions, and there is a recent project
   directory. Leaving the screen, a link failure, a 401, a server or pair change, switching the
   master off or switching off the last usable tool closes every socket and stops reconnecting.
 - One socket per recent project directory, four at most (`SessionBoard.projects`: unarchived roots
@@ -169,12 +174,15 @@ client-MCP phone socket, and the five writes.
   socket that stayed up 30 s or more resets it). HTTP 401/403 (`refused`) and 404 (`unsupported`)
   stop that link for good and show on Settings' Phone tools row ("OpenCode refused the connection" /
   "this OpenCode has no phone tools yet").
-- Only each tool's name and last call time are stored, in `Prefs` (`phoneTools`, `phoneToolsOn`,
-  `phoneToolReads`). Arguments and results are never logged, telemetered or stored, except the
-  lines an agent sends with `home_show`, kept on the phone to be drawn (see Home lines below).
+- Only each tool's name and last call time are stored, in `Prefs` (`phoneToolsEnabled`,
+  `phoneToolsOff`, `phoneToolReads`; the 2.10.0 `phoneTools` / `phoneToolsOn` keys are ignored, so a
+  phone that saved "off" under 2.10.0 comes up on). Arguments and results are never logged,
+  telemetered or stored, except the lines an agent sends with `home_show`, kept on the phone to be
+  drawn (see Home lines below).
 - `status` (no arguments, no permission) returns JSON with the fields the system gives up: `time`
   (local ISO offset time), `zone`, `battery_percent`, `charging`, `ringer` (`sound`/`vibrate`/
-  `silent`), `network` (`wifi`/`cellular`/`other`/`none`) and `screen_on`; a field the system won't
+  `silent`), `network` (`wifi`/`cellular`/`other`/`none`), `screen_on`, `app_version` (Opagent's
+  version), `model`, `android` (release), `font_scale` and `dark_mode`; a field the system won't
   answer is left out.
 - `location` (no arguments; `ACCESS_COARSE_LOCATION` + `ACCESS_FINE_LOCATION`) returns `latitude`,
   `longitude`, `accuracy_m`, `age_s`, `provider`, `fresh` and `speed_mps` when the fix has it. It
@@ -189,6 +197,25 @@ client-MCP phone socket, and the five writes.
   skipped. Nothing is kept: the listener only hands over what is in the shade at that moment.
 - `clipboard` (no arguments, no permission) returns `text` (2,000 characters at most) and
   `truncated`. A clip marked sensitive is refused, never returned.
+- `apps` (no arguments, no permission; needs usage access for `today` and `last_app`) returns
+  `pins` (up to four dock apps: `label`, `package`), `most_used` (up to 20 apps by Opagent's own
+  usage ranking: `label`, `package`, `opens_7d`, `opens_30d`, `last_opened` ISO), `hidden_count`
+  and `installed_count`; with usage access also `today` (up to 15 apps, largest first: `label`,
+  `package`, `foreground_min`) and `last_app` (`label`, `package`, the most recently used app other
+  than Opagent). Labels come from Opagent's app repository.
+- `settings` (no arguments, no permission) returns Opagent's own settings as a flat JSON object:
+  `home_style`, `motion_speed`, `show_clock`, `ask_provider`, `automatic_updates`, `pass_held`,
+  `diagnostics`, `open_code_connected`, `jev_key_set`, `phone_tools_on`, `phone_tools_off`, `pins`,
+  `hidden_apps` and `photos_count`. The OpenCode address and password, the OpenRouter key and any
+  token are never returned.
+- `media` (no arguments; needs the notification access Settings › Now playing grants) returns
+  `playing` (boolean), `app`, `title` and `artist` when known, or `{"playing": false}` when no
+  session is active; without the access it returns an error ("Notification access is off for
+  Opagent.").
+- `screen` (no arguments, no permission) returns a JPEG of Opagent's own window (longest side
+  1,280 px, quality 70) as MCP image content, with one line naming what is showing (`home_print`,
+  `home_pass`, `docket`, `settings`, `onboarding`, `safe_mode`) and its size. It cannot see other
+  apps, needs no permission, and the picture is never written to disk.
 - `home_show` (`lines`: array of line objects, at most six kept; no permission) replaces the
   owner's home lines with the set and returns `accepted`, `shown_now`, `dropped` (index and
   reason) and `notes`. Each line has `kind` (`nudge`, `quote`, `session`, `weather` or `info`),
