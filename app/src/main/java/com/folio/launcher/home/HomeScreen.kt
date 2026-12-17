@@ -1031,6 +1031,7 @@ fun HomeScreen(
                     onApprovePermission = onApprovePeekPermission,
                     onInterruptSession = onInterruptSession,
                     onSendFollowUp = onSendFollowUp,
+                    replyChips = state.replyChips,
                 )
             }
         }

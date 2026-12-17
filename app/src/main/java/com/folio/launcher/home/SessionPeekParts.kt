@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
@@ -1214,6 +1215,8 @@ internal fun FollowUpBar(
     armed: (Long) -> Boolean,
     onSend: (String) -> Unit,
     modifier: Modifier = Modifier,
+    chips: List<String> = emptyList(),
+    onChip: (String) -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
     var draft by remember { mutableStateOf("") }
@@ -1227,53 +1230,143 @@ internal fun FollowUpBar(
             sendNow.value(text)
         }
     }
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (draft.isEmpty() && chips.isNotEmpty()) {
+            ReplyChipRow(
+                lines = chips,
+                enabled = enabled,
+                armed = armed,
+                onTap = onChip,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .clip(RowShape)
+                    .background(PrintInk.copy(alpha = 0.07f))
+                    .border(1.dp, PrintInk.copy(alpha = 0.22f), RowShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    enabled = enabled && !sending,
+                    singleLine = true,
+                    textStyle = DocketOptionStyle.copy(color = PrintInk),
+                    cursorBrush = SolidColor(PrintInk),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submit() }),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        Box {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = "Reply to session…",
+                                    style = DocketOptionStyle,
+                                    color = PrintMute,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+            }
+            QuietSlab(
+                label = if (sending) "Sending…" else "Send",
+                enabled = canSend,
+                armed = armed,
+                modifier = Modifier.width(86.dp),
+                onOpen = submit,
+            )
+        }
+    }
+}
+
+/**
+ * Up to three reply chips in one row above the follow-up field: one tap stages the line for the
+ * docket's 3 s undo bar, never an immediate send. The docket's quiet outlined slab look, equal
+ * weights, one line ellipsised, at least 48 dp tall, the same grace as every other control.
+ */
+@Composable
+private fun ReplyChipRow(
+    lines: List<String>,
+    enabled: Boolean,
+    armed: (Long) -> Boolean,
+    onTap: (String) -> Unit,
+) {
+    val tapNow = rememberUpdatedState(onTap)
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .weight(1f)
-                .heightIn(min = 44.dp)
-                .clip(RowShape)
-                .background(PrintInk.copy(alpha = 0.07f))
-                .border(1.dp, PrintInk.copy(alpha = 0.22f), RowShape)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            BasicTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                enabled = enabled && !sending,
-                singleLine = true,
-                textStyle = DocketOptionStyle.copy(color = PrintInk),
-                cursorBrush = SolidColor(PrintInk),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { submit() }),
-                modifier = Modifier.fillMaxWidth(),
-                decorationBox = { inner ->
-                    Box {
-                        if (draft.isEmpty()) {
-                            Text(
-                                text = "Reply to session…",
-                                style = DocketOptionStyle,
-                                color = PrintMute,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        inner()
-                    }
-                },
+        lines.take(3).forEach { line ->
+            ReplyChip(
+                line = line,
+                enabled = enabled,
+                armed = armed,
+                modifier = Modifier.weight(1f),
+                onTap = { tapNow.value(line) },
             )
         }
-        QuietSlab(
-            label = if (sending) "Sending…" else "Send",
-            enabled = canSend,
-            armed = armed,
-            modifier = Modifier.width(86.dp),
-            onOpen = submit,
+    }
+}
+
+@Composable
+private fun ReplyChip(
+    line: String,
+    enabled: Boolean,
+    armed: (Long) -> Boolean,
+    modifier: Modifier = Modifier,
+    onTap: () -> Unit,
+) {
+    val tapNow = rememberUpdatedState(onTap)
+    Box(
+        modifier
+            .heightIn(min = 48.dp)
+            .clip(RowShape)
+            .background(Color.Transparent)
+            .border(width = 1.dp, color = PrintInk.copy(alpha = if (enabled) 0.35f else 0.18f), shape = RowShape)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clearAndSetSemantics {
+                contentDescription = "Send “$line”"
+                if (enabled) {
+                    role = Role.Button
+                    onClick(label = "Send “$line”") {
+                        if (armed(SystemClock.uptimeMillis())) tapNow.value()
+                        true
+                    }
+                } else {
+                    disabled()
+                }
+            }
+            .pointerInput(enabled, line) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!armed(down.uptimeMillis)) return@awaitEachGesture
+                    if (waitForUpOrCancellation() != null) tapNow.value()
+                }
+            }
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = line,
+            style = DocketOptionStyle,
+            color = PrintInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

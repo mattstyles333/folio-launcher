@@ -10,7 +10,9 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   service, no media3, and no car templates or microphone (no `RECORD_AUDIO`, no voice search beyond
   the session's empty default). Opagent posts no notification of its own, and a session's title or
   text is never logged: the now-playing metadata comes from the system's notification listener, and
-  session data goes nowhere beyond the OpenCode calls described below.
+  session data goes nowhere beyond the OpenCode calls described below. The short follow-up lines
+  he sends are counted on the phone to offer as reply chips, are never sent anywhere except as the
+  follow-up he taps, never reach telemetry or logs, and are cleared from Settings › Advanced.
 - Icon packs,
   news/feed, accounts, ads, network beyond Bing wallpaper, GitHub's releases API and Opagent's own
   release APK (self-update only, Settings › Updates and its `update/` package), OpenRouter (Jev +

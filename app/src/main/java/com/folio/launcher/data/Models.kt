@@ -193,4 +193,8 @@ data class HomeUiState(
     val askSending: Boolean = false,
     /** What the last press did, with the overlay instance that sent it; null = nothing to show. */
     val askOutcome: AskOutcome? = null,
+    /** Up to three short follow-up lines for the docket's reply chips (learned lines, then seeds). */
+    val replyChips: List<String> = emptyList(),
+    /** How many learned follow-up lines the phone keeps (Settings › Advanced). */
+    val replyChipsKept: Int = 0,
 )
