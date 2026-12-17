@@ -13,6 +13,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 
 /**
  * The user's own OpenCode server, over the https address and password pasted in Settings (contract
@@ -575,6 +577,13 @@ class OpenCodeClient(baseUrl: String, private val password: String) {
             }
         }
     }
+
+    /**
+     * Opens the per-directory client-MCP WebSocket on the saved server (wss, same Basic auth) for
+     * [listener]. Callers never see the transport or the password.
+     */
+    fun openClientMcp(directory: String, listener: WebSocketListener): WebSocket =
+        wire.openClientMcp(directory, listener)
 
     /** `Session.create`: only the client's id and the project's directory; the agent is the server's. */
     private fun createBody(id: String, directory: String): String = buildJsonObject {

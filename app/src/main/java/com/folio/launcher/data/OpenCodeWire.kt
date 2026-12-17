@@ -17,11 +17,14 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 
 /**
  * What one read of the OpenCode server found: a board, or why there isn't one — and, when an ask's
@@ -204,6 +207,14 @@ internal class OpenCodeTransport(
     private val streamHttp: OkHttpClient by lazy {
         http.newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    /** Client for the long-lived client-MCP WebSocket (no read timeout; pings every 20 s). */
+    private val socketHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .build()
     }
 
@@ -393,6 +404,26 @@ internal class OpenCodeTransport(
         } finally {
             handle?.dispose()
         }
+    }
+
+    /**
+     * Opens the client-MCP WebSocket for [directory] on the saved server: https only (OkHttp's wss
+     * upgrade), the same Basic header as every other call. [listener] receives the frames on
+     * OkHttp's own threads; the caller owns close and reconnect.
+     */
+    fun openClientMcp(directory: String, listener: WebSocketListener): WebSocket {
+        val https = base.toHttpUrl()
+        require(https.scheme == "https") { "OpenCode sockets are wss only" }
+        val url = https.newBuilder()
+            .addPathSegments("api/experimental/client-mcp")
+            .addQueryParameter("name", "phone")
+            .addQueryParameter("location[directory]", directory)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", auth)
+            .build()
+        return socketHttp.newWebSocket(request, listener)
     }
 
     private fun readBody(

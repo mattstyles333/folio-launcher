@@ -35,6 +35,8 @@ internal class OpenCodeCoordinator(
     private val closePeek: () -> Unit,
     private val noteBuzz: (SessionBoard) -> Unit,
     private val syncPeekHeader: (SessionBoard) -> Unit,
+    private val onLinkLive: (OpenCodeClient, List<String>) -> Unit,
+    private val onLinkDown: () -> Unit,
 ) {
     private val boardStore = BoardStore(app)
 
@@ -365,6 +367,7 @@ internal class OpenCodeCoordinator(
 
     /** Leaves the board and its status empty: nothing set up, nothing to show. */
     private fun forgetOpenCode() {
+        onLinkDown()
         cancelPeekJob()
         cancelPeekTotalsJob()
         extra.update {
@@ -409,6 +412,7 @@ internal class OpenCodeCoordinator(
         openCodeJob = null
         eventStreamJob?.cancel()
         eventStreamJob = null
+        onLinkDown()
     }
 
     /**
@@ -471,9 +475,15 @@ internal class OpenCodeCoordinator(
     private suspend fun pollOpenCode() {
         while (true) {
             // The gate comes before the read: no network, no request (brief folio-off-1).
-            if (!pollAllowed()) return
+            if (!pollAllowed()) {
+                stopOpenCodePoll()
+                return
+            }
             try {
-                if (openCodeTick()) return
+                if (openCodeTick()) {
+                    stopOpenCodePoll()
+                    return
+                }
             } catch (e: CancellationException) {
                 // Our own job cancelled (Opagent stopped, or a new poll replaced this one) ends the
                 // loop; a timeout inside the tick is not that, and is a failed read like any other.
@@ -482,7 +492,11 @@ internal class OpenCodeCoordinator(
             } catch (e: Exception) {
                 openCodeFailed()
             }
-            val delayMs = nextDelayMs() ?: return
+            val delayMs = nextDelayMs()
+            if (delayMs == null) {
+                stopOpenCodePoll()
+                return
+            }
             withTimeoutOrNull(delayMs) { pollWake.receive() }
         }
     }
@@ -592,9 +606,10 @@ internal class OpenCodeCoordinator(
      */
     private fun openCodeFailed() {
         // Brief folio-off-1: the count drives the backoff and the label ([LinkPolicy] reads it); a
-        // network change and a good read reset it.
+        // network change and a good read reset it. A link that is not Ok keeps no phone sockets.
         consecutiveFailures += 1
         extra.update { it.copy(openCodeLink = OpenCodeLink.Unreachable) }
+        onLinkDown()
     }
 
     /** One read. True ends the loop, after a refused password; every other outcome goes on. */
@@ -611,7 +626,8 @@ internal class OpenCodeCoordinator(
         // flight bumps the store's, and the save this read would make is dropped rather than
         // recreating the file that change removed.
         val generation = boardStore.generation()
-        val fetch = clientFor(prefs.openCodeUrl, prefs.openCodePassword).fetch(
+        val client = clientFor(prefs.openCodeUrl, prefs.openCodePassword)
+        val fetch = client.fetch(
             prefs.openCodeAskTimes, prefs.openCodeSeen, prefs.openCodeSeenBaseline,
         )
         // A paste while the read was on its way has its own first tick: this one's rows are
@@ -662,6 +678,7 @@ internal class OpenCodeCoordinator(
                     // the prefs fresh: a row marked seen while this read was in flight must keep its
                     // cleared quote in the saved rail, not come back from this read's older snapshot.
                     persistBoard(board, prefsStore.data.first(), readAtMs, generation)
+                    onLinkLive(client, board.projects.map { it.directory })
                 }
             }
             // Contract §3: stop until the address or password changes. Never another server's rows.
