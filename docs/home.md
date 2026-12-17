@@ -32,7 +32,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 |---|---|
 | Home composition | `home/HomeScreen.kt` |
 | Print + ringer grades | `home/WallpaperLayer.kt` (full colour / 50% sat / grey) |
-| Rail + pull-up sheet | `home/Rail.kt`, `home/Sheet.kt`, `recents/ExpandingDock.kt` — finger-tracked sheet, LazyGrid of every app |
+| Rail + pull-up sheet | `home/Rail.kt`, `home/Sheet.kt`, `recents/ExpandingDock.kt` — the four-icon rail, finger-tracked sheet, LazyGrid of every app |
 | App shortcuts | `data/AppShortcuts.kt` (`AppShortcut`; `AppShortcuts.pick`: enabled only, manifest first, then dynamic, each by the app's rank, four at most). `AppRepository.shortcuts` / `startShortcut`: `LauncherApps.getShortcuts` (MATCH_MANIFEST \| MATCH_DYNAMIC, the held icon's own activity) only while `hasShortcutHostPermission()` (Opagent is Home); every call in `runCatching`, because a role lost mid-call or a locked user throws. Read off the main thread on each long-press (`HomeViewModel.shortcuts`), no cache. Menu UI: `home/AppMenu.kt` (`AppMenuOverlay`, hosted by `HomeScreen` above search; anchored to the held icon through `MenuAnchor`; VoidBlack card; icons at 24 dp in the ringer's grade). |
 | Ringer develop | Long-press print — `GradeReveal` circular clip in `home/WallpaperLayer.kt`; on the pass its wash is drawn over the ground in `home/HomeScreen.kt` |
 | Onboarding | Role → Bing auto-fetch → one Allow walk (DND, usage, then notification access for Spotify). All skippable. The walk is `onboarding/AccessWalk.kt`, driven by `HomeViewModel` (survives process death); the activity only opens the Settings screen it's asked for. Set as Home (onboarding or Settings) opens the system's Home app settings when the role request comes back refused within 500 ms, i.e. without its dialog ("Don't ask again"). |
@@ -44,7 +44,8 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 
 - `Sessions` or `Print`, one switch, stored in Prefs and chosen in Settings › Home (brief sh-3): the
   stored choice while OpenCode is configured, else Sessions once it is, and always Print while it
-  isn't (`Prefs.resolvedHomeStyle`, `data/PrefsStore.kt`).
+  isn't (`Prefs.resolvedHomeStyle`, `data/PrefsStore.kt`). While OpenCode isn't configured the row
+  says "Print · connect OpenCode for Sessions" and a tap stores nothing.
 - Print is the photograph.
 - Sessions is the pass only while it has something to say (brief ip-1): while a session is waiting
   or running, and for 30 s after the last of them finishes (so a run is seen to land in "finished"),
@@ -67,6 +68,9 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   slot with the quote or the Pulse Rail, and the pass — in the house's develop easing, or an instant
   swap under Remove animations (or power saving). Nothing else is choreographed; the sheet, search,
   Ask, Settings and an open docket carry on over it.
+- Settings › Motion cycles Calm → Normal → Lively (`MotionSpeed`: scales 1.4 / 1 / 0.65), which
+  paces the pass's motion (ticket drop-in, tear-off, count flaps, progress bands); Remove
+  animations and power saving still bypass it.
 - Sessions shapes the whole home in `home/SessionsHome.kt` (`home/PassLayout.kt` the fit and fixed
   row heights, `home/PassMotion.kt` the motion, `home/SessionsBoard.kt` the board behind "+N more"):
   under the clock one counts line, then waiting (orange-edged tickets, oldest first), running (rows
@@ -81,10 +85,10 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   adds no height, so `PassLayout`'s fit is unchanged. Muted words on the frost itself, off a plate
   (the counts line's DONE and dots, the link's line), use `FrostMute` (PrintInk at 0.7), not PrintMute. The board behind "+N more" and Settings stand
   on the same frost under the darker `FrostScrim.Page`. The docket keeps its own paper.
-- Front shows each Ultra task as its own row. A running task's short status replaces the project
-  label when present; a report that leaves an owner step or says it is not done gets an orange
-  ticket until opened or 24 hours old. A front question opens from the oldest waiting task, or
-  from a separate front ticket when no task is asking.
+- The retired `front`/`Ultra` task rows are gone; a running session's subagents roll up to its
+  root row, and Report parsing stays in the docket (`docs/opencode.md`).
+- After a running row's title sits its live tool activity (`nowLine`: "running command", "editing
+  files", "thinking", or a short status) or its project label, then its teal subagent dots.
 - A running row's line under it is its progress, in one teal (`PassRun`, `ui/Theme.kt`) and only
   that: with a to-do list it is a determinate fill from the left (`done/total` before the timer,
   11 sp PrintMute), growing over 400 ms and snapping back when it shrinks, its leading edge a 12 dp
@@ -97,6 +101,15 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Motion: nothing moves on first load or with nothing live; a ticket drops in, a fill grows or a band
   laps a running row, a count splits its flap, an answered ticket tears off, a link down freezes the
   pass; all of it in draw, no composition reads.
+- RUSH: only the single oldest waiting ticket whose wait has reached 15 minutes is marked RUSH — its
+  timer reads "RUSH …" and its orange edge is 5 dp rather than 3 dp.
+- HOLD (focus clip): the pass header's HOLD pill holds incoming asks for this process only. While
+  held, waiting tickets tuck under a dashed "CLIP · N asks held · tap to release" row (the pill
+  reads "HELD · N"); non-rush buzzes pause, and only a waiting ticket past 15 minutes (RUSH) still
+  buzzes through. Tap the pill or the clip row to release.
+- Service.: the first time in a calendar day that live work (waiting or running) clears to none
+  while the link is Ok and the board is not stale or pre-read, the pass shows "Service." for 1.6 s
+  with a two-part gentle buzz; the day is stored in Prefs so it plays at most once a day.
 - A link down says so quietly (brief folio-off-3): while the home's link is Offline or NotAnswering,
   the counts line's slot becomes one quiet line — "Offline · last seen 4m ago" or "OpenCode not
   answering · last seen 4m ago" (just the state when no read ever landed) — the rows dim, their
@@ -193,7 +206,8 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   and so does a press that travels past touch slop any other way (a slow slide left, a pull that
   leans sideways first). Tap, swipe-to-hide and drags are unchanged. Rail long-press is still pin
   (it buzzes when the hold registers; a roll under touch slop as the finger lifts is still a hold);
-  dragging reorders, following the finger in right-to-left layouts too.
+  dragging reorders, following the finger in right-to-left layouts too. Settings › Advanced › Reset
+  pins fills the four slots from use again.
 
 ### Swipe down
 
@@ -209,6 +223,17 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   swipe right never counts as a swipe left. A swipe that starts in the print's outer ~30 dp on
   either side (the system Back strips under gesture navigation) is system Back, not a print swipe:
   Opagent claims no gesture exclusion there, and Back on the idle print does nothing.
+
+### The pass's waiting tickets
+
+- Swipe-to-answer: a waiting ticket with a simple single-question form (a Yes/No Boolean, or one
+  closed-choice Text question without custom free text, answerable and not frozen) can be swiped
+  right for its primary answer (Yes, or the first option) or left for No when the field is
+  Boolean; the drag previews the answer and fires at 36% of the ticket's width.
+- A completed swipe hides the ticket and queues the answer for 3 s behind "Sending “<label>”… ·
+  UNDO"; UNDO cancels and sends nothing. After 3 s one form reply is sent with the fingerprint
+  shown; permissions and multi-question, free-text or malformed forms never swipe. Detail:
+  `docs/opencode.md`.
 
 ### Bing prints and Your photos
 
@@ -238,7 +263,8 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 - Settings › Your photos: the system photo picker (`PickMultipleVisualMedia`, images only, up to 30,
   numbered in the order picked where the picker can). Google Photos is in it when it's the picker's
   cloud app. Each photo is decoded and cut as Choose photo's is (upright, shrunk to just cover the
-  print, only its cover window kept, JPEG q92) into `files/roll/`; picker URIs are never kept.
+  print, only its cover window kept, JPEG q92) into `files/roll/`; picker URIs are never kept, and
+  Opagent declares no broad storage permission.
 - Progress and the outcome show under the row until the print next changes ("Adding 3 of 12…",
   "Added 11 photos, 1 couldn't be read"); a photo that can't be read is skipped.
 - Two or more photos are a roll, which becomes the print (the first, today). One alone is a print of
@@ -265,6 +291,9 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   Android 14+'s opt-in to start it from the background.
 - Prefer Spotify if several sessions are active. Never mirrored in right-to-left languages. Once the
   sheet rises over the faded strip, taps there are the sheet's.
+- Notification access (`Settings › Now playing`) lets Opagent see Spotify's session (the onboarding
+  walk finds Opagent, switches it on, Back). Android 13+ greys the switch out for an APK installed
+  from a browser or file manager: Settings › Apps › Opagent › ⋮ › Allow restricted settings first.
 
 ### Clock
 

@@ -64,7 +64,8 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   ASKS YOU shows numbered questions from a needs-owner message if no form is shown.
   Otherwise LAST SAID shows the message as plain text (about 1,200 characters). Pending question
   forms and permissions still appear above this section under ASKS when the row needs you. The
-  three GETs repeat every 5 s only while the sheet is open.
+  three GETs repeat every 5 s only while the sheet is open, never once it is closed or Opagent is
+  off screen.
 - A question is answered on the docket, field by field (a full-width row per option, a box for
   free text, Yes/No), Send enabled only when `PeekAnswer.build` would produce a valid answer; only
   string, multiselect and boolean fields are answered — a number, `external`, hidden or conditional
@@ -86,7 +87,8 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   the running ids change and every 6th, the forms and permissions of the working sessions on the
   first and every 3rd, and on that same first-and-every-3rd cadence at most four todo reads (the
   newest assistant messages of a running root whose `time.updated` moved since its last read, one
-  or two GETs each, cached per session id); nothing at all until both are set.
+  or two GETs each, cached per session id); nothing at all until both are set. The only path sent
+  is the picked project's directory, in the session create, alongside Opagent's own client-made id.
 - GETs per tick, on top of the two every tick already costs:
 
   | Tick | GETs |
@@ -97,11 +99,23 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
 
   Parent-edge lookups (at most 8 GETs) and an ask's one timestamp GET ride the same gate; at most
   four requests are in flight at once.
-- Answers and Ask are the only writes: Send on a question, Deny, or a full hold on approve, each
-  sends one POST — the form's `answer` (option values, text, numbers, booleans as the form asks) or
-  a permission `decision` of once or reject — and only after re-reading that session's asks to check
-  the same form or request is still pending; a tap on approve alone sends nothing, and "always" is
-  never sent.
+- The writes are exactly five POSTs, each sent once, never retried: a form reply (`answer`), a
+  permission reply (`decision` of once or reject — never "always"), a session create, a prompt
+  (Ask's first prompt or a docket follow-up), and an interrupt (hold-to-stop). A form reply or
+  permission decision is sent only after re-reading that session's asks and only if the same form
+  or request id and shown-content fingerprint still match; a tap on approve alone sends nothing.
+  A docket follow-up or hold-to-stop sends directly once the same card is still open and the same
+  server pair is still saved; one answer at a time app-wide.
+- Swipe-to-answer on the pass is that same form-reply POST: a simple single-question waiting form
+  (Yes/No Boolean or one closed-choice Text field, no custom text, answerable, not frozen) can be
+  swiped right for the primary answer or left for No; it waits 3 s behind "Sending “<label>”… ·
+  UNDO" before one reply leaves, re-read with the fingerprint shown; UNDO sends nothing.
+- The docket's "Reply to session…" field and Send appear for a non-waiting session (running or
+  finished) when its read hasn't failed; Send sends one prompt POST with the trimmed text and
+  shows "Sent." / "Session is no longer active." For a working session with no ask pending,
+  **Hold to stop** is an 800 ms pointer-uptime hold (same armed grace and anti-slip rule, no click
+  action so TalkBack or a key can't stop it, says "Stopping…" while in flight) that sends one
+  interrupt POST and says "Stopped." / "Already idle."
 
 ### Ask with OpenCode chosen
 
@@ -116,14 +130,20 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   chosen app and the directory is still offered ("OpenCode's address changed. Open Ask again."),
   then one create in the directory and one prompt with the typed text (the server's default agent),
   each once.
-- A write that never connected says "Couldn't reach OpenCode."; a status says "OpenCode refused that
-  (<status>)."; a lost create reply is checked once by its id and otherwise says "Couldn't tell if
-  it started. Check the rail."; a prompt refused or lost says "Started an empty session…" or
-  "…couldn't tell if the message arrived…"; any 401 says "OpenCode refused the password. Fix it in
-  Settings." and stops the poll only while that pair is still saved.
+- The server's own default agent and model run the new session. What the overlay says on failure:
+  "Couldn't reach OpenCode." (nothing was created); "OpenCode refused that (<status>)." (nothing
+  was created); "Couldn't tell if it started. Check the rail." (the create's reply was lost and one
+  read by its id couldn't confirm it); "Started an empty session in <project>; OpenCode refused the
+  message (<status>)."; "Started an empty session in <project>; the message didn't go."; "Started in
+  <project>, but couldn't tell if the message arrived. Check the rail."; and "OpenCode refused the
+  password. Fix it in Settings." (any 401, stopping the poll only while that pair is still saved).
+- No projects yet shows "Open OpenCode to start a session."; a pick that drops off the list asks
+  "Pick a project again."; a server changed since the overlay opened says "OpenCode's address
+  changed. Open Ask again." With nothing typed, the "Open OpenCode" suggestion chip (or swiping left
+  on the print) still just opens the app.
 - "Started in <project>." holds 1.2 s, with Send gone and the field read-only, then the overlay
   closes; results only apply to the overlay instance that sent them, and the text is kept nowhere
-  once it closes.
+  once it closes. The rail shows the new session by its usual rules once it is working.
 
 ### The Pulse Rail, the docket and its dismissal
 
@@ -168,8 +188,8 @@ This is the whole edge: what is read, when the poll and SSE stream run, the boar
   permission it holds Deny on the left and the approve control on the right, and **Open in OpenCode**
   instead sits in the scrolling request, under the permission's action and message.
   **Open in OpenCode** opens `opencode://session/<id>` — the launch intent when that doesn't resolve,
-  nothing when the app isn't installed. A session that doesn't need you gets only the way into
-  OpenCode.
+  nothing when the app isn't installed. A session that doesn't need you has no ask controls: it
+  gets Open in OpenCode (when installed), a reply field, and Hold to stop if it is working.
 - Send is enabled only while `PeekNeeds.of` says the builder would send it. A form of several
   questions numbers them ("2 of 3"), marks each answered one with a tick and "optional" where the
   server let it be skipped, and its words say what it is waiting for ("Answer N more" over the

@@ -6,8 +6,8 @@ Local search, Jev on the search pill, and the Ask overlay: routes, gating, and w
 
 | Area | Where |
 |---|---|
-| Search | `search/SearchOverlay.kt` — Spotlight field, empty = suggestions. Local matches (`data/Ranking.kt`, accents ignored): prefix, a word's start, initials, letters in order, then one slip (a letter wrong, missing or extra, or two swapped) from the start of the label or of one of its words, for 4+ letters (in four, a wrong last letter or one too many doesn't count: it leaves just a three-letter start, so "film" isn't My Files), never above the others; within a kind most-used first, then A–Z. Labels are folded and split once per app list (`Ranking.prepareSearch`, off the main thread as a list arrives), not per keystroke. |
-| Search brain | `data/SearchBrain.kt` (Jev questions → one `SearchRoute`, confidence-gated), `data/OpenRouter.kt` (Jev `typesafe/jev-1.13` on `/api/v1/systemone`, `deepseek/deepseek-v4.1-flash` on chat completions, reasoning off). `HomeViewModel.think` runs it per keystroke; `searchHint` is its own StateFlow. `data/SearchCache.kt` keeps this session's Jev answers and DeepSeek lines (the 64 queries used last of each, by the query trimmed, lowercased and single-spaced) with the offer they were asked over (option names → packages and the music flag, compared by content: usage reordering keeps them); other apps on offer forget Jev's answers, another key (or removing it) forgets both. The offer itself (options and questions) is built once per app list and usage, and let go when a new app list arrives or the key is removed, so an old list's icons aren't kept. A call typing has moved past finishes into it; only the newest two of each kind are on their way at once, an older one is closed. |
+| Search | `search/SearchOverlay.kt` — Spotlight field, empty = suggestions. Local matches (`data/Ranking.kt`, accents ignored): prefix, a word's start, initials, letters in order, then one slip (a letter wrong, missing or extra, or two swapped) from the start of the label or of one of its words, for 4+ letters (in four, a wrong last letter or one too many doesn't count: it leaves just a three-letter start, so "film" isn't My Files), never above the others ("spitify" finds Spotify); within a kind most-used first, then A–Z. Labels are folded and split once per app list (`Ranking.prepareSearch`, off the main thread as a list arrives), not per keystroke. |
+| Search brain | `data/SearchBrain.kt` (Jev questions → one `SearchRoute`, confidence-gated), `data/OpenRouter.kt` (Jev `typesafe/jev-1.13` on `/api/v1/systemone`, DeepSeek V4.1 Flash `deepseek/deepseek-v4.1-flash` on chat completions, reasoning off). `HomeViewModel.think` runs it per keystroke; `searchHint` is its own StateFlow. `data/SearchCache.kt` keeps this session's Jev answers and DeepSeek lines (the 64 queries used last of each, by the query trimmed, lowercased and single-spaced) with the offer they were asked over (option names → packages and the music flag, compared by content: usage reordering keeps them); other apps on offer forget Jev's answers, another key (or removing it) forgets both. The offer itself (options and questions) is built once per app list and usage, and let go when a new app list arrives or the key is removed, so an old list's icons aren't kept. A call typing has moved past finishes into it; only the newest two of each kind are on their way at once, an older one is closed. |
 | Ask providers | `data/AiApps.kt`: the installed AI apps (Grok, ChatGPT, Gemini, Claude, OpenCode). `Prefs.aiPackage` empty = never picked = the first installed AI app; an explicit pick (an app package) is respected while it is installed. Settings › Ask cycles them (`AiApps.cyclePackage`); Ask resolves to the stored app or the first installed (`AiApps.resolve`). |
 
 ## Search and the Ask overlay
@@ -29,7 +29,7 @@ Local search, Jev on the search pill, and the Ask overlay: routes, gating, and w
   answer (and, for an answer route, DeepSeek's line) is kept.
 - Below 0.5 confidence nothing changes.
 - A picked app floats to the top; other routes add one row above the apps; an answer is one serif
-  line from DeepSeek (SKIP → web).
+  line from DeepSeek (SKIP → web). Jev's route names the app meant (e.g. "trains" → Trainline).
 - Enter follows Jev's route, else the first app (unless every match is only a slip: then the web,
   with the slips still listed), else the web.
 - A key OpenRouter refuses isn't saved; Jev goes on with the key already saved.
@@ -39,7 +39,10 @@ Local search, Jev on the search pill, and the Ask overlay: routes, gating, and w
   calls (429) pauses it for a minute.
 - No key: local search as before, plus "Search the web" when nothing matches, or only slips do.
 - What leaves the phone: to Jev, the typed text with the app list (labels and package names,
-  most-used first); to DeepSeek, the typed text; when search opens, only the key (`GET /key`).
+  most-used first); to DeepSeek, the typed text; when search opens, only the key (`GET /key`, at
+  most once a minute); with a key and a new Bing print, to Jev the print's title and credit line's
+  description (the photographer is left out) with the day's 60-quote shortlist, to pick the
+  quote; no key, no OpenRouter calls.
 
 - Triple-tap the print: Ask overlay.
 - Double-tap is still the next print (Bing's, or the next of Your photos).
