@@ -112,8 +112,9 @@ internal fun ColumnScope.SettingsHealthPage(
     ) {
         Text(
             "Reads sleep, steps, heart and workouts from Health Connect on this phone — where the " +
-                "Google Health app writes. Numbers and times go only to your own hub and the " +
-                "agents you allow; nothing is logged or sent to telemetry.",
+                "Google Health app writes. Health numbers, times and an exercise session's own " +
+                "title and type go only to your own hub and the agents you allow; nothing is " +
+                "logged or sent to telemetry.",
             color = PrintInk.copy(alpha = 0.4f),
             fontSize = 12.sp,
         )
@@ -226,7 +227,7 @@ private fun HealthCheckRow(label: String, granted: Boolean, detail: String?) {
     }
 }
 
-/** "Last read 14:02 · Today 5321 steps · 310 kcal · …", numbers only, or "Never read". */
+/** "Last read 14:02 · 5321 steps · 310 kcal · …", numbers only, or "Never read". */
 private fun lastReadLine(context: Context, summary: HealthSummary?): String {
     if (summary == null) return "Never read"
     val zone = ZoneId.systemDefault()
@@ -255,6 +256,6 @@ private fun lastReadLine(context: Context, summary: HealthSummary?): String {
     summary.exerciseCount?.let { count ->
         numbers += "$count ${if (count == 1) "workout" else "workouts"}"
     }
-    val data = if (numbers.isEmpty()) "no data" else "Today ${numbers.joinToString(" · ")}"
+    val data = if (numbers.isEmpty()) "no data" else numbers.joinToString(" · ")
     return "Last read $whenText · $data"
 }

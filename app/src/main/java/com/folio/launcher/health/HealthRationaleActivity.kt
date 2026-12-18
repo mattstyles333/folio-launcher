@@ -53,17 +53,19 @@ class HealthRationaleActivity : ComponentActivity() {
                         modifier = Modifier.padding(top = 20.dp),
                     )
                     Text(
-                        "What Opagent reads stays on this phone, except the numbers and times it " +
-                            "sends to the owner's own hub and to agents the owner has allowed. " +
-                            "Nothing from Health Connect is logged or sent to telemetry, and " +
-                            "nothing is sent to anyone else or sold.",
+                        "What Opagent reads stays on this phone, except the health numbers, " +
+                            "times and an exercise session's own title and type it sends to the " +
+                            "owner's own hub and to agents the owner has allowed. Nothing from " +
+                            "Health Connect is logged or sent to telemetry, and nothing is sent " +
+                            "to anyone else or sold.",
                         color = PrintInk,
                         fontSize = 16.sp,
                         modifier = Modifier.padding(top = 16.dp),
                     )
                     Text(
-                        "You can change or revoke any of these permissions at any time in " +
-                            "Health Connect, or in Opagent's Settings › Health.",
+                        "You can change or revoke these permissions in Health Connect at any " +
+                            "time. Opagent's Settings › Health shows each grant and opens Health " +
+                            "Connect's permission screen.",
                         color = PrintInk,
                         fontSize = 16.sp,
                         modifier = Modifier.padding(top = 16.dp),

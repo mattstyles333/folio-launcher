@@ -2,8 +2,9 @@
 
 Opagent reads the owner's sleep, steps, heart and workouts from Health Connect on the phone —
 where the Google Health app (the renamed Fitbit app) writes on Android. Read-only and on-device:
-nothing read is logged or sent to telemetry, and only numbers and times leave the phone, to the
-owner's own hub and the agents the owner has allowed.
+nothing read is logged or sent to telemetry, and only readings, times and an exercise session's
+own title and type leave the phone, to the owner's own hub and the agents the owner has allowed.
+Notes and routes are never read.
 
 ## Permission and manifest
 
@@ -32,7 +33,7 @@ owner's own hub and the agents the owner has allowed.
   `read_at` and `days[]` with `date`, `steps`, `active_kcal` (aggregate), `resting_hr` (latest that
   day), `hrv_ms` (mean RMSSD), `sleep` (longest session ending 03:00–13:00 local that date, with
   start, end, minutes and deep/rem/light/awake stage minutes) and `exercise[]` (title, type, start,
-  end). Each field is read independently: a missing permission, absence of data or a failed call
+  end; never notes or routes). Each field is read independently: a missing permission, absence of data or a failed call
   leaves that field null. The whole read is bounded to 8 seconds.
 - No real names, hostnames or tokens appear in code, docs or comments; Health Connect data is
   never logged.

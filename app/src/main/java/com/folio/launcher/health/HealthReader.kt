@@ -40,9 +40,10 @@ import kotlinx.serialization.json.putJsonArray
 /**
  * Reads today's and yesterday's health from Health Connect on the phone: the store the Google
  * Health app (the renamed Fitbit app) writes to on Android. Read-only, on-device: nothing read
- * here is logged or sent to telemetry; the `health` tool and the snapshot (later) return numbers
- * and times only. Each field is read independently; a missing permission or a failed read leaves
- * that field null, and the whole read is bounded to [TIMEOUT_MS].
+ * here is logged or sent to telemetry; the `health` tool and the snapshot (later) return health
+ * numbers and times plus an exercise session's own title and type, never notes or routes. Each
+ * field is read independently; a missing permission or a failed read leaves that field null, and
+ * the whole read is bounded to [TIMEOUT_MS].
  */
 internal class HealthReader(private val app: Context) {
     /** The last read's numbers for Settings › Health, or null before the first read. */
@@ -214,8 +215,11 @@ internal class HealthReader(private val app: Context) {
         val rem = if (hasStages) stageMinutes(main, SleepSessionRecord.STAGE_TYPE_REM) else null
         val light = if (hasStages) stageMinutes(main, SleepSessionRecord.STAGE_TYPE_LIGHT) else null
         val awake = if (hasStages) {
-            stageMinutes(main, SleepSessionRecord.STAGE_TYPE_AWAKE) +
-                stageMinutes(main, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED)
+            stageMinutes(
+                main,
+                SleepSessionRecord.STAGE_TYPE_AWAKE,
+                SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED,
+            )
         } else {
             null
         }
@@ -230,12 +234,12 @@ internal class HealthReader(private val app: Context) {
         }
     }
 
-    private fun stageMinutes(session: SleepSessionRecord, stage: Int): Int =
-        session.stages
-            .filter { it.stage == stage }
-            .sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
-            .toInt()
-            .coerceAtLeast(0)
+    private fun stageMinutes(session: SleepSessionRecord, vararg stages: Int): Int {
+        val millis = session.stages
+            .filter { it.stage in stages }
+            .sumOf { Duration.between(it.startTime, it.endTime).toMillis() }
+        return (millis / 60_000.0).roundToInt().coerceAtLeast(0)
+    }
 
     private suspend fun readExercise(
         client: HealthConnectClient,
@@ -252,7 +256,6 @@ internal class HealthReader(private val app: Context) {
         val items = response.records
             .filter { it.startTime < end && it.endTime > start }
             .sortedBy { it.startTime }
-            .take(MAX_EXERCISE)
             .map { session ->
                 buildJsonObject {
                     val title = session.title?.trim()?.takeIf { it.isNotEmpty() }
@@ -404,7 +407,6 @@ internal class HealthReader(private val app: Context) {
     internal companion object {
         const val TIMEOUT_MS = 8_000L
         private const val STATUS_TIMEOUT_MS = 3_000L
-        private const val MAX_EXERCISE = 20
 
         val PERMISSION_STEPS: String = HealthPermission.getReadPermission(StepsRecord::class)
         val PERMISSION_SLEEP: String = HealthPermission.getReadPermission(SleepSessionRecord::class)

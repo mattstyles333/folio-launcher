@@ -17,7 +17,7 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
   plus the client-MCP WebSocket (`/api/experimental/client-mcp`) for phone tools, on by default, only while on screen, answering only the tools the owner left on; two tools change Opagent's own settings and layout, allowlisted; never the server pair, keys, updates, diagnostics, tool switches or refresh counters.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
 - **Nothing of a session's content is logged.** No titles, text, prompts or URLs; telemetry carries names, codes and statuses only.
-- **Health Connect is read on-device only.** Sleep, steps, heart and workouts from Health Connect are read only with the owner's grants in Settings › Health; what is read is never logged or sent to telemetry and goes only to the owner's own hub and allowed agents, as numbers and times only.
+- **Health Connect is read on-device only.** Sleep, steps, heart and workouts from Health Connect are read only with the owner's grants in Settings › Health; what is read is never logged or sent to telemetry and goes only to the owner's own hub and allowed agents, as readings, times and an exercise session's own title and type (never notes or routes).
 - **No secrets in the build, the repo or prose.** Never build an API key or server credential into the APK or CI; never write
   the diagnostics URL in code, tests, docs or commits; the OpenRouter key and the OpenCode pair live only in `Prefs`. No cleartext.
 - **Release only through a tag.** Never `gh release create` by hand.
