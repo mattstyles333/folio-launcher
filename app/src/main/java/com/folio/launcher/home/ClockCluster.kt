@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.launcher.FolioApp
 import com.folio.launcher.data.BoardSession
 import com.folio.launcher.data.HomeLine
 import com.folio.launcher.data.HomeLink
@@ -170,6 +173,10 @@ fun ClockCluster(
             }
             Spacer(Modifier.height(10.dp))
         } else if (lookName == null && sessionSlot && quote.isNotEmpty()) {
+            val context = LocalContext.current
+            LaunchedEffect(quote, quoteAuthor) {
+                (context.applicationContext as? FolioApp)?.hubOrNull?.onQuoteDrawn()
+            }
             Text(
                 text = "“$quote”",
                 style = QuoteStyle.copy(shadow = shadow),

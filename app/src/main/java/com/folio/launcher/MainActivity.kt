@@ -137,16 +137,6 @@ class MainActivity : ComponentActivity() {
                     ScreenSource.setLabel(this@MainActivity, screenLabel)
                 }
 
-                // The hub hears "shown" only for the lines the home actually draws while it is in
-                // front (the three live lines and the quote), each line id once.
-                val homeVisible = backStack?.destination?.route == "home" &&
-                    state.onboarding == null && state.peek == null
-                LaunchedEffect(homeVisible, state.homeLines, state.agentQuote) {
-                    if (homeVisible) {
-                        val ids = state.homeLines.map { it.id } + listOfNotNull(state.agentQuote?.id)
-                        app.hub.onLinesDrawn(ids)
-                    }
-                }
 
                 LaunchedEffect(Unit) {
                     nav.followIdle(idleTick = viewModel.idleTick) { idleEpoch++ }

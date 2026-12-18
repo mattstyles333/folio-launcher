@@ -259,15 +259,25 @@ internal class HubSync(
     }
 
     /**
-     * The home drew these line ids while Opagent is in front (the three live lines and the quote,
-     * as the home state builds them): queues one `line_state: shown` per line id, once. Lines
-     * received in Settings, while locked or in the background wait until the home draws them.
+     * The home's visible line renderer drew these line ids (the rows within its font-scale limit)
+     * while Opagent is in front: queues one `line_state: shown` per line id, once. Lines received
+     * in Settings, on another page, while locked or in the background wait until drawn.
      */
     fun onLinesDrawn(lineIds: List<String>, now: Long = nowMs()) {
         if (!configured || !foreground) return
         for (id in lineIds) {
             eventsStore.shownOnce(id, now)
         }
+    }
+
+    /** The home drew the quote slot: reports the live agent quote's id shown, once, if there is one. */
+    fun onQuoteDrawn(now: Long = nowMs()) {
+        if (!configured || !foreground) return
+        val live = runCatching {
+            TidbitRules.live(tidbitsStore.state.value.current, now, placeSource())
+        }.getOrDefault(emptyList<Tidbit>())
+        val quote = TidbitRules.quote(live) ?: return
+        eventsStore.shownOnce(quote.id, now)
     }
 
     /** One sync at a time, from the worker, Sync now or Connect. Prefs are read under the Mutex. */
