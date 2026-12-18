@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 internal class RoutineStore(context: Context) {
     private val prefs = context.getSharedPreferences("routine", Context.MODE_PRIVATE)
     val revision = MutableStateFlow(0L)
+    var askedForNotifications: Boolean
+        get() = prefs.getBoolean("asked", false)
+        set(value) = prefs.edit { putBoolean("asked", value) }
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", true)
         set(value) = prefs.edit { putBoolean("enabled", value) }

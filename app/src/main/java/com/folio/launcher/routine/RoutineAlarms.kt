@@ -59,8 +59,8 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
                     return@synchronized
                 val wake = end?.takeIf { it < now } ?: now
                 store.recordWake(day, wake)
+                replan(newWake = day)
                 app.hub.recordWake(wake.toEpochMilli())
-                replan()
             }
         }
     }
@@ -85,7 +85,7 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
 
     // One replaceable alarm, including the midnight rollover. Keep tomorrow's entries too:
     // an inexact midnight broadcast may arrive after the first item of the new day.
-    @Synchronized fun replan(deliver: Boolean = false) {
+    @Synchronized fun replan(deliver: Boolean = false, newWake: LocalDate? = null) {
         val current = config?.takeIf { store.enabled && it.routine != null }
         val now = Instant.now()
         val day = current?.let { now.atZone(it.zone).toLocalDate() }
@@ -105,10 +105,12 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
             when {
                 id in store.posted(date) -> false
                 nudge.time > now -> true
-                nudge.key !in previous -> false
+                // Do not replay an evening's backlog after reboot. Allow one idle
+                // batching window, also for newly resolved wake offsets (including zero).
+                nudge.time < now.minusSeconds(15 * 60L) -> false
+                nudge.key !in previous && !(date == newWake && nudge.item.afterWakeMin != null) -> false
                 !deliver -> true
                 else -> {
-                    store.markPosted(date, id)
                     post(nudge, date, date.plusDays(1).atStartOfDay(current.zone).toInstant())
                     false
                 }
@@ -150,6 +152,7 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
             .build()
         try {
             notices.notify(nudge.key, 1, notification)
+            store.markPosted(date, nudge.item.id)
         } catch (_: SecurityException) {
             // Notifications were switched off.
         }
