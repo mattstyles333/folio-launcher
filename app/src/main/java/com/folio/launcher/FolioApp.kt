@@ -13,6 +13,7 @@ import com.folio.launcher.data.RingerController
 import com.folio.launcher.data.UsageStore
 import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
+import com.folio.launcher.health.HealthReader
 import com.folio.launcher.phone.AgentChangesStore
 import com.folio.launcher.phone.TidbitsStore
 import com.folio.launcher.safemode.START_WINDOW_MS
@@ -60,6 +61,9 @@ class FolioApp : Application() {
     internal lateinit var tidbitsStore: TidbitsStore
         private set
     internal lateinit var agentChangesStore: AgentChangesStore
+        private set
+    /** Health Connect reader for Settings › Health, the `health` tool and the hub snapshot. */
+    internal lateinit var healthReader: HealthReader
         private set
     lateinit var appRepository: AppRepository
         private set
@@ -113,6 +117,7 @@ class FolioApp : Application() {
         replyChipsStore = ReplyChipsStore(this)
         tidbitsStore = TidbitsStore(this)
         agentChangesStore = AgentChangesStore(this)
+        healthReader = HealthReader(this)
         appRepository = AppRepository(this)
         ringer = RingerController(this)
         wallpaper = WallpaperRepository(this)

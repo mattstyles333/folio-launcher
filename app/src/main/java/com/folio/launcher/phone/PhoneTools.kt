@@ -44,6 +44,7 @@ internal object PhoneTools {
         StatusTool(app),
         LocationTool(app),
         CalendarTool(app),
+        HealthTool(app),
         NotificationsTool(app),
         ClipboardTool(app),
         AppsTool(app),

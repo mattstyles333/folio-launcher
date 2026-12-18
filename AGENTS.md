@@ -17,6 +17,7 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
   plus the client-MCP WebSocket (`/api/experimental/client-mcp`) for phone tools, on by default, only while on screen, answering only the tools the owner left on; two tools change Opagent's own settings and layout, allowlisted; never the server pair, keys, updates, diagnostics, tool switches or refresh counters.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
 - **Nothing of a session's content is logged.** No titles, text, prompts or URLs; telemetry carries names, codes and statuses only.
+- **Health Connect is read on-device only.** Sleep, steps, heart and workouts from Health Connect are read only with the owner's grants in Settings › Health; what is read is never logged or sent to telemetry and goes only to the owner's own hub and allowed agents, as numbers and times only.
 - **No secrets in the build, the repo or prose.** Never build an API key or server credential into the APK or CI; never write
   the diagnostics URL in code, tests, docs or commits; the OpenRouter key and the OpenCode pair live only in `Prefs`. No cleartext.
 - **Release only through a tag.** Never `gh release create` by hand.
@@ -29,6 +30,7 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 - `data/` — state and edges: prefs, ranking, Bing, quotes, OpenCode client/board, search brain, ringer and DND.
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.
 - `phone/` — phone-tool MCP server for the owner's agents: handler, tools, link, coordinator.
+- `health/` — Health Connect reader (`HealthReader.kt`) and its permissions-rationale activity.
 - `update/` — self-updater; `safemode/` — crash-loop ledger, decision, bare home.
 - `settings/` — the one Settings screen and the OpenCode connect form.
 - `telemetry/`, `ui/`, `recents/`, `onboarding/` — diagnostics install, theme/icons, dock, first-run walk.
@@ -71,6 +73,7 @@ release by marking it prerelease (or deleting it); a phone drops it at its next 
 - `docs/home.md` — panel and insets, print and Sessions home, touch contracts, accessibility.
 - `docs/search-and-ai.md` — local ranking, Jev, Ask providers, what leaves the phone.
 - `docs/opencode.md` — the edge, poll, board, docket and the five writes, Ask with OpenCode.
+- `docs/health.md` — Health Connect read, permissions, rationale, Settings › Health and the `health` tool.
 - `docs/system.md` — updater and its automatic rules, safe mode, diagnostics.
 - `docs/build-and-release.md` — toolchain, R8, serializers, keystore, tag flow, pulling a release.
 - `docs/hard-rules.md` — the two absolutes and where they came from.
