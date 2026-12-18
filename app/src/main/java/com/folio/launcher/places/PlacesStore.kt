@@ -1,0 +1,54 @@
+package com.folio.launcher.places
+
+import android.content.Context
+import android.location.Location
+import com.folio.launcher.hub.HubConfig
+import com.folio.launcher.hub.HubConfig.Place
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.Json
+
+internal fun Place.distance(fix: Location): Float? {
+    val metres = FloatArray(1)
+    Location.distanceBetween(lat ?: return null, lon ?: return null, fix.latitude, fix.longitude, metres)
+    return metres[0]
+}
+
+internal class PlacesStore(context: Context) {
+    private val prefs = context.getSharedPreferences("folio_places", Context.MODE_PRIVATE)
+    val enabled = MutableStateFlow(prefs.getBoolean("enabled", true))
+    val current = MutableStateFlow(prefs.getString("current", null))
+    val places = MutableStateFlow<List<Place>>(emptyList())
+
+    fun enable(on: Boolean) {
+        prefs.edit().putBoolean("enabled", on).apply()
+        enabled.value = on
+    }
+
+    fun move(id: String?) {
+        prefs.edit().putString("current", id).apply()
+        current.value = id
+    }
+
+    fun set(place: Place) {
+        prefs.edit().putString(place.id, Json.encodeToString(place)).apply()
+        places.value = places.value.map { if (it.id == place.id) place else it }
+    }
+
+    fun load(config: HubConfig?) {
+        if (config == null) {
+            prefs.edit().remove("home").remove("work").remove("gym").apply()
+            places.value = emptyList()
+            return
+        }
+        places.value = listOf("home", "work", "gym").map { id ->
+            val remote = config.places.find { it.id == id } ?: Place(id, id.replaceFirstChar { it.uppercase() })
+            // Hold the local fix until the hub echoes it; subsequent edits there can win again.
+            val local = prefs.getString(id, null)?.let { runCatching { Json.decodeFromString<Place>(it) }.getOrNull() }
+            if (local == null || local.lat != remote.lat || local.lon != remote.lon) local ?: remote
+            else {
+                prefs.edit().remove(id).apply()
+                remote
+            }
+        }
+    }
+}

@@ -111,10 +111,11 @@ class RingerController(private val context: Context) {
         set(next)
     }
 
-    fun set(visual: RingerVisual) {
+    fun set(visual: RingerVisual, capPct: Int? = null) {
         overrideVisual = visual
         _visual.value = visual
-        apply(visual)
+        val cap = capPct?.takeIf { it in 0..100 }?.let { maxRingVolume() * it / 100 }
+        apply(visual, cap)
         val sys = readSystem()
         // Only a refused Silent is held: it has a hint to explain it. A Sound or Vibrate the system
         // refused (a DND Opagent can't end) shows the ringer as it is, not a ringing look on a muted phone.
@@ -122,21 +123,25 @@ class RingerController(private val context: Context) {
         follow(sys)
     }
 
-    private fun apply(visual: RingerVisual) {
+    private fun apply(visual: RingerVisual, cap: Int? = null) {
+        if (visual != RingerVisual.Sound) {
+            // Stash the owner's uncapped level, before a place can lower or mute it.
+            rememberRingVolume()
+            if (cap != null && ringVolume() > cap) setRingVolume(cap)
+        }
         when (visual) {
             RingerVisual.Sound -> {
                 clearDnd()
                 setMode(AudioManager.RINGER_MODE_NORMAL)
-                restoreRingVolume()
+                restoreRingVolume(cap)
                 if (readSystem() != RingerVisual.Sound) {
-                    restoreRingVolume()
+                    restoreRingVolume(cap)
                     setMode(AudioManager.RINGER_MODE_NORMAL)
                 }
                 // Used once Sound takes. A Sound the system refused (DND it can't end) keeps it for the next.
                 forgetSpentRingVolume(readSystem())
             }
             RingerVisual.Vibrate -> {
-                rememberRingVolume()
                 clearDnd()
                 setMode(AudioManager.RINGER_MODE_VIBRATE)
                 setRingVolume(0)
@@ -146,7 +151,6 @@ class RingerController(private val context: Context) {
                 }
             }
             RingerVisual.Silent -> {
-                rememberRingVolume()
                 val silenced = trySilent()
                 if (!silenced && !hasPolicyAccess()) {
                     _needsDndAccess.value = true
@@ -177,9 +181,12 @@ class RingerController(private val context: Context) {
         if (volume > 0) storeRingVolume(volume)
     }
 
-    private fun restoreRingVolume() {
+    private fun restoreRingVolume(cap: Int?) {
         val remembered = saved.getInt(KEY_RING_VOLUME, 0).takeIf { it > 0 }
-        ringVolumeToRestore(ringVolume(), remembered, maxRingVolume())?.let(::setRingVolume)
+        val current = ringVolume()
+        val target = ringVolumeToRestore(current, remembered, maxRingVolume()) ?: current
+        val bounded = cap?.let { minOf(it, target) } ?: target
+        if (bounded != current) setRingVolume(bounded)
     }
 
     /**
