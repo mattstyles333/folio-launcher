@@ -111,6 +111,8 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     state: HomeUiState,
     idleEpoch: Int,
+    requestedPage: String?,
+    onPageHandled: () -> Unit,
     launches: Map<String, List<Long>>,
     onLaunch: (LaunchableApp) -> Unit,
     onAppInfo: (LaunchableApp) -> Unit,
@@ -283,15 +285,15 @@ fun HomeScreen(
         }
     }
 
+    fun pageIndex(wire: String) = HomePage.fromWire(wire)?.let { pages.indexOf(it) }?.takeIf { it >= 0 }
+
     // A home line's action that names a page moves the pager there when that page is in the
     // layout; the tap is still recorded through the parent, whose unknown actions do nothing.
     val handleHomeLineTap: (HomeLine) -> Unit = { line ->
         onHomeLineTap(line)
         val action = line.action
         if (action != null && action.startsWith("open_page:")) {
-            val page = HomePage.fromWire(action.removePrefix("open_page:"))
-            val index = if (page != null) pages.indexOf(page) else -1
-            if (index >= 0) moveToPage(index)
+            pageIndex(action.removePrefix("open_page:"))?.let(::moveToPage)
         }
     }
 
@@ -381,7 +383,8 @@ fun HomeScreen(
         pull.px = 0f
         // Home is home: the peek card goes with everything else, and the photograph is the page.
         onClosePeek()
-        moveToPage(startPage)
+        moveToPage(if (requestedPage == null) startPage else pageIndex(requestedPage) ?: homeIndex)
+        onPageHandled()
     }
 
     BoxWithConstraints(

@@ -75,7 +75,13 @@ Connect is available and every read is granted; background runs require backgrou
   New kinds `routine`, `gym`, `health`; actions `open_page:<home|sessions|day|gym|notebook>` and
   `check:<id>`; `talk` is dropped with a note for now; `starts_at` waits, `place` draws only while
   the current place matches. `check:` on tap marks the line tapped and queues `routine_check` for
-  today. `hub_config.json` keeps the last readable config. Its `pages.order` orders available pages.
+  today in the hub's time zone. `hub_config.json` keeps the last readable config. Its `pages.order` orders available pages.
+- **Settings › Routine** defaults on. The phone schedules from the saved plan offline, using one
+  alarm for the next reminder or local midnight. Only the Routine channel posts. Allow notifications
+  to see nudges and exact times for punctual delivery. Done and `check:` update the same local ticks.
+  After four hours away, a foreground counts as wake only from 90 minutes before the configured
+  wake window through three hours after it. An in-band Health Connect sleep end takes priority,
+  even if read later. The phone keeps 60 local days of ticks and wakes.
 - A connected hub (e.g. `https://hub.example`) can change Opagent's settings and layout through
   the same allowlist as the phone tools. Changes appear under **Changed by an agent** with a Hub
   label and Undo. `hub_receipts.json` records IDs before execution, never payloads. The next sync
@@ -86,7 +92,7 @@ Connect is available and every read is granted; background runs require backgrou
   actually drawn within its font-scale limit and the quote slot, keyed on the rendered line's id,
   on the home page while Opagent is in front; lines received in Settings, on another page or while
   locked wait until drawn, and a cold start before Prefs load replays what was drawn — and
-  `tapped`/`dismissed`) and `routine_check`, file-backed in
+  `tapped`/`dismissed`), `wake` and `routine_check`, file-backed in
   `hub_events.json` (≤ 500, oldest non-Gym event dropped; if all 500 are workout events,
   Gym asks for a sync before accepting another). Up to 200 go with the next sync and are removed only
   after a 200.

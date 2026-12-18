@@ -17,8 +17,7 @@ class GeofenceReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.Main).launch {
             try {
                 withTimeoutOrNull(8_000) {
-                    if (intent.action == Intent.ACTION_BOOT_COMPLETED) PlaceTracker.onBoot(app)
-                    else app.places.receive(intent)
+                    app.places.receive(intent)
                 }
             } finally {
                 pending.finish()

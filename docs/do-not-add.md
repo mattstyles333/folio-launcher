@@ -9,7 +9,12 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   the home screen), no overlay permission (`SYSTEM_ALERT_WINDOW` is not declared), no foreground
   service, no media3, and no car templates or voice search. `RECORD_AUDIO` is solely for a voice
   note while the owner holds the record slab on the visible Notebook page (ten minutes maximum).
-  No background listening. Opagent posts no notification of its own, and a session's title or
+  No background listening. At the owner's request only Settings › Routine holds reminder alarms
+  and posts Opagent's own notifications, on the Routine channel only. Nudges default on; without
+  exact alarm access the next check is armed at most ten minutes ahead. Settings says
+  “Nudges can be up to ~10 min late — tap to allow exact times”. Android can defer a check
+  longer in idle mode. Without notification access only home lines remain.
+  There is no morning wake-up alarm. A session's title or
   text is never logged: the now-playing metadata comes from the system's notification listener, and
   session data goes nowhere beyond the OpenCode calls described below. The short follow-up lines
   he sends are counted on the phone to offer as reply chips, are never sent anywhere except as the

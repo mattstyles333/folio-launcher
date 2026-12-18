@@ -69,6 +69,7 @@ internal class HubSync(
     private val parts: List<HubSyncPart>,
     private val clearConfig: () -> Unit,
     private val healthSource: suspend (Boolean) -> JsonObject?,
+    private val tick: (String, Long) -> Unit,
     private val placeSource: () -> String? = { null },
     private val client: HubClient = HubClient(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -336,22 +337,25 @@ internal class HubSync(
      * today when a `check:` line was tapped), and ask for a sync 10 seconds from now.
      */
     fun onLineState(lineId: String, state: TidbitState, line: Tidbit?, atMs: Long) {
-        if (!configured) return
-        eventsStore.enqueue(HubProtocol.lineStateEvent(UUID.randomUUID().toString(), atMs, lineId, state.wire))
         val action = line?.action
         if (state == TidbitState.Tapped && action != null && action.startsWith("check:")) {
             val itemId = action.removePrefix("check:")
-            if (itemId.isNotEmpty()) {
-                eventsStore.enqueue(
-                    HubProtocol.routineCheckEvent(
-                        id = UUID.randomUUID().toString(),
-                        atMs = atMs,
-                        itemId = itemId,
-                        date = HubProtocol.localDate(atMs),
-                    ),
-                )
-            }
+            if (itemId.isNotEmpty()) tick(itemId, atMs)
         }
+        if (!configured) return
+        eventsStore.enqueue(HubProtocol.lineStateEvent(UUID.randomUUID().toString(), atMs, lineId, state.wire))
+        HubScheduler.enqueueNow(app, EVENT_SYNC_DELAY_MS, "unlock")
+    }
+
+    fun recordWake(atMs: Long) = queueRoutine(HubProtocol.wakeEvent(UUID.randomUUID().toString(), atMs))
+
+    fun recordCheck(item: String, date: String, done: Boolean, atMs: Long) =
+        queueRoutine(HubProtocol.routineCheckEvent(UUID.randomUUID().toString(), atMs, item, date, done))
+
+    private fun queueRoutine(event: JsonObject) {
+        // A cold Done broadcast can arrive before the first Prefs emission.
+        if (!configured && stateStore.read().lastSyncAtMs == null) return
+        eventsStore.enqueue(event)
         HubScheduler.enqueueNow(app, EVENT_SYNC_DELAY_MS, "unlock")
     }
 

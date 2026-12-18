@@ -69,14 +69,21 @@ internal object HubProtocol {
         }
     }
 
-    fun routineCheckEvent(id: String, atMs: Long, itemId: String, date: String): JsonObject = buildJsonObject {
+    fun wakeEvent(id: String, atMs: Long): JsonObject = buildJsonObject {
+        put("id", id)
+        put("at", iso(atMs))
+        put("type", "wake")
+        putJsonObject("data") {}
+    }
+
+    fun routineCheckEvent(id: String, atMs: Long, itemId: String, date: String, done: Boolean): JsonObject = buildJsonObject {
         put("id", id)
         put("at", iso(atMs))
         put("type", "routine_check")
         putJsonObject("data") {
             put("item_id", itemId)
             put("date", date)
-            put("done", true)
+            put("done", done)
         }
     }
 
