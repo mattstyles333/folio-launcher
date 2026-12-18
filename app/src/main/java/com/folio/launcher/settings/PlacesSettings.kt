@@ -83,16 +83,13 @@ internal fun ColumnScope.PlacesSettings(accent: Color, back: () -> Unit) {
             val where = when {
                 !precise -> "Location is off"
                 !background -> "Location is off in the background"
-                current == "home" -> "You're home"
-                current == "work" -> "You're at work · Hoylake"
-                current == "gym" -> "You're at the gym · Thornton Hall"
-                else -> "Not at a known place"
+                else -> places.find { it.id == current }?.let { "You're at ${it.name}" } ?: "Not at a known place"
             }
             Text(where, color = PrintInk, fontSize = 17.sp)
             Spacer(Modifier.height(8.dp))
             SwitchRow("Behave by place", "Changes the ringer and the page next to home", enabled, accent,
-                enabled = true, tag = "places", onChange = tracker.store::enable,
-                onClick = { tracker.store.enable(!enabled) })
+                enabled = true, tag = "places", onChange = tracker::enable,
+                onClick = { tracker.enable(!enabled) })
             SectionLabel("Places")
             for (place in places) {
                 val title = place.id.replaceFirstChar(Char::uppercase)

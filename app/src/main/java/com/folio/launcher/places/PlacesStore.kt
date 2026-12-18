@@ -25,9 +25,16 @@ internal class PlacesStore(context: Context) {
         enabled.value = on
     }
 
-    fun move(id: String?) {
-        prefs.edit { putString("current", id) }
+    fun move(id: String?): Boolean {
+        val now = System.currentTimeMillis()
+        val returning = id != null && prefs.getString("last_exit", null) == id &&
+            now - prefs.getLong("exit_at", 0L) in 0L until 1_800_000L
+        prefs.edit {
+            current.value?.let { putString("last_exit", it).putLong("exit_at", now) }
+            putString("current", id)
+        }
         current.value = id
+        return returning
     }
 
     fun set(place: Place) {

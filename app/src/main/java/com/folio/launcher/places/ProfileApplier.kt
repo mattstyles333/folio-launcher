@@ -6,14 +6,13 @@ import com.folio.launcher.hub.HubConfig.Profile
 
 /** Only called on an actual change of place. Never enforce again on a broadcast or resume. */
 internal class ProfileApplier(private val ringer: RingerController) {
-    fun enter(profile: Profile) {
-        val mode = when (profile.ringer) {
+    fun change(profile: Profile?, returning: Boolean) {
+        val mode = when (profile?.ringer) {
             "sound" -> RingerVisual.Sound
             "vibrate" -> RingerVisual.Vibrate
             "silent" -> if (ringer.hasPolicyAccess()) RingerVisual.Silent else RingerVisual.Vibrate
-            else -> return
+            else -> null
         }
-        ringer.refresh()
-        ringer.set(mode, profile.ringVolumeMaxPct)
+        ringer.changePlace(mode.takeUnless { returning }, profile?.ringVolumeMaxPct)
     }
 }

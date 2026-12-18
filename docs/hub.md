@@ -21,9 +21,11 @@ the `place_set` event. Precise location allows a recent fix on resume; “Allow 
 also enables Play Services geofences and an unlock check. Changes queue `place` events and
 request immediate sync. Place ids filter lines even with **Behave by place** off.
 
-That switch defaults on. A transition applies the hub's ringer and ring cap once (Silent
-falls back to vibrate without policy access); `keep` leaves the phone alone. Manual changes
-last until another transition. An available first-right page follows the active profile.
+That switch defaults on. Geofence arrivals require a two-minute dwell. A transition sets the
+ringer once, except on a return within 30 minutes or during external DND. Silent falls back
+to vibrate without policy access. Manual mode changes hold; a ring cap lasts throughout
+the stay, including manual Sound. Leaving restores a capped level unless lowered by hand.
+An available first-right page follows the active profile.
 
 ## Settings › Hub
 

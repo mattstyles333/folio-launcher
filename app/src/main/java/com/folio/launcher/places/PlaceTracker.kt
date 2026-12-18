@@ -30,11 +30,10 @@ internal class PlaceTracker(private val app: FolioApp) {
     private val profiles = ProfileApplier(app.ringer)
     val store = PlacesStore(app)
     val current get() = store.current
-    private var newest = 0L
+    private var newest: Location? = null
 
     init {
         store.load(app.hubConfig.state.value)
-        if (!app.precise() || store.places.value.none { it.id == current.value }) store.move(null)
     }
 
     fun start() {
@@ -44,8 +43,9 @@ internal class PlaceTracker(private val app: FolioApp) {
             combine(app.hubConfig.state, app.hub.status) { config, status -> config to status.configured }
                 .distinctUntilChanged().collect { (config, connected) ->
                     store.load(config)
-                    if (config == null || store.places.value.none { it.id == current.value && it.lat != null }) {
-                        store.move(null)
+                    if (config == null || connected && (!app.precise() ||
+                        store.places.value.none { it.id == current.value && it.lat != null })) {
+                        transition(null)
                     }
                     if (connected || config == null) scope.launch { register() }
                     if (connected && config != null && app.hub.inForeground) scope.launch { checkLast() }
@@ -57,9 +57,14 @@ internal class PlaceTracker(private val app: FolioApp) {
         if (app.hub.status.value.configured) store.places.value else emptyList()
     }
 
+    fun enable(on: Boolean) {
+        store.enable(on)
+        if (!on) profiles.change(null, false)
+    }
+
     fun resume() = scope.launch {
         if (!app.hub.status.value.configured) return@launch
-        if (!app.precise()) store.move(null) else checkLast()
+        if (!app.precise()) transition(null) else checkLast()
         register()
     }
 
@@ -98,8 +103,9 @@ internal class PlaceTracker(private val app: FolioApp) {
     }
 
     private fun locate(fix: Location, margin: Float = 0f) {
-        if (fix.elapsedRealtimeNanos < newest || !app.hub.status.value.configured) return
-        newest = fix.elapsedRealtimeNanos
+        if (fix.elapsedRealtimeNanos < (newest?.elapsedRealtimeNanos ?: 0L) ||
+            !app.hub.status.value.configured || !app.precise()) return
+        newest = fix
         // A fallback fix must clear the boundary by its own uncertainty in either direction.
         val nearest = store.places.value.mapNotNull { place ->
             val distance = place.distance(fix) ?: return@mapNotNull null
@@ -113,10 +119,9 @@ internal class PlaceTracker(private val app: FolioApp) {
     private fun transition(next: String?) {
         val previous = current.value
         if (previous == next) return
-        store.move(next)
-        if (store.enabled.value) {
-            app.hubConfig.state.value?.profiles?.find { it.place == next }?.let(profiles::enter)
-        }
+        val returning = store.move(next)
+        val profile = app.hubConfig.state.value?.profiles?.find { it.place == next }
+        profiles.change(profile.takeIf { store.enabled.value }, returning)
         fun report(id: String, action: String) = app.hub.placeEvent("place", buildJsonObject {
             put("place_id", id)
             put("transition", action)
@@ -133,9 +138,15 @@ internal class PlaceTracker(private val app: FolioApp) {
         if (event.hasError()) return fences.invalidate()
         val ids = event.triggeringGeofences.orEmpty().map { it.requestId }
         when (event.geofenceTransition) {
-            Geofence.GEOFENCE_TRANSITION_ENTER -> event.triggeringLocation?.let(::locate)
+            Geofence.GEOFENCE_TRANSITION_DWELL -> event.triggeringLocation?.let(::locate)
             Geofence.GEOFENCE_TRANSITION_EXIT -> if (current.value in ids) {
-                event.triggeringLocation?.let(::locate) ?: transition(null)
+                val exit = event.triggeringLocation
+                val latest = newest
+                if (exit != null && latest != null && exit.elapsedRealtimeNanos < latest.elapsedRealtimeNanos) {
+                    val place = store.places.value.find { it.id == current.value }
+                    if (place != null && (place.distance(latest) ?: Float.MAX_VALUE) <= (place.radiusM ?: 0)) return
+                } else if (exit != null) newest = exit
+                transition(null)
             }
         }
     }
