@@ -8,12 +8,13 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * The hub's outgoing event queue, file-backed in `filesDir/hub_events.json`: at most 500 events
- * (oldest dropped), removed only after the hub answers a sync with 200, plus the line ids whose
+ * (oldest non-workout dropped), removed only after the hub answers a sync with 200, plus the line ids whose
  * `shown` event was already queued so each line id reports shown once. In memory and synchronous
  * to callers; disk writes are atomic and serial on one background thread. A damaged file is
  * removed rather than half-read.
@@ -34,11 +35,10 @@ internal class HubEventsStore(context: Context) {
         load()
     }
 
-    fun enqueue(event: JsonObject) {
-        synchronized(lock) {
-            addEvent(event)
-            persistLocked()
-        }
+    fun enqueue(event: JsonObject): Boolean = synchronized(lock) {
+        if (!addEvent(event)) return false
+        persistLocked()
+        true
     }
 
     /** Queues a `line_state: shown` for [lineId] unless one was already queued for that id. */
@@ -79,9 +79,14 @@ internal class HubEventsStore(context: Context) {
         writer.execute { deleteFiles() }
     }
 
-    private fun addEvent(event: JsonObject) {
+    private fun addEvent(event: JsonObject): Boolean {
+        if (events.size >= MAX_EVENTS) {
+            val disposable = events.indexOfFirst { (it["type"] as? JsonPrimitive)?.content?.startsWith("gym_") != true }
+            if (disposable < 0) return false
+            events.removeAt(disposable)
+        }
         events.add(event)
-        while (events.size > MAX_EVENTS) events.removeAt(0)
+        return true
     }
 
     private fun idOf(event: JsonObject): String? =

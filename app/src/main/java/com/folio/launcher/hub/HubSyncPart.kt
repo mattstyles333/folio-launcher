@@ -10,6 +10,8 @@ import kotlinx.serialization.json.JsonObject
 internal interface HubSyncPart {
     val name: String
     fun requestFields(fresh: Boolean): Map<String, JsonElement>
+    /** Persist the new base before dropping optimistic events. A failed write leaves them retryable. */
+    fun beforeAck(response: JsonObject, sent: List<JsonObject>) {}
     suspend fun apply(response: JsonObject, fresh: Boolean)
 }
 

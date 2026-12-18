@@ -19,6 +19,8 @@ import com.folio.launcher.telemetry.Telemetry
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +65,7 @@ internal class HubSync(
     private val prefsStore: PrefsStore,
     private val tidbitsStore: TidbitsStore,
     private val connectivity: Connectivity,
+    private val eventsStore: HubEventsStore,
     private val parts: List<HubSyncPart>,
     private val clearConfig: () -> Unit,
     private val healthSource: suspend (Boolean) -> JsonObject?,
@@ -71,7 +74,6 @@ internal class HubSync(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val app: Context = context.applicationContext
-    private val eventsStore = HubEventsStore(app)
     private val stateStore = HubStateStore(app)
     private val snapshot = HubSnapshot(app, { background ->
         val needsBackground = background || !foreground
@@ -513,7 +515,17 @@ internal class HubSync(
         }.toSet()
         // Only a 200 removes the events sent; anything queued meanwhile stays. A new hub's first
         // accepted sync drops the old hub's queue and shown ids.
-        if (fresh) eventsStore.clear() else eventsStore.acknowledge(sentIds)
+        if (fresh) eventsStore.clear() else if (sentIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                try {
+                    parts.forEach { it.beforeAck(response.raw, sentEvents) }
+                    eventsStore.acknowledge(sentIds)
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    Telemetry.warn("hub.cache", attrs = mapOf("error" to e.javaClass.simpleName))
+                }
+            }
+        }
 
         var newLinesVersion: String? = null
         response.lines?.let { block ->

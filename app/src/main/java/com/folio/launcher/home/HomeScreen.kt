@@ -270,6 +270,7 @@ fun HomeScreen(
         }
     }
     val notebookShown = pagerState?.settledPage?.let { pages[it] == HomePage.Notebook } == true
+    val gymShown = pagerState?.settledPage?.let { pages[it] == HomePage.Gym } == true
     val passPageShown = rememberUpdatedState(onPassPageShown)
     LaunchedEffect(showPass) { passPageShown.value(showPass) }
 
@@ -550,7 +551,7 @@ fun HomeScreen(
 
         BackHandler(
             enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing ||
-                pinSlot >= 0 || showPass || notebookShown,
+                pinSlot >= 0 || showPass || notebookShown || gymShown,
         ) {
             when {
                 // The board is the topmost thing home can show (brief sh-2a): Back closes it first.
@@ -570,7 +571,7 @@ fun HomeScreen(
                 pull.locked -> animateSheetTo(peekSheetPx)
                 pull.showing -> collapse()
                 // After the overlays (and the sheet), Back on the pass page returns to the print.
-                showPass || notebookShown -> moveToPage(homeIndex)
+                showPass || notebookShown || gymShown -> moveToPage(homeIndex)
                 else -> collapse()
             }
         }
@@ -963,14 +964,15 @@ fun HomeScreen(
                     HomePage.Home -> printPage()
                     HomePage.Sessions -> passPage()
                     HomePage.Notebook -> NotebookPage(notebookShown && !ps.isScrollInProgress && gesturesEnabled && sheetAtRest)
-                    HomePage.Day, HomePage.Gym -> Box(Modifier.fillMaxSize())
+                    HomePage.Gym -> GymPage(gymShown && !ps.isScrollInProgress && gesturesEnabled && sheetAtRest)
+                    HomePage.Day -> Box(Modifier.fillMaxSize())
                 }
             }
         } else {
             printPage()
         }
 
-        if (!notebookShown) Box(
+        if (!notebookShown && !gymShown) Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()

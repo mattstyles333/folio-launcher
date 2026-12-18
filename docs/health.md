@@ -1,12 +1,16 @@
 # Opagent — Health Connect
 
 Opagent reads the owner's sleep, steps, heart and workouts from Health Connect on the phone —
-where the Google Health app (the renamed Fitbit app) writes on Android. Read-only and on-device:
+where the Google Health app (the renamed Fitbit app) writes on Android. Reads are on-device:
 nothing read is logged or sent to telemetry, and only readings, times and an exercise session's
 own title and type leave the phone, to the owner's own hub and the agents the owner has allowed.
 Notes and routes are never read.
 
 ## Permission and manifest
+
+Gym asks separately for `WRITE_EXERCISE` at the first confirmed Finish. With permission,
+`health/GymHealth.kt` saves a strength session (start and end, keyed by workout id).
+Declining skips this copy; the workout still goes through the hub queue.
 
 - `health/HealthReader.kt` asks Health Connect for `READ_STEPS`, `READ_SLEEP`, `READ_HEART_RATE`,
   `READ_RESTING_HEART_RATE`, `READ_HEART_RATE_VARIABILITY`, `READ_EXERCISE`,

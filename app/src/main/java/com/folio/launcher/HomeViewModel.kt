@@ -854,7 +854,10 @@ class HomeViewModel(
     private fun pageLayoutFor(style: HomeStyle, link: OpenCodeLink, prefs: Prefs? = null): PageLayout {
         val available = buildSet {
             add(HomePage.Home)
-            if (prefs != null && prefs.hubAddress.isNotEmpty() && prefs.hubToken.isNotEmpty()) add(HomePage.Notebook)
+            if (prefs != null && prefs.hubAddress.isNotEmpty() && prefs.hubToken.isNotEmpty()) {
+                add(HomePage.Notebook)
+                add(HomePage.Gym)
+            }
             if (style == HomeStyle.Sessions && link != OpenCodeLink.NotSet) add(HomePage.Sessions)
         }
         val order = app.hubConfig.state.value?.pages?.order ?: PageOrder.DEFAULT_ORDER

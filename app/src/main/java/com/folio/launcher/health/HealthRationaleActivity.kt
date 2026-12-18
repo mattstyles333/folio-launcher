@@ -47,7 +47,8 @@ class HealthRationaleActivity : ComponentActivity() {
                         "Opagent reads these from Health Connect on this phone: steps, active " +
                             "calories, resting heart rate, heart rate variability, sleep times and " +
                             "stage minutes, and exercise sessions (title, type and times). " +
-                            "Background reading lets Opagent read them while Opagent is not on screen.",
+                            "Background reading lets Opagent read them while Opagent is not on screen. " +
+                            "With your permission, Finish in Gym saves a strength session with its start and end times.",
                         color = PrintInk,
                         fontSize = 16.sp,
                         modifier = Modifier.padding(top = 20.dp),
