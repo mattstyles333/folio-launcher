@@ -54,8 +54,8 @@ internal fun GymControls(
 }
 
 @Composable
-private fun Stepper(width: Modifier, value: String, label: String, enabled: Boolean, change: (Int) -> Unit) {
-    Row(width, verticalAlignment = Alignment.CenterVertically) {
+private fun Stepper(modifier: Modifier, value: String, label: String, enabled: Boolean, change: (Int) -> Unit) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         RepeatKey("−", "Decrease $label", enabled) { change(-1) }
         Text(value, Modifier.weight(1f), style = gymMeta, color = PrintInk,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
