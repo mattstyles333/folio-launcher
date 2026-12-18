@@ -167,7 +167,6 @@ internal class HubEventsStore(context: Context) {
 /** The hub's sync state as kept across restarts (versions, last outcome; never credentials). */
 internal data class HubState(
     val linesVersion: String = "",
-    val configVersion: String = "",
     val lastSyncAtMs: Long? = null,
     val linesCount: Int? = null,
     val lastResult: String = "",
@@ -223,7 +222,6 @@ internal class HubStateStore(context: Context) {
         return runCatching {
             HubState(
                 linesVersion = root.optString("linesVersion", ""),
-                configVersion = root.optString("configVersion", ""),
                 lastSyncAtMs = if (root.isNull("lastSyncAtMs")) null else root.optLong("lastSyncAtMs"),
                 linesCount = if (root.isNull("linesCount")) null else root.optInt("linesCount"),
                 lastResult = root.optString("lastResult", ""),
@@ -235,7 +233,6 @@ internal class HubStateStore(context: Context) {
     private fun toJson(value: HubState): JSONObject = JSONObject().apply {
         put("schema", SCHEMA)
         put("linesVersion", value.linesVersion)
-        put("configVersion", value.configVersion)
         put("lastSyncAtMs", value.lastSyncAtMs ?: JSONObject.NULL)
         put("linesCount", value.linesCount ?: JSONObject.NULL)
         put("lastResult", value.lastResult)
@@ -245,24 +242,6 @@ internal class HubStateStore(context: Context) {
     private companion object {
         const val SCHEMA = 1
         const val FILE_NAME = "hub_state.json"
-    }
-}
-
-/** The stored hub config as received (`hub_config.json`); no consumer yet. */
-internal object HubConfigFile {
-    private const val FILE_NAME = "hub_config.json"
-
-    fun write(context: Context, config: JsonObject) {
-        val dir = context.applicationContext.filesDir
-        runCatching {
-            writeAtomic(File(dir, FILE_NAME), File(dir, "$FILE_NAME.tmp"), JsonObjectCodec.fromJsonObject(config).toString())
-        }
-    }
-
-    fun clear(context: Context) {
-        val dir = context.applicationContext.filesDir
-        runCatching { File(dir, FILE_NAME).delete() }
-        runCatching { File(dir, "$FILE_NAME.tmp").delete() }
     }
 }
 

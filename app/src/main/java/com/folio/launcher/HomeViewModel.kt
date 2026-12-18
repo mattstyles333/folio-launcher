@@ -256,12 +256,13 @@ class HomeViewModel(
                 replyChipsStore.chips,
                 replyChipsStore.count,
                 phone.state,
+                app.hubConfig.state,
                 combine(
                     tidbitsStore.state,
                     homeRefresh.state,
                     agentChangesStore.changes,
                 ) { tidbits, home, changes -> Triple(tidbits, home, changes) },
-            ) { chips, kept, phoneTools, (tidbits, home, changes) ->
+            ) { chips, kept, phoneTools, _, (tidbits, home, changes) ->
                 HomeAux(chips, kept, phoneTools, tidbits, home, changes)
             },
         ) { p, e, _, _, aux -> Triple(p, e, aux) },
@@ -275,21 +276,7 @@ class HomeViewModel(
             firstFrame,
         )
 
-    private val agentHands = object : AgentHands {
-        override suspend fun setHomeStyle(style: HomeStyle): Boolean = applyHomeStyle(style)
-        override suspend fun setMotionSpeed(speed: MotionSpeed) = applyMotionSpeed(speed)
-        override suspend fun setShowClock(show: Boolean) = applyShowClock(show)
-        override suspend fun setAskProvider(kind: AiKind): Boolean = applyAskProvider(kind)
-        override fun passHeld(): Boolean = extra.value.passHeld
-        override suspend fun setPassHeld(held: Boolean) = withContext(Dispatchers.Main.immediate) {
-            applyPassHeld(held)
-        }
-        override suspend fun setPins(pins: List<LaunchableApp>) = applyPins(pins)
-        override suspend fun hidePackage(app: LaunchableApp) = applyHide(app)
-        override suspend fun unhidePackage(app: LaunchableApp) = applyUnhide(app)
-        override suspend fun restoreLayout(slots: List<SlotPref>, hidden: List<String>) =
-            applyRestoreLayout(slots, hidden)
-    }
+    private val agentHands = AgentHands(app, passHeld = { extra.value.passHeld }, hold = ::applyPassHeld)
 
     private val agentUndoLock = Mutex()
 
@@ -441,37 +428,13 @@ class HomeViewModel(
 
     fun setPassHeld(held: Boolean) = applyPassHeld(held)
 
-    private suspend fun applyShowClock(show: Boolean) = withContext(Dispatchers.Main.immediate) {
-        prefsStore.update { it.copy(showClock = show) }
-    }
-
-    /** False when no OpenCode server is configured (the same guard as the Settings › Home row). */
-    private suspend fun applyHomeStyle(style: HomeStyle): Boolean = withContext(Dispatchers.Main.immediate) {
-        val prefs = prefsStore.data.first()
-        if (prefs.openCodeUrl.isEmpty() || prefs.openCodePassword.isEmpty()) return@withContext false
-        prefsStore.update { it.copy(homeStyle = style) }
-        true
-    }
-
-    private suspend fun applyMotionSpeed(speed: MotionSpeed) = withContext(Dispatchers.Main.immediate) {
-        prefsStore.update { it.copy(motionSpeed = speed) }
-    }
-
-    private suspend fun applyAskProvider(kind: AiKind): Boolean = withContext(Dispatchers.Main.immediate) {
-        val installed = AiApps.installed(appsRepo.apps.value)
-        if (kind !in installed) return@withContext false
-        prefsStore.update { it.copy(aiPackage = kind.packages.first()) }
-        true
-    }
+    private suspend fun applyShowClock(show: Boolean) = agentHands.setShowClock(show)
+    private suspend fun applyHomeStyle(style: HomeStyle) = agentHands.setHomeStyle(style)
+    private suspend fun applyMotionSpeed(speed: MotionSpeed) = agentHands.setMotionSpeed(speed)
+    private suspend fun applyAskProvider(kind: AiKind) = agentHands.setAskProvider(kind)
 
     private fun applyPassHeld(held: Boolean) {
         extra.update { it.copy(passHeld = held) }
-    }
-
-    private suspend fun applyPins(pins: List<LaunchableApp>) = withContext(Dispatchers.Main.immediate) {
-        prefsStore.update { prefs ->
-            prefs.copy(slots = Ranking.railSlots(pins.map { SlotPref(it.packageName, it.activityName, pinned = true) }))
-        }
     }
 
     private suspend fun applyHide(target: LaunchableApp) = withContext(Dispatchers.Main.immediate) {
@@ -492,11 +455,7 @@ class HomeViewModel(
     }
 
     private suspend fun applyRestoreLayout(slots: List<SlotPref>, hidden: List<String>) =
-        withContext(Dispatchers.Main.immediate) {
-            prefsStore.update {
-                it.copy(slots = Ranking.railSlots(slots), hiddenPackages = hidden.distinct())
-            }
-        }
+        agentHands.restoreLayout(slots, hidden)
 
     /** Undoes one logged agent change once, through the same setters; never logs another entry. */
     fun undoAgentChange(id: String) {
@@ -889,8 +848,8 @@ class HomeViewModel(
 
     /**
      * Today's pages: Home always, and Sessions only under the rule the two-page pager always had
-     * (Sessions style with an OpenCode server set). Notebook, Day and Gym are not built yet.
-     * Config `pages.order` and place `first_right_page` feed this later.
+     * (Sessions style with an OpenCode server set). Notebook requires a configured hub.
+     * Place `first_right_page` comes later.
      */
     private fun pageLayoutFor(style: HomeStyle, link: OpenCodeLink, prefs: Prefs? = null): PageLayout {
         val available = buildSet {
@@ -898,7 +857,8 @@ class HomeViewModel(
             if (prefs != null && prefs.hubAddress.isNotEmpty() && prefs.hubToken.isNotEmpty()) add(HomePage.Notebook)
             if (style == HomeStyle.Sessions && link != OpenCodeLink.NotSet) add(HomePage.Sessions)
         }
-        return PageOrder.resolve(PageOrder.DEFAULT_ORDER, available, firstRight = null)
+        val order = app.hubConfig.state.value?.pages?.order ?: PageOrder.DEFAULT_ORDER
+        return PageOrder.resolve(order, available, firstRight = null)
     }
 
     private data class HomeAux(
