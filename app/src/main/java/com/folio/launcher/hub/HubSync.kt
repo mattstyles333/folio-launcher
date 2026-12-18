@@ -173,12 +173,14 @@ internal class HubSync(
         if (quoteTickerJob?.isActive == true) return
         quoteTickerJob = scope.launch {
             while (true) {
+                // Capture the snapshot first and take the deadline from that same snapshot, so a
+                // sync replacing the store in between can never leave an old deadline waiting.
+                val snap = tidbitsStore.state.value
                 val now = nowMs()
                 quoteTick.value = now
-                val next = nextTrailingTransition(now)
+                val next = nextTrailingTransition(snap.current, now)
                 val wait = if (next != null) (next - now).coerceIn(MIN_TICK_MS, MAX_TICK_MS) else MAX_TICK_MS
                 // A store change (a new quote with an earlier start) wakes the ticker to reschedule.
-                val snap = tidbitsStore.state.value
                 withTimeoutOrNull(wait) {
                     tidbitsStore.state.first { it != snap }
                 }
@@ -191,9 +193,8 @@ internal class HubSync(
         quoteTickerJob = null
     }
 
-    private fun nextTrailingTransition(now: Long): Long? =
-        tidbitsStore.state.value.current
-            .asSequence()
+    private fun nextTrailingTransition(tidbits: List<Tidbit>, now: Long): Long? =
+        tidbits.asSequence()
             .filter { it.kind == TidbitKind.Quote }
             .flatMap { listOfNotNull(it.startsAtMs, it.expiresAtMs).asSequence() }
             .filter { it > now }
