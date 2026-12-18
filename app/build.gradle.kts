@@ -120,6 +120,8 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:${libs.versions.coroutines.get()}")
+    implementation("com.google.android.gms:play-services-location:21.4.0")
     implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.health.connect)
     implementation(libs.androidx.work.runtime.ktx)

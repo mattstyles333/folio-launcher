@@ -10,6 +10,7 @@ import com.folio.launcher.data.Connectivity
 import com.folio.launcher.data.PrefsStore
 import com.folio.launcher.data.ReplyChipsStore
 import com.folio.launcher.data.RingerController
+import com.folio.launcher.places.PlaceTracker
 import com.folio.launcher.data.UsageStore
 import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
@@ -86,6 +87,8 @@ class FolioApp : Application() {
     /** The hub link (Settings › Hub): background sync, connect/disconnect and the Home lines it brings. */
     internal lateinit var hub: HubSync
         private set
+    internal lateinit var places: PlaceTracker
+        private set
     internal lateinit var hubConfig: HubConfigStore
         private set
 
@@ -137,10 +140,12 @@ class FolioApp : Application() {
         signals = DeviceSignals(this)
         connectivity = Connectivity(this)
         hubConfig = HubConfigStore(this)
+        places = PlaceTracker(this)
         hub = HubSync(
             this, prefsStore, tidbitsStore, connectivity,
             parts = listOf(ConfigPart(hubConfig), OutboxPart(this)),
             clearConfig = hubConfig::clear,
+            placeSource = { places.current.value },
             healthSource = healthReader::snapshot,
         )
         hub.start()
@@ -148,6 +153,7 @@ class FolioApp : Application() {
         // drawer or the installer) must not take the app list or ringer away from the home one.
         appRepository.start()
         ringer.start()
+        places.start()
         signals.start()
     }
 
