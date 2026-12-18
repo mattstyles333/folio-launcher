@@ -59,6 +59,9 @@ import com.folio.launcher.data.SlotPref
 import com.folio.launcher.data.StoredBoard
 import com.folio.launcher.data.UsageData
 import com.folio.launcher.data.WallpaperRepository
+import com.folio.launcher.home.HomePage
+import com.folio.launcher.home.PageLayout
+import com.folio.launcher.home.PageOrder
 import com.folio.launcher.onboarding.AccessGrants
 import com.folio.launcher.onboarding.AccessScreen
 import com.folio.launcher.phone.AgentChangeEntry
@@ -692,6 +695,7 @@ class HomeViewModel(
             openCodeSessions = stored.rail,
             sessionGroups = groups,
             homeStyle = style,
+            pageLayout = pageLayoutFor(style, link),
             startOnPass = stepped.startOnPass,
             openCodeReadAtMs = stored.readAtMs,
             boardPreRead = now - stored.readAtMs > BOARD_OLD_MS,
@@ -839,6 +843,7 @@ class HomeViewModel(
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else readAtMs,
             sessionGroups = sessionGroups,
             homeStyle = homeStyle,
+            pageLayout = pageLayoutFor(homeStyle, openCode),
             motionSpeed = prefs.motionSpeed,
             passHeld = extraState.passHeld,
             serviceDay = prefs.serviceDay,
@@ -864,6 +869,19 @@ class HomeViewModel(
             homeRefresh = aux.homeRefresh,
             agentChanges = aux.agentChanges,
         )
+    }
+
+    /**
+     * Today's pages: Home always, and Sessions only under the rule the two-page pager always had
+     * (Sessions style with an OpenCode server set). Notebook, Day and Gym are not built yet.
+     * Config `pages.order` and place `first_right_page` feed this later.
+     */
+    private fun pageLayoutFor(style: HomeStyle, link: OpenCodeLink): PageLayout {
+        val available = buildSet {
+            add(HomePage.Home)
+            if (style == HomeStyle.Sessions && link != OpenCodeLink.NotSet) add(HomePage.Sessions)
+        }
+        return PageOrder.resolve(PageOrder.DEFAULT_ORDER, available, firstRight = null)
     }
 
     private data class HomeAux(

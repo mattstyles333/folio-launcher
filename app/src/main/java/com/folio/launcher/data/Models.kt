@@ -3,6 +3,8 @@ package com.folio.launcher.data
 import android.os.UserHandle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import com.folio.launcher.home.HomeOnlyLayout
+import com.folio.launcher.home.PageLayout
 
 enum class RingerVisual { Sound, Vibrate, Silent }
 
@@ -206,6 +208,12 @@ data class HomeUiState(
     val sessionGroups: SessionGroups = SessionGroups(),
     /** The stored home style, else Sessions when OpenCode is configured, else Print (brief sh-1). */
     val homeStyle: HomeStyle = HomeStyle.Print,
+    /**
+     * The home pager's pages, left to right, and where home sits in them. Resolved in
+     * `HomeViewModel` from the default order and today's available pages (Home always, Sessions
+     * in Sessions style with OpenCode configured); hub config and place profiles feed it later.
+     */
+    val pageLayout: PageLayout = HomeOnlyLayout,
     /** Pass animation pacing chosen in Settings › Home. */
     val motionSpeed: MotionSpeed = MotionSpeed.Normal,
     /** Focus clip: while true, non-rush buzzing pauses and waiting tickets tuck under a clip. */

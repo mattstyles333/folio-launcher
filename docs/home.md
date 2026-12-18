@@ -36,6 +36,7 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 | App shortcuts | `data/AppShortcuts.kt` (`AppShortcut`; `AppShortcuts.pick`: enabled only, manifest first, then dynamic, each by the app's rank, four at most). `AppRepository.shortcuts` / `startShortcut`: `LauncherApps.getShortcuts` (MATCH_MANIFEST \| MATCH_DYNAMIC, the held icon's own activity) only while `hasShortcutHostPermission()` (Opagent is Home); every call in `runCatching`, because a role lost mid-call or a locked user throws. Read off the main thread on each long-press (`HomeViewModel.shortcuts`), no cache. Menu UI: `home/AppMenu.kt` (`AppMenuOverlay`, hosted by `HomeScreen` above search; anchored to the held icon through `MenuAnchor`; VoidBlack card; icons at 24 dp in the ringer's grade). |
 | Ringer develop | Long-press print — `GradeReveal` circular clip in `home/WallpaperLayer.kt`; on the pass its wash is drawn over the ground in `home/HomeScreen.kt` |
 | Onboarding | Role → Bing auto-fetch → one Allow walk (DND, usage, then notification access for Spotify). All skippable. The walk is `onboarding/AccessWalk.kt`, driven by `data/RingerAccessCoordinator.kt` (survives process death); the activity only opens the Settings screen it's asked for. Set as Home (onboarding or Settings) opens the system's Home app settings when the role request comes back refused within 500 ms, i.e. without its dialog ("Don't ask again"). |
+| Pages registry | `home/Pages.kt` — `HomePage` (wire names `notebook`, `home`, `sessions`, `day`, `gym`), `PageLayout(pages, homeIndex)` and pure `PageOrder.resolve(order, available, firstRight)`: unknown or unavailable pages dropped, each once, home always exactly once even if the order omits it, and `firstRight` placed directly right of home when available. Default order is the hub contract's `pages.order` (`notebook, home, sessions, day, gym`). `HomeViewModel` computes today's layout: Home always, plus Sessions only in Sessions style with OpenCode set, so today's phone is `[Home, Sessions]` or Home alone with no pager. Hub config and place profiles feed it later. |
 | Bing prints | `data/BingClient.kt` (archive, parallel, cached on disk per day; Bing's print-size crop first), `data/PrintController.kt` (first / daily / next / previous / local photo / Your photos), `data/WallpaperRepository.kt` (region-decodes only the portrait crop; a picked photo is stored as its cover window at print size, `CoverCrop.coverSize`; Your photos live in `files/roll/`). Prefs store the Bing identity (`bingId`; the last ten in `recentBingIds`), never a list position. The roll is stored as file names and positions (`rollFiles`; `rollAt` / `rollPrevAt`, swapped by Previous print as `bingId` / `bingPrevId` are; `rollDay`), never a picker URI. |
 | Quotes | `assets/quotes.json` + `data/QuoteBank.kt` — one line per day, salt++ on Bing. With a key, `data/QuoteFit.kt`: Jev picks from a 60-quote shortlist (headed by the plain daily pick) the one that suits the new Bing print's title + credit line; the bank index is stored as `quoteFit` in the same prefs write as `bingId` (and swapped with `quotePrevFit` on Previous print), so print and quote change together. Local photos and Your photos keep the plain daily pick (no Jev fit, no salt++). |
 | Now playing / charge | `data/DeviceSignals.kt`, `home/PlaybackStrip.kt`. Charge hairline is a full oval around the clock. |
@@ -47,31 +48,36 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   isn't (`Prefs.resolvedHomeStyle`, `data/PrefsStore.kt`). While OpenCode isn't configured the row
   says "Print · connect OpenCode for Sessions" and a tap stores nothing.
 - Print is the photograph, one page, with no pager.
-- Sessions is two sideways pages (brief b5): page 0 is the photograph home, drawn exactly as Print
-  style draws it (quote or Pulse Rail, clock, home lines, hints), and page 1 is the pass. Swipe
-  left on the photograph to reach the pass; swipe right on page 1, Back, or Home returns to the
-  photograph (swipe right on page 0 is Google Search, as in Print style). The photograph is home on
-  every start, unlock, Home-button press and after an update: the pass never takes over by itself,
-  and the old 30 s linger and live-board swap are gone. The one exception is a refused password: in
-  that state the home starts on page 1 (or moves there when the refusal is learned) so its
-  "refused the password" line shows. Paging between the two pages is the one sideways movement;
+- Sessions is two sideways pages today (brief b5): page 0 is the photograph home, drawn exactly as
+  Print style draws it (quote or Pulse Rail, clock, home lines, hints), and page 1 is the pass.
+  Swipe left on the photograph to reach the pass; swipe right on page 1, Back, or Home returns to
+  the photograph (swipe right on page 0 is Google Search, as in Print style). The photograph is
+  home on every start, unlock, Home-button press and after an update: the pass never takes over by
+  itself, and the old 30 s linger and live-board swap are gone. The one exception is a refused
+  password: in that state the home starts on the pass (or moves there when the refusal is learned)
+  so its "refused the password" line shows. Paging between the pages is the one sideways movement;
   vertical "home never scrolls" still holds.
-- The pager is Compose `HorizontalPager` (two pages; one page and no pager at all in Print style or
-  with no OpenCode server). The wallpaper ground is one full-screen layer under both pages and does
-  not slide; the frosted print and pass scrim fade in with the page offset, read in draw only. Each
-  page draws its own `ClockCluster` (page 0's quote/Pulse Rail sits above the clock and page 1's
-  rows below it, as today); the bottom box (playback strip, dock, Search) is shared and does not
-  slide. Paging is enabled only while the app sheet is at rest closed and no overlay is open
-  (search, Ask, docket, the "+N more" board, app menu, pin picker, onboarding). A vertical drag
-  still goes to the sheet or shade on both pages; a horizontal drag pages, and the sheet pull
-  breaks on a mostly horizontal drag. A finger swipe follows the finger; programmatic moves (Home
-  button, Back, start) use `scrollToPage` (instant) under Remove animations or power saving and
-  `animateScrollToPage` otherwise. Nothing moves on first load: the pager starts settled on its page
-  with no slide, and the screen resets to page 0 while stopped so the first frame back after unlock
-  is the photograph. Two 6 dp page dots sit centred between the dock and the playback strip, shown
-  only when there are two pages; the active dot is full `PrintInk` and the other reduced, with the
-  print's hard shadow, and the second dot is `PassOrange` while a session is waiting. No animation
-  beyond the dots' alpha following the page offset in draw.
+- The pager is Compose `HorizontalPager`, fed by the `PageLayout` in `HomeUiState` (`home/Pages.kt`,
+  resolved in `HomeViewModel`): N pages in the configured order, today `[Home, Sessions]` in Sessions
+  style with OpenCode set and Home alone with no pager otherwise (Print style or no OpenCode server).
+  Page content follows the page: Home draws the photograph, Sessions the pass; Notebook, Day and Gym
+  are not built yet and never in today's layout. The start page is Home (or Sessions when
+  `startOnPass`). The wallpaper ground is one full-screen layer under the pages and does not slide;
+  the frosted print and pass scrim fade in with the pager's offset relative to the Sessions page,
+  read in draw only. Each page draws its own `ClockCluster` (the photograph's quote/Pulse Rail sits
+  above the clock and the pass's rows below it, as today); the bottom box (playback strip, dock,
+  Search) is shared and does not slide. Paging is enabled only while the app sheet is at rest closed
+  and no overlay is open (search, Ask, docket, the "+N more" board, app menu, pin picker,
+  onboarding). A vertical drag still goes to the sheet or shade on every page; a horizontal drag
+  pages, and the sheet pull breaks on a mostly horizontal drag. A finger swipe follows the finger;
+  programmatic moves (Home button, Back, start, a home line's `open_page:`) use `scrollToPage`
+  (instant) under Remove animations or power saving and `animateScrollToPage` otherwise. Nothing
+  moves on first load: the pager starts settled on its start page with no slide, and the screen
+  resets to the photograph while stopped so the first frame back after unlock is the photograph.
+  6 dp page dots — one per page — sit centred between the dock and the playback strip, shown only
+  when there is a pager; the settled dot is full `PrintInk` and the others reduced, with the print's
+  hard shadow, and the Sessions dot is `PassOrange` while a session is waiting. No animation beyond
+  the dots' alpha following the page offset in draw.
 - The board is the one this process last read, or the one `data/BoardStore.kt` kept on disk from the
   last good read, and the pass page draws it at once when swiped to (brief fl-1): the photograph is
   first on every ordinary start and this start's read updates the rows in place — no flash of the
@@ -173,9 +179,10 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   above 1.3 at most two rows, above 2.0 at most one. They are drawn on page 0 only (not on the pass
   page), and not during onboarding, while the ringer's look name or the caption shows, while a hint
   pill is pending (hints win the place), or when the list is empty. A tap records the tap and runs the
-  line's action — open an app, open a matched session's docket, or open an https link — and a
-  right-swipe past the icon swipe threshold dismisses it without paging (under Remove animations it
-  simply goes, no slide-out). The agent's quote line takes the quote's place in the quote's own styles, with its
+  line's action — open an app, open a matched session's docket, open an https link, or move the
+  pager to the page named by `open_page:<wire>` when that page is in the layout (otherwise
+  nothing) — and a right-swipe past the icon swipe threshold dismisses it without paging (under
+  Remove animations it simply goes, no slide-out). The agent's quote line takes the quote's place in the quote's own styles, with its
   detail as the author; `state.quote` itself stays the daily quote.
 
 ### State owner, prefs and the ringer policy
@@ -390,8 +397,9 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   (no Next print), description "Home". Search: tap, and hold = Ask. Play/pause and the skips are
   labelled buttons; hold play = Open player.
 - Each home line row is one button: its text (plus detail) as the label, a click labelled by what
-  it does (Open <app>, Open the session, Open the link; none when it has no action), and a Dismiss
-  action. Nothing ticks there, so nothing re-announces.
+  it does (Open <app>, Open the session, Open the link, Open <page> when that page is in the
+  layout; none when it has no action), and a Dismiss action. Nothing ticks there, so nothing
+  re-announces.
 - Each rail or sheet icon is one stop: Open, Pin (rail) or Shortcuts (sheet: the long-press menu,
   whose rows are buttons named by their labels, App info last; the menu announces the app's name as
   its pane title), Hide from home. A search result's hold is Shortcuts too. No icon actions while
