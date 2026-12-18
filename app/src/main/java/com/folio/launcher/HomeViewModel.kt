@@ -575,7 +575,10 @@ class HomeViewModel(
 
     fun onStarted(isStarted: Boolean) {
         openCode.onStarted(isStarted)
-        if (isStarted) app.hub.onForeground() else app.hub.onBackground()
+        if (isStarted) {
+            app.hub.onForeground()
+            viewModelScope.launch { com.folio.launcher.notebook.NotesOutbox.flush(app) }
+        } else app.hub.onBackground()
     }
 
     fun openGoogleSearch(host: Context) = ask.openGoogleSearch(host)
@@ -856,7 +859,7 @@ class HomeViewModel(
             openCodeReadAtMs = if (openCode == OpenCodeLink.NotSet) 0L else readAtMs,
             sessionGroups = sessionGroups,
             homeStyle = homeStyle,
-            pageLayout = pageLayoutFor(homeStyle, openCode),
+            pageLayout = pageLayoutFor(homeStyle, openCode, prefs),
             motionSpeed = prefs.motionSpeed,
             passHeld = extraState.passHeld,
             serviceDay = prefs.serviceDay,
@@ -889,9 +892,10 @@ class HomeViewModel(
      * (Sessions style with an OpenCode server set). Notebook, Day and Gym are not built yet.
      * Config `pages.order` and place `first_right_page` feed this later.
      */
-    private fun pageLayoutFor(style: HomeStyle, link: OpenCodeLink): PageLayout {
+    private fun pageLayoutFor(style: HomeStyle, link: OpenCodeLink, prefs: Prefs? = null): PageLayout {
         val available = buildSet {
             add(HomePage.Home)
+            if (prefs != null && prefs.hubAddress.isNotEmpty() && prefs.hubToken.isNotEmpty()) add(HomePage.Notebook)
             if (style == HomeStyle.Sessions && link != OpenCodeLink.NotSet) add(HomePage.Sessions)
         }
         return PageOrder.resolve(PageOrder.DEFAULT_ORDER, available, firstRight = null)

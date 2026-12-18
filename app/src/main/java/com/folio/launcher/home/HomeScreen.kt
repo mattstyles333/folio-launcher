@@ -269,6 +269,7 @@ fun HomeScreen(
             pagerState != null && sessionsIndex >= 0 && pagerState.settledPage == sessionsIndex
         }
     }
+    val notebookShown = pagerState?.settledPage?.let { pages[it] == HomePage.Notebook } == true
     val passPageShown = rememberUpdatedState(onPassPageShown)
     LaunchedEffect(showPass) { passPageShown.value(showPass) }
 
@@ -549,7 +550,7 @@ fun HomeScreen(
 
         BackHandler(
             enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing ||
-                pinSlot >= 0 || showPass,
+                pinSlot >= 0 || showPass || notebookShown,
         ) {
             when {
                 // The board is the topmost thing home can show (brief sh-2a): Back closes it first.
@@ -569,7 +570,7 @@ fun HomeScreen(
                 pull.locked -> animateSheetTo(peekSheetPx)
                 pull.showing -> collapse()
                 // After the overlays (and the sheet), Back on the pass page returns to the print.
-                showPass -> moveToPage(homeIndex)
+                showPass || notebookShown -> moveToPage(homeIndex)
                 else -> collapse()
             }
         }
@@ -603,14 +604,14 @@ fun HomeScreen(
             },
             modifier = Modifier.fillMaxSize(),
         )
-        if (pagerState != null && sessionsIndex >= 0) {
+        if (pagerState != null) {
             val ps = pagerState
             Box(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         val page = ps.currentPage + ps.currentPageOffsetFraction
-                        alpha = (1f - abs(page - sessionsIndex)).coerceIn(0f, 1f)
+                        alpha = abs(page - homeIndex).coerceIn(0f, 1f)
                     },
             ) {
                 // The pass's ground (brief fp-1): the day's print, frosted and dimmed, in the
@@ -796,8 +797,8 @@ fun HomeScreen(
                             groundGestures(
                                 // With a pager the pager takes the leftward swipe to the next page;
                                 // a single page keeps opening the chosen AI app.
-                                onSwipeLeft = if (multiPage) null else askBySwipe,
-                                onSwipeRight = googleBySwipe,
+                                onSwipeLeft = if (homeIndex < pages.lastIndex) null else askBySwipe,
+                                onSwipeRight = if (homeIndex > 0) null else googleBySwipe,
                                 allowNextPrint = true,
                             ),
                         ),
@@ -961,15 +962,15 @@ fun HomeScreen(
                 when (pages[page]) {
                     HomePage.Home -> printPage()
                     HomePage.Sessions -> passPage()
-                    // Not built yet: never in today's layout, blank until their page exists.
-                    HomePage.Notebook, HomePage.Day, HomePage.Gym -> Box(Modifier.fillMaxSize())
+                    HomePage.Notebook -> NotebookPage(notebookShown && !ps.isScrollInProgress && gesturesEnabled && sheetAtRest)
+                    HomePage.Day, HomePage.Gym -> Box(Modifier.fillMaxSize())
                 }
             }
         } else {
             printPage()
         }
 
-        Box(
+        if (!notebookShown) Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
