@@ -9,11 +9,18 @@ import java.time.ZoneId
 internal val HubConfig.zone: ZoneId
     get() = runCatching { ZoneId.of(tz) }.getOrElse { ZoneId.of("Europe/London") }
 
-internal data class Nudge(val item: HubConfig.Item, val time: Instant) {
-    val key get() = "${time.toEpochMilli()}:${item.id}"
+internal data class Nudge(val item: HubConfig.Item, val time: Instant, val date: LocalDate) {
+    val key get() = "$date:${item.id}"
 }
 
 internal object RoutinePlanner {
+    fun morning(config: HubConfig, date: LocalDate): ClosedRange<Instant>? = runCatching {
+        val window = requireNotNull(config.routine).wakeWindow
+        val start = date.atTime(LocalTime.parse(window.first())).minusMinutes(90)
+        val end = date.atTime(LocalTime.parse(window.last())).plusHours(3)
+        start.atZone(config.zone).toInstant()..end.atZone(config.zone).toInstant()
+    }.getOrNull()
+
     fun body(id: String, routine: HubConfig.Routine): String? = when (id) {
         "prep" -> "Food and gym bag ready for the morning."
         "phone_away" -> "Phone on charge, out of the bedroom. Bed at ${routine.bedBy}."
@@ -30,7 +37,7 @@ internal object RoutinePlanner {
 
     fun plan(config: HubConfig, date: LocalDate, wake: Instant?, ticks: Set<String>) =
         today(config, date, wake).mapNotNull { (item, time) ->
-            if (item.notify && item.id !in ticks && time != null) Nudge(item, time) else null
+            if (item.notify && item.id !in ticks && time != null) Nudge(item, time, date) else null
         }
 
     fun today(config: HubConfig, date: LocalDate, wake: Instant?): List<Pair<HubConfig.Item, Instant?>> {

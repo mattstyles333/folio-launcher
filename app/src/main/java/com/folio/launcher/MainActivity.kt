@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
                 val updatePanel by app.updates.panel.collectAsStateWithLifecycle()
                 val hubStatus by app.hub.status.collectAsStateWithLifecycle()
                 val nav = rememberNavController()
+                var requestedPage by remember { mutableStateOf<String?>(null) }
                 var idleEpoch by remember { mutableIntStateOf(0) }
                 var passPage by remember { mutableStateOf(false) }
                 val backStack by nav.currentBackStackEntryAsState()
@@ -139,7 +140,18 @@ class MainActivity : ComponentActivity() {
 
 
                 LaunchedEffect(Unit) {
-                    nav.followIdle(idleTick = viewModel.idleTick) { idleEpoch++ }
+                    fun routeHome() {
+                        requestedPage = intent.getStringExtra("open_page") ?: intent.action
+                            ?.takeIf { it.startsWith("open_page:") }?.removePrefix("open_page:")
+                        intent.removeExtra("open_page")
+                        if (intent.action?.startsWith("open_page:") == true) intent.action = null
+                        idleEpoch++
+                    }
+                    if (intent.hasExtra("open_page") || intent.action?.startsWith("open_page:") == true) {
+                        nav.popToHome()
+                        routeHome()
+                    }
+                    nav.followIdle(idleTick = viewModel.idleTick) { routeHome() }
                 }
 
                 val pickPhoto = rememberLauncherForActivityResult(
@@ -278,6 +290,8 @@ class MainActivity : ComponentActivity() {
                         HomeScreen(
                             state = state,
                             idleEpoch = idleEpoch,
+                            requestedPage = requestedPage,
+                            onPageHandled = { requestedPage = null },
                             launches = state.launches,
                             onLaunch = { viewModel.launch(it) },
                             onAppInfo = { viewModel.openAppInfo(it) },

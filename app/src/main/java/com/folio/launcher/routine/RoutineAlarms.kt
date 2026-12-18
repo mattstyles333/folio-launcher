@@ -14,7 +14,6 @@ import com.folio.launcher.FolioApp
 import com.folio.launcher.MainActivity
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -50,14 +49,15 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
         replan()
         val local = now.atZone(current.zone)
         val day = local.toLocalDate()
-        if (previous == 0L || previous > now.minusSeconds(4 * 3600L).toEpochMilli() ||
-            local.toLocalTime() < LocalTime.of(4, 0) || store.wake(day) != null) return
+        val morning = RoutinePlanner.morning(current, day) ?: return
+        if (now < morning.start || store.wake(day) != null) return
+        val rested = previous > 0 && previous <= now.minusSeconds(4 * 3600L).toEpochMilli()
         scope.launch {
             val end = app.healthReader.sleepEnd(day, local.zone)
+            val wake = end?.takeIf { it <= now && it in morning }
+                ?: now.takeIf { rested && it in morning } ?: return@launch
             synchronized(this@RoutineAlarms) {
-                if (!store.enabled || config?.zone != local.zone || config?.routine == null || store.wake(day) != null)
-                    return@synchronized
-                val wake = end?.takeIf { it < now } ?: now
+                if (!store.enabled || config != current || store.wake(day) != null) return@synchronized
                 store.recordWake(day, wake)
                 replan(newWake = day)
                 app.hub.recordWake(wake.toEpochMilli())
@@ -85,7 +85,13 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
 
     // One replaceable alarm, including the midnight rollover. Keep tomorrow's entries too:
     // an inexact midnight broadcast may arrive after the first item of the new day.
-    @Synchronized fun replan(deliver: Boolean = false, newWake: LocalDate? = null) {
+    private var chainStarted = false
+
+    @Synchronized fun replan(deliver: Boolean = false, newWake: LocalDate? = null) = guardRoutine {
+        updatePlan(deliver, newWake)
+    }
+
+    private fun updatePlan(deliver: Boolean, newWake: LocalDate?) {
         val current = config?.takeIf { store.enabled && it.routine != null }
         val now = Instant.now()
         val day = current?.let { now.atZone(it.zone).toLocalDate() }
@@ -100,18 +106,17 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
         notices.activeNotifications.filter { it.notification.channelId == CHANNEL && it.tag !in active }
             .forEach { notices.cancel(it.tag, it.id) }
         val next = plan.filter { nudge ->
-            val date = nudge.time.atZone(current!!.zone).toLocalDate()
+            val date = nudge.date
             val id = nudge.item.id
             when {
                 id in store.posted(date) -> false
                 nudge.time > now -> true
-                // Do not replay an evening's backlog after reboot. Allow one idle
-                // batching window, also for newly resolved wake offsets (including zero).
-                nudge.time < now.minusSeconds(15 * 60L) -> false
+                // A live chain can be delayed by Doze. Only trim stale persisted work on recovery.
+                !deliver && !chainStarted && nudge.time < now.minusSeconds(15 * 60L) -> false
                 nudge.key !in previous && !(date == newWake && nudge.item.afterWakeMin != null) -> false
                 !deliver -> true
                 else -> {
-                    post(nudge, date, date.plusDays(1).atStartOfDay(current.zone).toInstant())
+                    post(nudge, date, date.plusDays(1).atStartOfDay(current!!.zone).toInstant())
                     false
                 }
             }
@@ -122,6 +127,7 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
             val midnight = day.plusDays(1).atStartOfDay(current.zone).toInstant()
             schedule(minOf(midnight, next.firstOrNull()?.time ?: midnight).toEpochMilli())
         }
+        chainStarted = day != null
         store.revision.value++
     }
 
@@ -131,7 +137,8 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
         } catch (_: SecurityException) {
             // Access changed between checking and scheduling.
         }
-        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, timer)
+        val checkAt = minOf(at, System.currentTimeMillis() + 10 * 60_000L)
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, checkAt, timer)
     }
 
     private fun post(nudge: Nudge, date: LocalDate, midnight: Instant) {
@@ -139,7 +146,7 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
             app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) return
         val done = Intent(app, RoutineReceiver::class.java).setIdentifier(nudge.key)
             .putExtra("date", date.toString()).putExtra("item", nudge.item.id)
-        val open = Intent(app, MainActivity::class.java).setAction("open_page:day")
+        val open = Intent(app, MainActivity::class.java).putExtra("open_page", "day")
         val notification = Notification.Builder(app, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(nudge.item.label)

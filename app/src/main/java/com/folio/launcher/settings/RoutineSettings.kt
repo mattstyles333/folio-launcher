@@ -57,6 +57,12 @@ internal fun ColumnScope.RoutineSettings(accent: Color, connected: Boolean, back
     Text("Routine", color = PrintInk, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Light, fontSize = 28.sp)
     Spacer(Modifier.height(28.dp))
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        val exactTimes: @Composable () -> Unit = {
+            SettingsRow("Exact times", if (exact) "Allowed" else "Nudges can be up to ~10 min late — tap to allow exact times") {
+                open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${app.packageName}".toUri()))
+            }
+        }
+        if (!exact) exactTimes()
         val summary = when {
             !connected -> "Routine comes from your hub. Connect it in Settings › Hub."
             routine == null || routine.items.isEmpty() -> "No routine set."
@@ -72,10 +78,10 @@ internal fun ColumnScope.RoutineSettings(accent: Color, connected: Boolean, back
             for ((item, time) in RoutinePlanner.today(current, day, wake)) {
                 val detail = when {
                     item.id in store.ticks(day) -> "Done ✓"
-                    time == null && wake == null && item.afterWakeMin != null -> "Waits for your first unlock"
+                    time == null && wake == null && item.afterWakeMin != null -> "Waiting for morning wake"
                     item.id in store.posted(day) -> "Nudge sent"
                     !store.enabled || !allowed || !item.notify -> "No nudge"
-                    time != null && Nudge(item, time).key in store.pending -> "Will nudge"
+                    time != null && Nudge(item, time, day).key in store.pending -> "Will nudge"
                     time == null || time <= now -> "Missed"
                     else -> "Will nudge"
                 }
@@ -93,9 +99,7 @@ internal fun ColumnScope.RoutineSettings(accent: Color, connected: Boolean, back
                 request.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))
         }
-        SettingsRow("Exact times", if (exact) "Allowed" else "Nudges may be a few minutes late — tap to allow") {
-            open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${app.packageName}".toUri()))
-        }
+        if (exact) exactTimes()
     }
     SettingsBack(accent, back)
 }

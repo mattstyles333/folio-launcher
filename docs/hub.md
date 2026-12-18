@@ -66,8 +66,9 @@ Connect is available and every read is granted; background runs require backgrou
 - **Settings › Routine** defaults on. The phone schedules from the saved plan offline, using one
   alarm for the next reminder or local midnight. Only the Routine channel posts. Allow notifications
   to see nudges and exact times for punctual delivery. Done and `check:` update the same local ticks.
-  After four hours away, the first foreground from 04:00 records wake, preferring an earlier end of
-  last night's sleep if Health Connect allows it. The phone keeps 60 local days of ticks and wakes.
+  After four hours away, a foreground counts as wake only from 90 minutes before the configured
+  wake window through three hours after it. An in-band Health Connect sleep end takes priority,
+  even if read later. The phone keeps 60 local days of ticks and wakes.
 - A connected hub (e.g. `https://hub.example`) can change Opagent's settings and layout through
   the same allowlist as the phone tools. Changes appear under **Changed by an agent** with a Hub
   label and Undo. `hub_receipts.json` records IDs before execution, never payloads. The next sync

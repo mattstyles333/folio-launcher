@@ -6,8 +6,12 @@ import android.content.Context
 import android.content.Intent
 import com.folio.launcher.FolioApp
 
+internal inline fun guardRoutine(block: () -> Unit) {
+    runCatching(block).onFailure { android.util.Log.e("Routine", it.javaClass.simpleName) }
+}
+
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
+    override fun onReceive(context: Context, intent: Intent) = guardRoutine {
         if ((context.applicationContext as FolioApp).safeMode) return
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
@@ -21,7 +25,7 @@ class BootReceiver : BroadcastReceiver() {
 }
 
 class RoutineReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
+    override fun onReceive(context: Context, intent: Intent) = guardRoutine {
         val app = context.applicationContext as FolioApp
         if (!app.safeMode) app.routine.receive(intent)
     }

@@ -11,7 +11,9 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   note while the owner holds the record slab on the visible Notebook page (ten minutes maximum).
   No background listening. At the owner's request only Settings › Routine holds reminder alarms
   and posts Opagent's own notifications, on the Routine channel only. Nudges default on; without
-  exact alarm access they may arrive late, and without notification access only home lines remain.
+  exact alarm access the next check is armed at most ten minutes ahead. Settings says
+  “Nudges can be up to ~10 min late — tap to allow exact times”. Android can defer a check
+  longer in idle mode. Without notification access only home lines remain.
   There is no morning wake-up alarm. A session's title or
   text is never logged: the now-playing metadata comes from the system's notification listener, and
   session data goes nowhere beyond the OpenCode calls described below. The short follow-up lines
