@@ -17,7 +17,7 @@ internal inline fun guardRoutine(block: () -> Unit) {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) = guardRoutine {
-        if ((context.applicationContext as FolioApp).safeMode) return
+        if ((context.applicationContext as FolioApp).safeMode) return@guardRoutine
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
                 guardRoutine { RoutineAlarms.onBoot(context) }
