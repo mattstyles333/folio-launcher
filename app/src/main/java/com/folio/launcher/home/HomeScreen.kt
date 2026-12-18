@@ -78,7 +78,6 @@ import com.folio.launcher.data.FieldInput
 import com.folio.launcher.data.GoogleSearch
 import com.folio.launcher.data.HomeLine
 import com.folio.launcher.data.HomeLink
-import com.folio.launcher.data.HomeStyle
 import com.folio.launcher.data.HomeUiState
 import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.OpenCodeLink
@@ -239,56 +238,78 @@ fun HomeScreen(
     val passRoomInRoot = remember { RootOffset() }
     val appMenu = rememberAppMenuState()
 
-    // Brief b5: in Sessions style with OpenCode configured the home is two sideways pages — page 0
-    // the photograph, page 1 the pass. Print style or no OpenCode server is one page with no pager.
-    val twoPages = state.homeStyle == HomeStyle.Sessions && state.openCodeLink != OpenCodeLink.NotSet
+    // The pages the home pager holds, resolved by the ViewModel (today: Home, plus Sessions in
+    // Sessions style with OpenCode configured — [Home, Sessions] or Home alone). One page and no
+    // pager otherwise.
+    val layout = state.pageLayout
+    val pages = layout.pages
+    val multiPage = pages.size > 1
+    val homeIndex = layout.homeIndex
+    val sessionsIndex = pages.indexOf(HomePage.Sessions)
+    val startPage = if (state.startOnPass && sessionsIndex >= 0) sessionsIndex else homeIndex
     // Bumped synchronously in ON_STOP: an unlock or return rebuilds the pager settled on its start
     // page, so the first frame back is the photograph with no flash of the pass and no slide.
     var homeStartEpoch by remember { mutableIntStateOf(0) }
-    val pagerState = if (twoPages) {
-        val initialPage = if (state.startOnPass) 1 else 0
+    val pagerState = if (multiPage) {
         // Plain remember, never rememberSaveable/rememberPagerState: the page must not survive
         // process death, activity recreation or a Settings round trip (home starts on the
         // photograph, or the refused-password pass), and ON_STOP bumps the epoch so a return from
         // another app or an unlock starts settled on that start page.
-        remember(homeStartEpoch) {
-            PagerState(currentPage = initialPage, pageCount = { 2 })
+        remember(homeStartEpoch, pages) {
+            PagerState(currentPage = startPage, pageCount = { pages.size })
         }
     } else {
         null
     }
     // The settled page drives everything that used to answer state.showPass. It changes only when a
     // page settles, never per frame while swiping (PagerState.settledPage holds the page a scroll
-    // started from until the scroll ends); single-page mode is always page 0, never the pass.
-    val showPass by remember(pagerState) {
-        derivedStateOf { pagerState?.settledPage == 1 }
+    // started from until the scroll ends); single-page mode is always home, never the pass.
+    val showPass by remember(pagerState, sessionsIndex) {
+        derivedStateOf {
+            pagerState != null && sessionsIndex >= 0 && pagerState.settledPage == sessionsIndex
+        }
     }
     val passPageShown = rememberUpdatedState(onPassPageShown)
     LaunchedEffect(showPass) { passPageShown.value(showPass) }
 
     fun moveToPage(page: Int) {
         val ps = pagerState ?: return
+        if (page !in pages.indices) return
         val still = motion.still
         scope.launch {
             if (still) ps.scrollToPage(page) else ps.animateScrollToPage(page)
         }
     }
 
+    // A home line's action that names a page moves the pager there when that page is in the
+    // layout; the tap is still recorded through the parent, whose unknown actions do nothing.
+    val handleHomeLineTap: (HomeLine) -> Unit = { line ->
+        onHomeLineTap(line)
+        val action = line.action
+        if (action != null && action.startsWith("open_page:")) {
+            val page = HomePage.fromWire(action.removePrefix("open_page:"))
+            val index = if (page != null) pages.indexOf(page) else -1
+            if (index >= 0) moveToPage(index)
+        }
+    }
+
     // A refused password still needs to be seen: when it is learned (or the screen starts in it),
     // the pass page is where its "refused the password" line lives.
-    LaunchedEffect(twoPages, state.startOnPass) {
+    LaunchedEffect(multiPage, state.startOnPass) {
         val ps = pagerState ?: return@LaunchedEffect
-        if (!state.startOnPass || ps.settledPage == 1) return@LaunchedEffect
-        if (motion.still) ps.scrollToPage(1) else ps.animateScrollToPage(1)
+        if (!state.startOnPass || sessionsIndex < 0 || ps.settledPage == sessionsIndex) {
+            return@LaunchedEffect
+        }
+        if (motion.still) ps.scrollToPage(sessionsIndex) else ps.animateScrollToPage(sessionsIndex)
     }
 
     // Unlock / return from another app: home is the start page on the first frame back, with no
     // flash of the pass and no slide. The epoch bump happens synchronously in ON_STOP (not a posted
     // coroutine), and the pager is rebuilt before the first frame is drawn.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, twoPages) {
+    DisposableEffect(lifecycle, multiPage) {
         val observer = LifecycleEventObserver { _, event ->
-            if (twoPages && event == Lifecycle.Event.ON_STOP) homeStartEpoch += 1
+            if (multiPage && event == Lifecycle.Event.ON_STOP) homeStartEpoch += 1
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -358,7 +379,7 @@ fun HomeScreen(
         pull.px = 0f
         // Home is home: the peek card goes with everything else, and the photograph is the page.
         onClosePeek()
-        moveToPage(if (state.startOnPass) 1 else 0)
+        moveToPage(startPage)
     }
 
     BoxWithConstraints(
@@ -528,7 +549,7 @@ fun HomeScreen(
 
         BackHandler(
             enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing ||
-                pinSlot >= 0 || (twoPages && showPass),
+                pinSlot >= 0 || showPass,
         ) {
             when {
                 // The board is the topmost thing home can show (brief sh-2a): Back closes it first.
@@ -548,7 +569,7 @@ fun HomeScreen(
                 pull.locked -> animateSheetTo(peekSheetPx)
                 pull.showing -> collapse()
                 // After the overlays (and the sheet), Back on the pass page returns to the print.
-                twoPages && showPass -> moveToPage(0)
+                showPass -> moveToPage(homeIndex)
                 else -> collapse()
             }
         }
@@ -582,14 +603,14 @@ fun HomeScreen(
             },
             modifier = Modifier.fillMaxSize(),
         )
-        if (twoPages && pagerState != null) {
+        if (pagerState != null && sessionsIndex >= 0) {
             val ps = pagerState
             Box(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         val page = ps.currentPage + ps.currentPageOffsetFraction
-                        alpha = page.coerceIn(0f, 1f)
+                        alpha = (1f - abs(page - sessionsIndex)).coerceIn(0f, 1f)
                     },
             ) {
                 // The pass's ground (brief fp-1): the day's print, frosted and dimmed, in the
@@ -724,8 +745,8 @@ fun HomeScreen(
                     onOpenSession = onOpenPeek,
                     onHoldSession = holdSession,
                     homeLines = state.homeLines,
-                    homeLineActionLabel = { line -> homeLineTapLabel(line, state.apps) },
-                    onHomeLineTap = onHomeLineTap,
+                    homeLineActionLabel = { line -> homeLineTapLabel(line, state.apps, pages) },
+                    onHomeLineTap = handleHomeLineTap,
                     onHomeLineDismiss = onHomeLineDismiss,
                     hintShowing = hint != null,
                     motionStill = motion.still,
@@ -773,9 +794,9 @@ fun HomeScreen(
                         .then(sheetDrag())
                         .then(
                             groundGestures(
-                                // In Sessions style the pager takes the leftward swipe to page 1;
-                                // Print style keeps opening the chosen AI app.
-                                onSwipeLeft = if (twoPages) null else askBySwipe,
+                                // With a pager the pager takes the leftward swipe to the next page;
+                                // a single page keeps opening the chosen AI app.
+                                onSwipeLeft = if (multiPage) null else askBySwipe,
                                 onSwipeRight = googleBySwipe,
                                 allowNextPrint = true,
                             ),
@@ -926,7 +947,7 @@ fun HomeScreen(
             }
         }
 
-        if (twoPages && pagerState != null) {
+        if (pagerState != null) {
             val ps = pagerState
             HorizontalPager(
                 state = ps,
@@ -937,9 +958,11 @@ fun HomeScreen(
                 userScrollEnabled = gesturesEnabled && sheetAtRest,
                 beyondViewportPageCount = 0,
             ) { page ->
-                when (page) {
-                    0 -> printPage()
-                    else -> passPage()
+                when (pages[page]) {
+                    HomePage.Home -> printPage()
+                    HomePage.Sessions -> passPage()
+                    // Not built yet: never in today's layout, blank until their page exists.
+                    HomePage.Notebook, HomePage.Day, HomePage.Gym -> Box(Modifier.fillMaxSize())
                 }
             }
         } else {
@@ -954,11 +977,12 @@ fun HomeScreen(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
                 ),
         ) {
-            // Two small dots between the dock and the playback strip, clear of both: shown only
-            // when there are two pages. Drawn under the dock so a rising sheet covers them.
-            if (twoPages && pagerState != null) {
+            // Small dots between the dock and the playback strip, clear of both: one per page,
+            // shown only when there is a pager. Drawn under the dock so a rising sheet covers them.
+            if (pagerState != null) {
                 PageDots(
                     pagerState = pagerState,
+                    pages = pages,
                     waiting = state.sessionGroups.waiting.isNotEmpty(),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1283,29 +1307,34 @@ private fun DrawScope.drawRingerWash(origin: Offset, progress: Float) {
 }
 
 /**
- * Two page dots (brief b5): 6 dp, PrintInk at full alpha on the settled side and reduced on the
- * other, with the print's hard shadow; the second dot is PassOrange while a session is waiting.
- * The alpha follows the pager's offset in draw only — no composition read, no animation beyond it.
+ * Page dots (brief b5): 6 dp, one per page, PrintInk at full alpha on the settled page and reduced
+ * on the others, with the print's hard shadow; the Sessions dot is PassOrange while a session is
+ * waiting. The alpha follows the pager's offset in draw only — no composition read, no animation
+ * beyond it.
  */
 @Composable
 private fun PageDots(
     pagerState: PagerState,
+    pages: List<HomePage>,
     waiting: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val dot = 6.dp
     val gap = 10.dp
-    Canvas(modifier.size(width = dot * 2 + gap, height = dot)) {
-        val position = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+    val count = pages.size
+    Canvas(modifier.size(width = dot * count + gap * (count - 1), height = dot)) {
+        val position = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+            .coerceIn(0f, (count - 1).toFloat())
         val radius = dot.toPx() / 2f
         val shadowDy = 1.2.dp.toPx()
-        val firstCenter = Offset(radius, size.height / 2f)
-        val secondCenter = Offset(size.width - radius, size.height / 2f)
-        drawCircle(Color.Black.copy(alpha = 0.84f), radius, firstCenter + Offset(0f, shadowDy))
-        drawCircle(Color.Black.copy(alpha = 0.84f), radius, secondCenter + Offset(0f, shadowDy))
-        drawCircle(PrintInk.copy(alpha = lerp(1f, 0.42f, position)), radius, firstCenter)
-        val secondColor = if (waiting) PassOrange else PrintInk
-        drawCircle(secondColor.copy(alpha = lerp(0.42f, 1f, position)), radius, secondCenter)
+        val step = (dot + gap).toPx()
+        for (i in 0 until count) {
+            val center = Offset(radius + step * i, size.height / 2f)
+            drawCircle(Color.Black.copy(alpha = 0.84f), radius, center + Offset(0f, shadowDy))
+            val distance = abs(position - i).coerceIn(0f, 1f)
+            val base = if (waiting && pages[i] == HomePage.Sessions) PassOrange else PrintInk
+            drawCircle(base.copy(alpha = lerp(1f, 0.42f, distance)), radius, center)
+        }
     }
 }
 
@@ -1321,7 +1350,7 @@ private fun RingerVisual.nextRinger(): RingerVisual = when (this) {
 }
 
 /** What a home line's tap does, for TalkBack's click label; null when it has no action. */
-private fun homeLineTapLabel(line: HomeLine, apps: List<LaunchableApp>): String? {
+private fun homeLineTapLabel(line: HomeLine, apps: List<LaunchableApp>, pages: List<HomePage>): String? {
     val action = line.action ?: return null
     return when {
         action.startsWith("open_app:") -> {
@@ -1330,6 +1359,17 @@ private fun homeLineTapLabel(line: HomeLine, apps: List<LaunchableApp>): String?
         }
         action.startsWith("open_session:") -> "Open the session"
         action.startsWith("open_url:") -> "Open the link"
+        action.startsWith("open_page:") -> {
+            val page = HomePage.fromWire(action.removePrefix("open_page:"))
+                ?.takeIf { it in pages } ?: return null
+            when (page) {
+                HomePage.Notebook -> "Open Notebook"
+                HomePage.Home -> "Open Home"
+                HomePage.Sessions -> "Open Sessions"
+                HomePage.Day -> "Open Day"
+                HomePage.Gym -> "Open Gym"
+            }
+        }
         else -> null
     }
 }
