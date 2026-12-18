@@ -7,6 +7,7 @@ import com.folio.launcher.data.Connectivity
 import com.folio.launcher.data.Net
 import com.folio.launcher.data.PrefsStore
 import com.folio.launcher.phone.Tidbit
+import com.folio.launcher.phone.TidbitKind
 import com.folio.launcher.phone.TidbitRules
 import com.folio.launcher.phone.TidbitState
 import com.folio.launcher.phone.TidbitsStore
@@ -17,13 +18,15 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -91,6 +94,9 @@ internal class HubSync(
     @Volatile
     private var lastQuoteDrawn = false
 
+    private val quoteTick = MutableStateFlow(0L)
+    private var quoteTickerJob: Job? = null
+
     private val loaded = stateStore.read()
 
     private val _status = MutableStateFlow(
@@ -104,10 +110,14 @@ internal class HubSync(
     )
     val status: StateFlow<HubStatus> = _status.asStateFlow()
 
-    /** The live agent quote's id, for the quote slot renderer to key its shown report on. */
-    val quoteId: StateFlow<String?> = tidbitsStore.state
-        .map { snap -> liveQuoteOf(snap.current, nowMs())?.id }
-        .stateIn(scope, SharingStarted.Eagerly, liveQuoteOf(tidbitsStore.state.value.current, nowMs())?.id)
+    /**
+     * The live agent quote's id, for the quote slot renderer to key its shown report on. It
+     * re-evaluates on every store change and at each line start/expiry while in front, so a quote
+     * replaced by one with the same text and author still gets its own `shown`.
+     */
+    val quoteId: StateFlow<String?> = combine(tidbitsStore.state, quoteTick) { snap, _ ->
+        liveQuoteOf(snap.current, nowMs())?.id
+    }.stateIn(scope, SharingStarted.Eagerly, liveQuoteOf(tidbitsStore.state.value.current, nowMs())?.id)
 
     /** Starts following Prefs: schedules the periodic sync whenever both address and token are saved. */
     fun start() {
@@ -124,10 +134,12 @@ internal class HubSync(
                     // Cold start: the renderer and onStart can beat the first Prefs read; replay
                     // what was drawn and the foreground sync now that the hub is known to be set.
                     if (foreground) {
+                        startQuoteTicker()
                         replayShown()
                         maybeEnqueueForeground()
                     }
                 } else {
+                    stopQuoteTicker()
                     HubScheduler.cancel(app)
                 }
             }
@@ -138,6 +150,7 @@ internal class HubSync(
     fun onForeground() {
         foreground = true
         if (!configured) return
+        startQuoteTicker()
         maybeEnqueueForeground()
     }
 
@@ -152,7 +165,35 @@ internal class HubSync(
     /** Opagent left the screen: no line counts as shown and location needs the background permission. */
     fun onBackground() {
         foreground = false
+        stopQuoteTicker()
     }
+
+    /** Wakes [quoteId] at the next line start or expiry while in front (cheap; no polling when idle). */
+    private fun startQuoteTicker() {
+        if (quoteTickerJob?.isActive == true) return
+        quoteTickerJob = scope.launch {
+            while (true) {
+                val now = nowMs()
+                quoteTick.value = now
+                val next = nextTrailingTransition(now)
+                val wait = if (next != null) (next - now).coerceIn(MIN_TICK_MS, MAX_TICK_MS) else MAX_TICK_MS
+                delay(wait)
+            }
+        }
+    }
+
+    private fun stopQuoteTicker() {
+        quoteTickerJob?.cancel()
+        quoteTickerJob = null
+    }
+
+    private fun nextTrailingTransition(now: Long): Long? =
+        tidbitsStore.state.value.current
+            .asSequence()
+            .filter { it.kind == TidbitKind.Quote }
+            .flatMap { listOfNotNull(it.startsAtMs, it.expiresAtMs).asSequence() }
+            .filter { it > now }
+            .minOrNull()
 
     /** Settings › Hub: Sync now (foreground only while Opagent is actually in front). */
     fun syncNow() {
@@ -250,6 +291,7 @@ internal class HubSync(
         generation++
         configured = false
         lastForegroundAtMs = 0L
+        stopQuoteTicker()
         HubScheduler.cancel(app)
         updateStatus { HubStatus(configured = false) }
         scope.launch {
@@ -531,5 +573,7 @@ internal class HubSync(
         const val FOREGROUND_GAP_MS = 2L * 60 * 1000
         const val EVENT_SYNC_DELAY_MS = 10_000L
         const val MAX_EVENTS_PER_SYNC = 200
+        const val MIN_TICK_MS = 250L
+        const val MAX_TICK_MS = 60_000L
     }
 }
