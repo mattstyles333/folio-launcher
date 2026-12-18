@@ -70,6 +70,10 @@ internal class HubSync(
     @Volatile
     private var configured = false
 
+    /** True between Opagent's onStart and onStop: shown events and fine-only location need it. */
+    @Volatile
+    private var foreground = false
+
     @Volatile
     private var lastForegroundAtMs = 0L
 
@@ -101,9 +105,11 @@ internal class HubSync(
         }
     }
 
-    /** When Opagent comes to the front: one expedited sync, at most once every two minutes. */
+    /** When Opagent comes to the front: record shown lines, and one expedited sync at most every two minutes. */
     fun onForeground() {
+        foreground = true
         if (!configured) return
+        noteShown()
         val now = nowMs()
         val delta = now - lastForegroundAtMs
         if (delta in 0 until FOREGROUND_GAP_MS) return
@@ -111,7 +117,12 @@ internal class HubSync(
         HubScheduler.enqueueNow(app, 0L, "unlock")
     }
 
-    /** Settings › Hub: Sync now (foreground, so location needs only fine permission). */
+    /** Opagent left the screen: no line counts as shown and location needs the background permission. */
+    fun onBackground() {
+        foreground = false
+    }
+
+    /** Settings › Hub: Sync now (foreground only while Opagent is actually in front). */
     fun syncNow() {
         scope.launch { sync("manual", background = false) }
     }
@@ -151,16 +162,11 @@ internal class HubSync(
         }
         if (!HubAttempt.isCurrent(attempt)) return HubConnectResult.Cancelled
 
-        // A different hub must never receive the old hub's queued events or versions.
-        if (url != saved.hubAddress) {
-            withContext(Dispatchers.IO) {
-                eventsStore.clear()
-                stateStore.clear()
-                HubConfigFile.clear(app)
-            }
-        }
+        // A different hub must never receive the old hub's queued events or versions: the request
+        // goes out empty, and the old files are cleared only once the new hub accepted it.
+        val fresh = url != saved.hubAddress
         val deviceId = saved.hubDeviceId.ifEmpty { UUID.randomUUID().toString() }
-        val outcome = syncWith(url, secret, deviceId, trigger = "manual", background = false)
+        val outcome = syncWith(url, secret, deviceId, trigger = "manual", background = false, fresh = fresh, requireConfigured = false)
         if (!HubAttempt.isCurrent(attempt)) return HubConnectResult.Cancelled
         return when (outcome) {
             is HubSyncOutcome.Ok -> {
@@ -189,18 +195,25 @@ internal class HubSync(
         }
     }
 
-    /** Settings › Hub: Disconnect — stops the background sync and forgets the pair and hub state. */
+    /**
+     * Settings › Hub: Disconnect — stops the background sync and forgets the pair and hub state.
+     * The file clear and the Prefs write wait for any sync in flight (the same Mutex), so a late
+     * reply can never restore the old hub's state afterwards.
+     */
     fun disconnect() {
         HubAttempt.abort()
         configured = false
         lastForegroundAtMs = 0L
         HubScheduler.cancel(app)
-        eventsStore.clear()
-        stateStore.clear()
-        HubConfigFile.clear(app)
         updateStatus { HubStatus(configured = false) }
         scope.launch {
-            runCatching { prefsStore.update { it.copy(hubAddress = "", hubToken = "") } }
+            syncLock.withLock {
+                eventsStore.clear()
+                stateStore.clear()
+                HubConfigFile.clear(app)
+                runCatching { prefsStore.update { it.copy(hubAddress = "", hubToken = "") } }
+                updateStatus { HubStatus(configured = false) }
+            }
         }
     }
 
@@ -228,13 +241,18 @@ internal class HubSync(
         HubScheduler.enqueueNow(app, EVENT_SYNC_DELAY_MS, "unlock")
     }
 
-    /** Queues one `line_state: shown` per live hub line id that never reported shown before. */
+    /**
+     * Queues one `line_state: shown` per line that is actually drawn on the home right now (the
+     * three live lines and the quote) while Opagent is in front, once per line id. Lines received
+     * while the phone is locked or in the background wait until they are drawn.
+     */
     fun noteShown(now: Long = nowMs()) {
-        if (!configured) return
+        if (!configured || !foreground) return
         val live = runCatching {
             TidbitRules.live(tidbitsStore.state.value.current, now, placeSource())
         }.getOrDefault(emptyList<Tidbit>())
-        for (line in live) {
+        val drawn = TidbitRules.lines(live) + listOfNotNull(TidbitRules.quote(live))
+        for (line in drawn) {
             eventsStore.shownOnce(line.id, now)
         }
     }
@@ -252,8 +270,10 @@ internal class HubSync(
         deviceId: String,
         trigger: String,
         background: Boolean,
+        fresh: Boolean = false,
+        requireConfigured: Boolean = true,
     ): HubSyncOutcome = syncLock.withLock {
-        performSync(address, token, deviceId, trigger, background)
+        performSync(address, token, deviceId, trigger, background, fresh, requireConfigured)
     }
 
     private suspend fun performSync(
@@ -262,6 +282,8 @@ internal class HubSync(
         deviceIdParam: String,
         trigger: String,
         background: Boolean,
+        fresh: Boolean,
+        requireConfigured: Boolean,
     ): HubSyncOutcome {
         if (noNetwork()) {
             recordFailure(HubResult.NoNetwork, null, trigger)
@@ -270,8 +292,10 @@ internal class HubSync(
         updateStatus { it.copy(syncing = true) }
         return try {
             val now = nowMs()
-            val state = stateStore.read()
-            val events = eventsStore.pending(MAX_EVENTS_PER_SYNC)
+            val state = if (fresh) HubState() else stateStore.read()
+            val events = if (fresh) emptyList() else eventsStore.pending(MAX_EVENTS_PER_SYNC)
+            // Location needs the background permission whenever Opagent is not actually in front.
+            val locationBackground = background || !foreground
             val deviceId = deviceIdParam.ifEmpty { UUID.randomUUID().toString() }
             val model = runCatching { Build.MODEL }.getOrNull()
             val version = runCatching { BuildConfig.VERSION_NAME }.getOrDefault("")
@@ -282,7 +306,7 @@ internal class HubSync(
                 sentAtMs = now,
                 linesVersion = state.linesVersion.takeIf { it.isNotEmpty() },
                 configVersion = state.configVersion.takeIf { it.isNotEmpty() },
-                snapshot = snapshot.build(trigger, background, now),
+                snapshot = snapshot.build(trigger, locationBackground, now),
                 events = events,
             )
             if (!HubProtocol.requestSizeOk(request)) {
@@ -300,12 +324,14 @@ internal class HubSync(
             val reply = client.sync(address, token, request.toString())
             when (reply) {
                 is HubPost.Ok -> {
+                    // Disconnected while this sync was in flight: apply nothing.
+                    if (requireConfigured && !configured) return HubSyncOutcome.NotConfigured
                     val parsed = HubProtocol.parseSyncResponse(reply.body)
                     if (parsed == null) {
                         recordFailure(HubResult.Http, 200, trigger)
                         return HubSyncOutcome.Failed
                     }
-                    applyResponse(parsed, events, now, trigger)
+                    applyResponse(parsed, events, now, trigger, fresh)
                 }
                 HubPost.Unauthorized -> {
                     recordFailure(HubResult.Refused, 401, trigger)
@@ -330,18 +356,20 @@ internal class HubSync(
         sentEvents: List<JsonObject>,
         now: Long,
         trigger: String,
+        fresh: Boolean,
     ): HubSyncOutcome {
         val sentIds = sentEvents.mapNotNull { obj ->
             (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         }.toSet()
-        // Only a 200 removes the events sent; anything queued meanwhile stays.
-        eventsStore.acknowledge(sentIds)
+        // Only a 200 removes the events sent; anything queued meanwhile stays. A new hub's first
+        // accepted sync drops the old hub's queue and shown ids.
+        if (fresh) eventsStore.clear() else eventsStore.acknowledge(sentIds)
 
         var newLinesVersion: String? = null
         response.lines?.let { block ->
             val accepted = ArrayList<Tidbit>()
             for (item in block.items) {
-                val tidbit = TidbitRules.accept(item, now).tidbit ?: continue
+                val tidbit = TidbitRules.accept(item, now, hubLine = true).tidbit ?: continue
                 accepted += tidbit
             }
             tidbitsStore.replace(accepted, now, limit = TidbitsStore.MAX_STORED_LINES)
@@ -353,13 +381,16 @@ internal class HubSync(
             withContext(Dispatchers.IO) { HubConfigFile.write(app, config) }
             newConfigVersion = (config["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         }
+        if (fresh && response.config == null) {
+            withContext(Dispatchers.IO) { HubConfigFile.clear(app) }
+        }
 
         val live = TidbitRules.live(tidbitsStore.state.value.current, now, placeSource())
         val linesCount = live.size
         stateStore.update {
             it.copy(
-                linesVersion = newLinesVersion ?: it.linesVersion,
-                configVersion = newConfigVersion ?: it.configVersion,
+                linesVersion = newLinesVersion ?: if (fresh) "" else it.linesVersion,
+                configVersion = newConfigVersion ?: if (fresh) "" else it.configVersion,
                 lastSyncAtMs = now,
                 linesCount = linesCount,
                 lastResult = HubResult.Ok.wire,

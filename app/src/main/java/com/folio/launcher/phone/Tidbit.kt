@@ -62,6 +62,8 @@ internal object TidbitRules {
     const val DEFAULT_TTL_MIN = 120
     const val MIN_TTL_MS = 60_000L
     const val MAX_TTL_MS = 24L * 60 * 60 * 1000
+    /** Hub lines may be written up to 36 hours ahead (contract v1). */
+    const val MAX_HUB_TTL_MS = 36L * 60 * 60 * 1000
     const val DISMISS_BLOCK_MS = 24L * 60 * 60 * 1000
     const val HISTORY_KEEP_MS = 48L * 60 * 60 * 1000
     const val MAX_HISTORY = 20
@@ -89,7 +91,11 @@ internal object TidbitRules {
         val notes: List<String> = emptyList(),
     )
 
-    fun accept(raw: JsonObject, nowMs: Long): Result {
+    /**
+     * One line from `home_show` or, with [hubLine], from the hub: hub lines may be up to 36 hours
+     * ahead and an already-expired one is dropped, never resurrected.
+     */
+    fun accept(raw: JsonObject, nowMs: Long, hubLine: Boolean = false): Result {
         val notes = ArrayList<String>()
 
         val kindWire = raw.string("kind") ?: return Result(reason = "missing or unknown kind")
@@ -176,9 +182,12 @@ internal object TidbitRules {
             if (ttlMin != null) requestedExpiry = nowMs + ttlMin.toLong() * 60_000L
         }
         val rawExpiry = requestedExpiry ?: (nowMs + DEFAULT_TTL_MIN * 60_000L)
-        val minExpiry = nowMs + MIN_TTL_MS
-        val maxExpiry = nowMs + MAX_TTL_MS
-        val expiresAtMs = rawExpiry.coerceIn(minExpiry, maxExpiry)
+        if (hubLine && rawExpiry <= nowMs) return Result(reason = "already expired")
+        val expiresAtMs = if (hubLine) {
+            rawExpiry.coerceAtMost(nowMs + MAX_HUB_TTL_MS)
+        } else {
+            rawExpiry.coerceIn(nowMs + MIN_TTL_MS, nowMs + MAX_TTL_MS)
+        }
         if (expiresAtMs != rawExpiry) notes += "expiry clamped"
 
         val id = raw.string("id")?.let { cleanId(it) } ?: generatedId(kind, text)

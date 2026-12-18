@@ -576,7 +576,7 @@ class HomeViewModel(
 
     fun onStarted(isStarted: Boolean) {
         openCode.onStarted(isStarted)
-        if (isStarted) app.hub.onForeground()
+        if (isStarted) app.hub.onForeground() else app.hub.onBackground()
     }
 
     fun openGoogleSearch(host: Context) = ask.openGoogleSearch(host)

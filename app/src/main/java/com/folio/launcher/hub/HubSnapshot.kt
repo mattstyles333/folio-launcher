@@ -10,6 +10,8 @@ import com.folio.launcher.phone.MediaTool
 import com.folio.launcher.phone.NotificationsTool
 import com.folio.launcher.phone.PhoneToolResult
 import com.folio.launcher.phone.StatusTool
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -101,9 +103,11 @@ internal class HubSnapshot(
                 if (count >= MAX_CALENDAR) break
                 val event = element as? JsonObject ?: continue
                 val title = (event["title"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
-                val start = (event["start"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
-                val end = (event["end"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                val rawStart = (event["start"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                val rawEnd = (event["end"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
                 val allDay = (event["all_day"] as? JsonPrimitive)?.booleanOrNull ?: false
+                val start = timeText(rawStart, allDay) ?: continue
+                val end = timeText(rawEnd, allDay) ?: continue
                 val location = (event["location"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 add(HubProtocol.calendarEntry(title, start, end, location, allDay))
                 count++
@@ -141,6 +145,15 @@ internal class HubSnapshot(
                 add(HubProtocol.notificationGroup(g.app, g.label, g.who, g.sinceMs, g.count))
             }
         }
+    }
+
+    /** The contract's ISO-8601 with offset: all-day dates become local midnight timestamps. */
+    private fun timeText(raw: String, allDay: Boolean): String? {
+        if (!allDay) return raw
+        return runCatching {
+            val date = LocalDate.parse(raw)
+            HubProtocol.iso(date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
+        }.getOrNull()
     }
 
     private fun locationAllowed(background: Boolean): Boolean {

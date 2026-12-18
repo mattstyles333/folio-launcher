@@ -38,22 +38,24 @@ background with WorkManager — no foreground service — and draws the lines th
 Built from what Opagent already reads; every field optional, absent means unknown, never guessed:
 status (`screen`, `battery`, `ringer`, `dnd`), `location` (permission rules above), `place`
 (`placeSource`, null until places are wired), `calendar` (next 24 h, ≤ 10, titles and times only),
-`notifications` (grouped by app and person label, `since` and `count`, **no message or
-notification text**, ≤ 20), `media` and `health` (`healthSource`, null until Health Connect is
+`notifications` (grouped by app and conversation title, `since` and `count`, **no message,
+subject or notification text**, ≤ 20), `media` and `health` (`healthSource`, null until Health Connect is
 wired). `trigger` is `periodic`, `unlock` or `manual`.
 
 ## Lines, config and events
 
 - `lines` in a reply (not null) replace the tidbit set: each line goes through
-  `TidbitRules.accept` into `TidbitsStore.replace` (up to sixteen stored, at most three drawn).
+  `TidbitRules.accept` as a hub line (up to 36 hours ahead; an already-expired line is dropped)
+  into `TidbitsStore.replace` (up to sixteen stored, at most three drawn).
   New kinds `routine`, `gym`, `health`; actions `open_page:<home|sessions|day|gym|notebook>` and
   `check:<id>`; `talk` is dropped with a note for now; `starts_at` waits, `place` draws only while
   the current place matches. `check:` on tap marks the line tapped and queues `routine_check` for
   today. `config` is written to `hub_config.json` with its version (no consumer yet). `outbox` is
   ignored and never acked (slice p1b).
-- Events: `line_state` (`shown` once per line id, and `tapped`/`dismissed`) and `routine_check`,
-  file-backed in `hub_events.json` (≤ 500, oldest dropped). Up to 200 go with the next sync and are
-  removed only after a 200.
+- Events: `line_state` (`shown` once per drawn line id while Opagent is in front — the three live
+  lines and the quote — and `tapped`/`dismissed`) and `routine_check`, file-backed in
+  `hub_events.json` (≤ 500, oldest dropped). Up to 200 go with the next sync and are removed only
+  after a 200.
 
 ## What never leaves the phone
 

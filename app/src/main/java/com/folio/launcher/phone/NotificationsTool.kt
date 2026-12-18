@@ -78,8 +78,9 @@ internal class NotificationsTool(private val app: Context) : PhoneTool {
     )
 
     /**
-     * What is waiting in the shade for the hub snapshot, grouped later by app and person: title
-     * (the person or conversation) only, never the text. Null when notification access is off.
+     * What is waiting in the shade for the hub snapshot, grouped later by app and person: the
+     * conversation title (a person's name) when the notification carries one, never its title
+     * (which can be a subject or preview) and never its text. Null when access is off.
      */
     internal fun hubRows(): List<HubRow>? {
         val access = runCatching {
@@ -102,8 +103,11 @@ internal class NotificationsTool(private val app: Context) : PhoneTool {
         if (notification.visibility == Notification.VISIBILITY_SECRET) return null
         val public = notification.visibility == Notification.VISIBILITY_PRIVATE && notification.publicVersion != null
         val extras = if (public) notification.publicVersion?.extras else notification.extras
-        // Title only: the text is the message and never leaves the phone.
-        val who = readText(extras, Notification.EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let(::clip)
+        // Only the conversation title (a person's name): a notification's title can be a subject
+        // or a message preview, and its text is the message; neither leaves the phone.
+        val who = readText(extras, Notification.EXTRA_CONVERSATION_TITLE)
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::clip)
         return HubRow(pkg = pkg, label = appLabel(pkg), who = who, postTimeMs = sbn.postTime)
     }
 
