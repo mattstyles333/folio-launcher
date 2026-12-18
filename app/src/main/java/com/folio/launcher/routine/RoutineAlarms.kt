@@ -145,7 +145,9 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
         } catch (_: SecurityException) {
             // Access changed between checking and scheduling.
         }
-        val checkAt = minOf(at, System.currentTimeMillis() + 10 * 60_000L)
+        val now = System.currentTimeMillis()
+        val chainStart = at - 60 * 60_000L
+        val checkAt = if (now < chainStart) chainStart else minOf(at, now + 10 * 60_000L)
         alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, checkAt, timer)
     }
 
