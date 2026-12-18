@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -72,12 +73,13 @@ fun HomeLinesStack(
     val shadow = printShadow()
     // The hub hears which lines the home actually drew (the rows within this font scale's limit),
     // never lines that merely exist; lines outside the limit are reported when a row makes room.
-    val context = LocalContext.current
+    val hub = (LocalContext.current.applicationContext as? FolioApp)?.hubOrNull
     val drawnIds = remember(lines, limit) { lines.take(limit).map { it.id } }
     LaunchedEffect(drawnIds) {
-        if (drawnIds.isNotEmpty()) {
-            (context.applicationContext as? FolioApp)?.hubOrNull?.onLinesDrawn(drawnIds)
-        }
+        if (drawnIds.isNotEmpty()) hub?.onLinesDrawn(drawnIds)
+    }
+    DisposableEffect(Unit) {
+        onDispose { hub?.onLinesHidden() }
     }
     Column(
         modifier = modifier,

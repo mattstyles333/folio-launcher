@@ -226,9 +226,15 @@ internal object TidbitRules {
                     .thenBy { it.id },
             )
 
-    /** The non-quote lines drawn on the home, at most three. */
-    fun lines(live: List<Tidbit>): List<Tidbit> =
-        live.filter { it.kind != TidbitKind.Quote }.take(MAX_DRAWN)
+    /**
+     * The non-quote lines drawn on the home: at most [MAX_DRAWN] in all, with a live quote
+     * taking its own place among the three (so two rows and the quote when there is one).
+     */
+    fun lines(live: List<Tidbit>): List<Tidbit> {
+        val hasQuote = live.any { it.kind == TidbitKind.Quote }
+        val room = if (hasQuote) (MAX_DRAWN - 1).coerceAtLeast(0) else MAX_DRAWN
+        return live.filter { it.kind != TidbitKind.Quote }.take(room)
+    }
 
     /** The first live quote, or null. */
     fun quote(live: List<Tidbit>): Tidbit? =

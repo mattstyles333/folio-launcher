@@ -20,7 +20,7 @@ internal class HomeShowTool(private val app: Context) : PhoneTool {
     override val name: String = "home_show"
     override val title: String = "Home lines: set"
     override val description: String =
-        "Sets the short personal lines on the owner's home screen, replacing the previous set. Up to three are drawn plus one quote; keep each line true, specific and at most 80 characters; give each an expiry."
+        "Sets the short personal lines on the owner's home screen, replacing the previous set. At most three are drawn, a quote in the quote's place; keep each line true, specific and at most 80 characters; give each an expiry."
     override val inputSchema: JsonObject = buildJsonObject {
         put("type", "object")
         putJsonObject("properties") {

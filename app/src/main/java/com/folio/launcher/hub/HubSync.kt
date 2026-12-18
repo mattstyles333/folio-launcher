@@ -19,9 +19,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -81,6 +84,13 @@ internal class HubSync(
     @Volatile
     private var generation = 0L
 
+    /** What the visible home renderer last drew, replayed once Prefs finish loading on a cold start. */
+    @Volatile
+    private var lastDrawnIds: List<String> = emptyList()
+
+    @Volatile
+    private var lastQuoteDrawn = false
+
     private val loaded = stateStore.read()
 
     private val _status = MutableStateFlow(
@@ -94,6 +104,11 @@ internal class HubSync(
     )
     val status: StateFlow<HubStatus> = _status.asStateFlow()
 
+    /** The live agent quote's id, for the quote slot renderer to key its shown report on. */
+    val quoteId: StateFlow<String?> = tidbitsStore.state
+        .map { snap -> liveQuoteOf(snap.current, nowMs())?.id }
+        .stateIn(scope, SharingStarted.Eagerly, liveQuoteOf(tidbitsStore.state.value.current, nowMs())?.id)
+
     /** Starts following Prefs: schedules the periodic sync whenever both address and token are saved. */
     fun start() {
         scope.launch {
@@ -104,7 +119,17 @@ internal class HubSync(
                 lastOn = on
                 configured = on
                 updateStatus { it.copy(configured = on) }
-                if (on) HubScheduler.configure(app) else HubScheduler.cancel(app)
+                if (on) {
+                    HubScheduler.configure(app)
+                    // Cold start: the renderer and onStart can beat the first Prefs read; replay
+                    // what was drawn and the foreground sync now that the hub is known to be set.
+                    if (foreground) {
+                        replayShown()
+                        maybeEnqueueForeground()
+                    }
+                } else {
+                    HubScheduler.cancel(app)
+                }
             }
         }
     }
@@ -113,6 +138,10 @@ internal class HubSync(
     fun onForeground() {
         foreground = true
         if (!configured) return
+        maybeEnqueueForeground()
+    }
+
+    private fun maybeEnqueueForeground() {
         val now = nowMs()
         val delta = now - lastForegroundAtMs
         if (delta in 0 until FOREGROUND_GAP_MS) return
@@ -261,24 +290,45 @@ internal class HubSync(
     /**
      * The home's visible line renderer drew these line ids (the rows within its font-scale limit)
      * while Opagent is in front: queues one `line_state: shown` per line id, once. Lines received
-     * in Settings, on another page, while locked or in the background wait until drawn.
+     * in Settings, on another page, while locked or in the background wait until drawn; a cold
+     * start before Prefs load replays the last drawn set when Prefs arrive.
      */
     fun onLinesDrawn(lineIds: List<String>, now: Long = nowMs()) {
+        lastDrawnIds = lineIds
         if (!configured || !foreground) return
         for (id in lineIds) {
             eventsStore.shownOnce(id, now)
         }
     }
 
+    fun onLinesHidden() {
+        lastDrawnIds = emptyList()
+    }
+
     /** The home drew the quote slot: reports the live agent quote's id shown, once, if there is one. */
     fun onQuoteDrawn(now: Long = nowMs()) {
+        lastQuoteDrawn = true
         if (!configured || !foreground) return
-        val live = runCatching {
-            TidbitRules.live(tidbitsStore.state.value.current, now, placeSource())
-        }.getOrDefault(emptyList<Tidbit>())
-        val quote = TidbitRules.quote(live) ?: return
+        recordQuoteShown(now)
+    }
+
+    fun onQuoteHidden() {
+        lastQuoteDrawn = false
+    }
+
+    private fun replayShown(now: Long = nowMs()) {
+        for (id in lastDrawnIds) eventsStore.shownOnce(id, now)
+        if (lastQuoteDrawn) recordQuoteShown(now)
+    }
+
+    private fun recordQuoteShown(now: Long) {
+        val quote = liveQuoteOf(tidbitsStore.state.value.current, now) ?: return
         eventsStore.shownOnce(quote.id, now)
     }
+
+    private fun liveQuoteOf(tidbits: List<Tidbit>, now: Long): Tidbit? = runCatching {
+        TidbitRules.quote(TidbitRules.live(tidbits, now, placeSource()))
+    }.getOrNull()
 
     /** One sync at a time, from the worker, Sync now or Connect. Prefs are read under the Mutex. */
     suspend fun sync(trigger: String, background: Boolean): HubSyncOutcome = syncLock.withLock {

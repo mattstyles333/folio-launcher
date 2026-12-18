@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -173,10 +175,15 @@ fun ClockCluster(
             }
             Spacer(Modifier.height(10.dp))
         } else if (lookName == null && sessionSlot && quote.isNotEmpty()) {
-            val context = LocalContext.current
-            LaunchedEffect(quote, quoteAuthor) {
-                (context.applicationContext as? FolioApp)?.hubOrNull?.onQuoteDrawn()
+            val hub = (LocalContext.current.applicationContext as? FolioApp)?.hubOrNull
+            val quoteId: String? = if (hub != null) {
+                val id by hub.quoteId.collectAsState()
+                id
+            } else {
+                null
             }
+            LaunchedEffect(quote, quoteAuthor, quoteId) { hub?.onQuoteDrawn() }
+            DisposableEffect(Unit) { onDispose { hub?.onQuoteHidden() } }
             Text(
                 text = "“$quote”",
                 style = QuoteStyle.copy(shadow = shadow),

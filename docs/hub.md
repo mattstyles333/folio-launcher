@@ -46,15 +46,17 @@ wired). `trigger` is `periodic`, `unlock` or `manual`.
 
 - `lines` in a reply (not null) replace the tidbit set: each line goes through
   `TidbitRules.accept` as a hub line (up to 36 hours ahead; an already-expired line is dropped)
-  into `TidbitsStore.replace` (up to sixteen stored, at most three drawn).
+  into `TidbitsStore.replace` (up to sixteen stored; at most three drawn in all, a quote in its
+  own place among the three).
   New kinds `routine`, `gym`, `health`; actions `open_page:<home|sessions|day|gym|notebook>` and
   `check:<id>`; `talk` is dropped with a note for now; `starts_at` waits, `place` draws only while
   the current place matches. `check:` on tap marks the line tapped and queues `routine_check` for
   today. `config` is written to `hub_config.json` with its version (no consumer yet). `outbox` is
   ignored and never acked (slice p1b).
 - Events: `line_state` (`shown` once per line id, reported by the visible home renderer — the rows
-  actually drawn within its font-scale limit and the quote slot, on the home page while Opagent is
-  in front; lines received in Settings, on another page or while locked wait until drawn — and
+  actually drawn within its font-scale limit and the quote slot, keyed on the rendered line's id,
+  on the home page while Opagent is in front; lines received in Settings, on another page or while
+  locked wait until drawn, and a cold start before Prefs load replays what was drawn — and
   `tapped`/`dismissed`) and `routine_check`, file-backed in
   `hub_events.json` (≤ 500, oldest dropped). Up to 200 go with the next sync and are removed only
   after a 200.
