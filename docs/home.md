@@ -213,11 +213,12 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 ## Touch contracts
 
 Day is available with a configured hub or Health Connect. The home place profile can put it
-first right of the print. Routine notifications open it even on cold start. Back returns home.
+first right of the print. With a routine, Day is appended if missing from the page order
+so notifications can open it even on cold start. Back returns home.
 Scroll vertically; tap anywhere on a routine row to toggle it through the same local store and
 hub queue as a reminder. Day reads 14 nights on opening, in the routine zone. The seven dots
 run oldest first and appear only with seven known nights; a start up to 15 minutes after
-the configured bedtime counts. Connect Health opens Settings › Health.
+the configured bedtime counts (default 22:00 without a routine). Connect Health opens Settings › Health.
 
 Gym is available with a configured hub. Back returns home. Scroll vertically, hold a stepper
 to repeat, tap a logged set to edit or swipe it left to delete (three seconds to undo).

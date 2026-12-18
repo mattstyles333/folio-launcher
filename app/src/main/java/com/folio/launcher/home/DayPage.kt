@@ -93,7 +93,7 @@ internal fun DayPage(visible: Boolean, onHealth: () -> Unit) {
                 Text("$steps steps", Modifier.weight(1f), style = meta, color = FrostMute)
                 Text(hr, Modifier.weight(1f), style = meta, color = FrostMute)
             }
-            Streak(data, date, zone, config?.routine?.bedBy ?: "22:00")
+            Streak(data, date, zone, config?.routine?.bedBy)
         }
     }
 }
@@ -132,8 +132,8 @@ private fun Sleep(data: HealthReader.Day?, date: LocalDate, large: Boolean, acti
 }
 
 @Composable
-private fun Streak(data: HealthReader.Day, date: LocalDate, zone: ZoneId, bedBy: String) {
-    val bed = runCatching { LocalTime.parse(bedBy) }.getOrNull()
+private fun Streak(data: HealthReader.Day, date: LocalDate, zone: ZoneId, bedBy: String?) {
+    val bed = runCatching { LocalTime.parse(bedBy ?: "22:00") }.getOrNull()
     val nights = (6L downTo 0L).map { offset ->
         val day = date.minusDays(offset)
         val start = data.nights[day]?.get("start")?.jsonPrimitive?.content ?: return@map null
@@ -146,7 +146,11 @@ private fun Streak(data: HealthReader.Day, date: LocalDate, zone: ZoneId, bedBy:
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val target = if (bedBy == "22:00") "10" else bedBy
+        val target = when (bedBy) {
+            null -> "10 (default)"
+            "22:00" -> "10"
+            else -> bedBy
+        }
         Text("Bed by $target · ${nights.count { it == true }} of the last 7 nights", style = meta, color = FrostMute)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (hit in nights) Box(Modifier.size(8.dp).border(1.dp, FrostMute, CircleShape)

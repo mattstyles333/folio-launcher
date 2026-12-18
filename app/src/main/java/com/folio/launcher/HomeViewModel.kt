@@ -865,8 +865,13 @@ class HomeViewModel(
             } else if (prefs != null && healthAvailable) add(HomePage.Day)
             if (style == HomeStyle.Sessions && link != OpenCodeLink.NotSet) add(HomePage.Sessions)
         }
-        val order = app.hubConfig.state.value?.pages?.order ?: PageOrder.DEFAULT_ORDER
-        val first = app.hubConfig.state.value?.profiles?.find { it.place == app.places.current.value }
+        val config = app.hubConfig.state.value
+        val configured = config?.pages?.order ?: PageOrder.DEFAULT_ORDER
+        // A reminder needs a destination even with a custom order predating Day.
+        val order = if (config?.routine != null && HomePage.Day.wire !in configured) {
+            configured + HomePage.Day.wire
+        } else configured
+        val first = config?.profiles?.find { it.place == app.places.current.value }
             ?.firstRightPage?.takeIf { app.places.store.enabled.value }?.let(HomePage::fromWire)
         return PageOrder.resolve(order, available, firstRight = first)
     }
