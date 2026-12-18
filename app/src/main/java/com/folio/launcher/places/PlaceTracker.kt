@@ -102,17 +102,19 @@ internal class PlaceTracker(private val app: FolioApp) {
         scope.launch { register() }
     }
 
-    private fun locate(fix: Location, margin: Float = 0f) {
+    private fun locate(fix: Location, margin: Float = 0f, dwelled: List<String>? = null) {
         if (fix.elapsedRealtimeNanos < (newest?.elapsedRealtimeNanos ?: 0L) ||
             !app.hub.status.value.configured || !app.precise()) return
         newest = fix
         // A fallback fix must clear the boundary by its own uncertainty in either direction.
         val nearest = store.places.value.mapNotNull { place ->
+            if (dwelled != null && place.id !in dwelled) return@mapNotNull null
             val distance = place.distance(fix) ?: return@mapNotNull null
             val radius = place.radiusM ?: return@mapNotNull null
             if (margin > 0 && place.id == current.value && distance <= radius + margin) return
             if (distance + margin <= radius) place.id to distance else null
         }.minByOrNull { it.second }
+        if (dwelled != null && nearest == null) return
         transition(nearest?.first)
     }
 
@@ -138,7 +140,7 @@ internal class PlaceTracker(private val app: FolioApp) {
         if (event.hasError()) return fences.invalidate()
         val ids = event.triggeringGeofences.orEmpty().map { it.requestId }
         when (event.geofenceTransition) {
-            Geofence.GEOFENCE_TRANSITION_DWELL -> event.triggeringLocation?.let(::locate)
+            Geofence.GEOFENCE_TRANSITION_DWELL -> event.triggeringLocation?.let { locate(it, dwelled = ids) }
             Geofence.GEOFENCE_TRANSITION_EXIT -> if (current.value in ids) {
                 val exit = event.triggeringLocation
                 val latest = newest
