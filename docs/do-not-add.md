@@ -35,7 +35,10 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   only, no content, no keys; off via Settings › Advanced › Diagnostics). Phone tools mostly read;
   two (`settings_set`, `layout_set`) change Opagent's own settings and layout through an explicit
   allowlist (`home_style`, `motion_speed`, `show_clock`, `ask_provider`, `pass_held`, the four dock
-  pins and hidden apps). No tool acts outside Opagent: no other app, no Android setting, no
+  pins and hidden apps). The connected hub (e.g. `https://hub.example`) can change Opagent's
+  settings and layout through those same tools and allowlist, logged as Hub with Undo.
+  `hub_receipts.json` keeps IDs, results, times and acknowledgement state, never payloads.
+  No tool acts outside Opagent: no other app, no Android setting, no
   message, no money. Never settable by any tool, now or later: the OpenCode address or password,
   the hub address or token, any key, `automatic_updates` and anything under Updates, diagnostics,
   the phone-tools master switch and per-tool switches, and every home-refresh field

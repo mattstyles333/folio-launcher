@@ -131,13 +131,7 @@ internal class LayoutSetTool(
             for (pkg in unhideChanged) changed += "unhide:$pkg"
 
             if (changed.isNotEmpty()) {
-                for (pkg in unhideChanged) {
-                    index.find(pkg, null)?.let { setter.unhidePackage(it) }
-                }
-                if (pinsChanged) setter.setPins(pinApps)
-                for (pkg in hideChanged) {
-                    index.find(pkg, null)?.let { setter.hidePackage(it) }
-                }
+                setter.restoreLayout(finalSlots, finalHiddenList, expected = prefs)
 
                 val parts = ArrayList<String>()
                 if (pinsChanged) {
@@ -157,7 +151,7 @@ internal class LayoutSetTool(
                         id = UUID.randomUUID().toString(),
                         atMs = System.currentTimeMillis(),
                         tool = NAME,
-                        line = parts.joinToString("; "),
+                        line = parts.joinToString("; ", prefix = if (setter.hubLive != null) "Hub: " else ""),
                         previousSlots = oldSlots,
                         previousHidden = oldHidden,
                     ),

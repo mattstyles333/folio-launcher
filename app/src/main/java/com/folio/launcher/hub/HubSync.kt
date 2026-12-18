@@ -2,6 +2,9 @@ package com.folio.launcher.hub
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
+import java.security.MessageDigest
+import java.util.Base64
 import com.folio.launcher.BuildConfig
 import com.folio.launcher.data.Connectivity
 import com.folio.launcher.data.Net
@@ -33,6 +36,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
 /** The newest Settings › Hub connect attempt: only the newest may save (Disconnect aborts). */
@@ -52,15 +56,16 @@ internal object HubAttempt {
  * The hub link (contract v1): one sync at a time, background WorkManager scheduling, connect,
  * disconnect and the Settings status. The address and device token are read from Prefs and are
  * sent only in the Authorization header of a request to that address; nothing here logs, stores
- * elsewhere or returns them. Lines go through [TidbitRules.accept] into [TidbitsStore]; config is
- * kept in `hub_config.json` (no consumer yet); outbox is ignored and never acked.
+ * elsewhere or returns them. Lines and events are applied before optional parts.
  */
 internal class HubSync(
     context: Context,
     private val prefsStore: PrefsStore,
     private val tidbitsStore: TidbitsStore,
     private val connectivity: Connectivity,
-    private val healthSource: suspend () -> JsonObject? = { null },
+    private val parts: List<HubSyncPart>,
+    private val clearConfig: () -> Unit,
+    private val healthSource: suspend (Boolean) -> JsonObject?,
     private val placeSource: () -> String? = { null },
     private val client: HubClient = HubClient(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -68,9 +73,17 @@ internal class HubSync(
     private val app: Context = context.applicationContext
     private val eventsStore = HubEventsStore(app)
     private val stateStore = HubStateStore(app)
-    private val snapshot = HubSnapshot(app, healthSource, placeSource)
+    private val snapshot = HubSnapshot(app, { background ->
+        val needsBackground = background || !foreground
+        healthSource(needsBackground)?.takeIf { needsBackground || foreground }
+    }, placeSource)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncLock = Mutex()
+    /** Only read by parts under syncLock. Scope receipts without storing the hub address. */
+    var destinationKey: String = ""
+        private set
+    var requestStartMs: Long = 0
+        private set
     private val statusLock = Any()
 
     @Volatile
@@ -255,20 +268,12 @@ internal class HubSync(
                 trigger = "manual",
                 background = false,
                 fresh = fresh,
-                expectedGeneration = null,
+                expectedGeneration = generation,
+                connectAttempt = attempt,
             )
             if (!HubAttempt.isCurrent(attempt)) return@withLock HubConnectResult.Cancelled
             when (outcome) {
                 is HubSyncOutcome.Ok -> {
-                    val written = try {
-                        prefsStore.update { it.copy(hubAddress = url, hubToken = secret, hubDeviceId = deviceId) }
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        false
-                    }
-                    if (!written) return@withLock HubConnectResult.SaveFailed
                     generation++
                     configured = true
                     updateStatus { it.copy(configured = true) }
@@ -279,7 +284,8 @@ internal class HubSync(
                 }
                 HubSyncOutcome.Refused -> HubConnectResult.RefusedToken
                 HubSyncOutcome.NoNetwork -> HubConnectResult.NoNetwork
-                HubSyncOutcome.Unreachable, HubSyncOutcome.Failed -> HubConnectResult.Unreachable(hostOf(url))
+                HubSyncOutcome.Unreachable -> HubConnectResult.Unreachable(hostOf(url))
+                HubSyncOutcome.Failed -> HubConnectResult.SaveFailed
                 is HubSyncOutcome.Http -> HubConnectResult.Status(outcome.code)
                 HubSyncOutcome.NotConfigured -> HubConnectResult.Cancelled
             }
@@ -303,7 +309,7 @@ internal class HubSync(
             syncLock.withLock {
                 eventsStore.clear()
                 stateStore.clear()
-                HubConfigFile.clear(app)
+                clearConfig()
                 runCatching { prefsStore.update { it.copy(hubAddress = "", hubToken = "") } }
                 updateStatus { HubStatus(configured = false) }
             }
@@ -399,7 +405,8 @@ internal class HubSync(
         trigger: String,
         background: Boolean,
         fresh: Boolean,
-        expectedGeneration: Long?,
+        expectedGeneration: Long,
+        connectAttempt: Long? = null,
     ): HubSyncOutcome {
         if (noNetwork()) {
             recordFailure(HubResult.NoNetwork, null, trigger)
@@ -415,14 +422,23 @@ internal class HubSync(
             val deviceId = deviceIdParam.ifEmpty { UUID.randomUUID().toString() }
             val model = runCatching { Build.MODEL }.getOrNull()
             val version = runCatching { BuildConfig.VERSION_NAME }.getOrDefault("")
+            destinationKey = Base64.getUrlEncoder().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(address.encodeToByteArray()),
+            )
+            val currentSnapshot = snapshot.build(trigger, locationBackground, now)
+            val fields = withContext(Dispatchers.IO) {
+                buildMap<String, JsonElement> {
+                    parts.eachPart { putAll(it.requestFields(fresh)) }
+                }
+            }
             var request = HubProtocol.syncRequest(
                 deviceId = deviceId,
                 appVersion = version,
                 model = model,
                 sentAtMs = now,
                 linesVersion = state.linesVersion.takeIf { it.isNotEmpty() },
-                configVersion = state.configVersion.takeIf { it.isNotEmpty() },
-                snapshot = snapshot.build(trigger, locationBackground, now),
+                fields = fields,
+                snapshot = currentSnapshot,
                 events = events,
             )
             if (!HubProtocol.requestSizeOk(request)) {
@@ -432,16 +448,17 @@ internal class HubSync(
                     model = model,
                     sentAtMs = now,
                     linesVersion = state.linesVersion.takeIf { it.isNotEmpty() },
-                    configVersion = state.configVersion.takeIf { it.isNotEmpty() },
+                    fields = fields,
                     snapshot = null,
                     events = events,
                 )
             }
+            requestStartMs = SystemClock.elapsedRealtime()
             val reply = client.sync(address, token, request.toString())
             when (reply) {
                 is HubPost.Ok -> {
                     // Disconnected (or a new hub connected) while this sync was in flight: apply nothing.
-                    if (expectedGeneration != null && expectedGeneration != generation) {
+                    if (expectedGeneration != generation || (connectAttempt != null && !HubAttempt.isCurrent(connectAttempt))) {
                         return HubSyncOutcome.NotConfigured
                     }
                     val parsed = HubProtocol.parseSyncResponse(reply.body)
@@ -449,7 +466,22 @@ internal class HubSync(
                         recordFailure(HubResult.Http, 200, trigger)
                         return HubSyncOutcome.Failed
                     }
-                    applyResponse(parsed, events, now, trigger, fresh)
+                    val outcome = applyResponse(parsed, events, now, trigger, fresh)
+                    if (connectAttempt != null) {
+                        if (!HubAttempt.isCurrent(connectAttempt)) return HubSyncOutcome.NotConfigured
+                        try {
+                            if (fresh) withContext(Dispatchers.IO) { clearConfig() }
+                            prefsStore.update { it.copy(hubAddress = address, hubToken = token, hubDeviceId = deviceId) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            return HubSyncOutcome.Failed
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        parts.eachPart { if (generation == expectedGeneration) it.apply(parsed.raw, fresh) }
+                    }
+                    outcome
                 }
                 HubPost.Unauthorized -> {
                     recordFailure(HubResult.Refused, 401, trigger)
@@ -494,21 +526,11 @@ internal class HubSync(
             newLinesVersion = block.version
         }
 
-        var newConfigVersion: String? = null
-        response.config?.let { config ->
-            withContext(Dispatchers.IO) { HubConfigFile.write(app, config) }
-            newConfigVersion = (config["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        }
-        if (fresh && response.config == null) {
-            withContext(Dispatchers.IO) { HubConfigFile.clear(app) }
-        }
-
         val live = TidbitRules.live(tidbitsStore.state.value.current, now, placeSource())
         val linesCount = live.size
         stateStore.update {
             it.copy(
                 linesVersion = newLinesVersion ?: if (fresh) "" else it.linesVersion,
-                configVersion = newConfigVersion ?: if (fresh) "" else it.configVersion,
                 lastSyncAtMs = now,
                 linesCount = linesCount,
                 lastResult = HubResult.Ok.wire,

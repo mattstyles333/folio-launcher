@@ -4,6 +4,10 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
+import com.folio.launcher.health.HealthReader
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import com.folio.launcher.phone.CalendarTool
 import com.folio.launcher.phone.LocationTool
 import com.folio.launcher.phone.MediaTool
@@ -30,11 +34,11 @@ import kotlinx.serialization.json.put
  * own readers for status, location, calendar, notifications and media. Never a notification's or
  * message's text: notifications carry app, person label, since and count only. Location is read
  * only with permission, and in the background only with ACCESS_BACKGROUND_LOCATION. `health` and
- * `place` come from injectable sources (null until later slices wire them).
+ * `place` come from injectable sources.
  */
 internal class HubSnapshot(
     private val app: Context,
-    private val healthSource: suspend () -> JsonObject? = { null },
+    private val healthSource: suspend (Boolean) -> JsonObject?,
     private val placeSource: () -> String? = { null },
 ) {
     private val statusTool = StatusTool(app)
@@ -84,7 +88,7 @@ internal class HubSnapshot(
         mediaTool.call(EMPTY_ARGS).jsonObjectOrNull()?.let { media ->
             if (media.containsKey("playing")) body["media"] = media
         }
-        healthSource()?.let { body["health"] = it }
+        healthSource(background)?.let { body["health"] = it }
         return JsonObject(body)
     }
 
@@ -181,4 +185,17 @@ internal class HubSnapshot(
         const val MAX_CALENDAR = 10
         const val MAX_NOTIFICATIONS = 20
     }
+}
+
+internal suspend fun HealthReader.snapshot(background: Boolean): JsonObject? = try {
+    withTimeoutOrNull(HealthReader.TIMEOUT_MS) {
+        val status = status()
+        if (status.availability != HealthReader.SDK_AVAILABLE) return@withTimeoutOrNull null
+        if (background && !status.backgroundSupported) return@withTimeoutOrNull null
+        val needed = if (background) HealthReader.PERMISSIONS else HealthReader.PERMISSIONS - HealthReader.BACKGROUND_PERMISSION
+        if (status.granted.containsAll(needed)) read(System.currentTimeMillis()) else null
+    }
+} catch (e: Exception) {
+    currentCoroutineContext().ensureActive()
+    null
 }

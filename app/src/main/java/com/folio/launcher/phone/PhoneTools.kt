@@ -1,28 +1,64 @@
 package com.folio.launcher.phone
 
 import android.content.Context
+import com.folio.launcher.FolioApp
+import com.folio.launcher.data.AiApps
 import com.folio.launcher.data.AiKind
 import com.folio.launcher.data.HomeStyle
-import com.folio.launcher.data.LaunchableApp
 import com.folio.launcher.data.MotionSpeed
+import com.folio.launcher.data.Prefs
+import com.folio.launcher.data.Ranking
 import com.folio.launcher.data.SlotPref
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * The ViewModel's setters the two changing tools call: the same code paths Settings and the home
- * use, on the main thread, never a write to `Prefs` from a tool. HomeViewModel registers the live
- * one; a tool run while none is bound answers that Opagent isn't ready.
+ * Shared by Settings, phone tools and WorkManager (which may have no ViewModel).
+ * Check the deadline inside the serial preference edit, after any wait for other writers.
  */
-internal interface AgentHands {
-    suspend fun setHomeStyle(style: HomeStyle): Boolean
-    suspend fun setMotionSpeed(speed: MotionSpeed)
-    suspend fun setShowClock(show: Boolean)
-    suspend fun setAskProvider(kind: AiKind): Boolean
-    fun passHeld(): Boolean
-    suspend fun setPassHeld(held: Boolean)
-    suspend fun setPins(pins: List<LaunchableApp>)
-    suspend fun hidePackage(app: LaunchableApp)
-    suspend fun unhidePackage(app: LaunchableApp)
-    suspend fun restoreLayout(slots: List<SlotPref>, hidden: List<String>)
+internal class AgentHands(
+    private val app: FolioApp,
+    val hubLive: (() -> Boolean)? = null,
+    val passHeld: () -> Boolean = { false },
+    private val hold: ((Boolean) -> Unit)? = null,
+) {
+    private fun checkLive() = check(hubLive?.invoke() != false)
+
+    private suspend fun edit(change: (Prefs) -> Prefs) = withContext(Dispatchers.Main.immediate) {
+        app.prefsStore.update {
+            checkLive()
+            change(it)
+        }
+    }
+
+    suspend fun setHomeStyle(style: HomeStyle): Boolean {
+        var allowed = false
+        edit {
+            allowed = it.openCodeUrl.isNotEmpty() && it.openCodePassword.isNotEmpty()
+            if (allowed) it.copy(homeStyle = style) else it
+        }
+        return allowed
+    }
+
+    suspend fun setMotionSpeed(speed: MotionSpeed) = edit { it.copy(motionSpeed = speed) }
+    suspend fun setShowClock(show: Boolean) = edit { it.copy(showClock = show) }
+    suspend fun setAskProvider(kind: AiKind): Boolean {
+        if (kind !in AiApps.installed(app.appRepository.apps.value)) return false
+        edit { it.copy(aiPackage = kind.packages.first()) }
+        return true
+    }
+
+    suspend fun setPassHeld(held: Boolean) = withContext(Dispatchers.Main.immediate) {
+        val setter = checkNotNull(hold ?: PhoneTools.hands?.hold)
+        checkLive()
+        setter(held)
+    }
+
+    suspend fun restoreLayout(slots: List<SlotPref>, hidden: List<String>, expected: Prefs? = null) = edit {
+        // A tool validates against a snapshot; don't overwrite a concurrent manual edit.
+        check(expected == null || (it.slots == expected.slots && it.hiddenPackages == expected.hiddenPackages))
+        it.copy(slots = Ranking.railSlots(slots), hiddenPackages = hidden.distinct())
+    }
 }
 
 /** The one registry of phone tools: later slices add a line each. */
