@@ -122,6 +122,8 @@
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="35">
 
+        <receiver android:name=".places.GeofenceReceiver" android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:clearTaskOnLaunch="true"

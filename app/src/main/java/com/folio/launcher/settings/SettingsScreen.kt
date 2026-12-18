@@ -83,7 +83,7 @@ import com.folio.launcher.update.UpdatePanel
 import com.folio.launcher.update.UpdateStep
 
 /** The pages of Settings: the main list, and the sub-pages it opens. */
-private enum class SettingsPage { Main, Advanced, PhoneTools, Health, Hub, Routine }
+private enum class SettingsPage { Main, Advanced, PhoneTools, Health, Hub, Routine, Places }
 
 @Composable
 fun SettingsScreen(
@@ -362,6 +362,7 @@ fun SettingsScreen(
                         HubText.statusLine(hubStatus, System.currentTimeMillis()),
                     ) { page = SettingsPage.Hub }
                     SettingsRow("Routine", "Today’s plan and nudge permissions") { page = SettingsPage.Routine }
+                    SettingsRow("Places", "Home, work and gym") { page = SettingsPage.Places }
 
                     SectionLabel("PHONE")
                     SettingsRow(
@@ -470,6 +471,7 @@ fun SettingsScreen(
                 accent = state.accent,
                 onBackToSettings = { page = SettingsPage.Main },
             )
+            SettingsPage.Places -> PlacesSettings(state.accent) { page = SettingsPage.Main }
             SettingsPage.Hub -> HubSettingsPage(
                 accent = state.accent,
                 status = hubStatus,

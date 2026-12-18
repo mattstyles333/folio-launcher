@@ -5,6 +5,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.folio.launcher.FolioApp
+import com.folio.launcher.places.PlaceTracker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal inline fun guardRoutine(block: () -> Unit) {
     runCatching(block).onFailure { android.util.Log.e("Routine", it.javaClass.simpleName) }
@@ -15,8 +20,15 @@ class BootReceiver : BroadcastReceiver() {
         if ((context.applicationContext as FolioApp).safeMode) return
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
-                RoutineAlarms.onBoot(context)
-                // p4: restore places here.
+                guardRoutine { RoutineAlarms.onBoot(context) }
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        guardRoutine { withTimeoutOrNull(8_000) { PlaceTracker.onBoot(context) } }
+                    } finally {
+                        pending.finish()
+                    }
+                }
             }
             Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
             AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> RoutineAlarms.onBoot(context)

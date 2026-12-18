@@ -95,6 +95,7 @@ internal class HubSync(
     /** True between Opagent's onStart and onStop: shown events and fine-only location need it. */
     @Volatile
     private var foreground = false
+    internal val inForeground get() = foreground
 
     @Volatile
     private var lastForegroundAtMs = 0L
@@ -160,6 +161,18 @@ internal class HubSync(
                 }
             }
         }
+    }
+
+    fun placeEvent(type: String, data: JsonObject) {
+        if (!configured) return
+        eventsStore.enqueue(kotlinx.serialization.json.buildJsonObject {
+            put("id", JsonPrimitive(UUID.randomUUID().toString()))
+            put("at", JsonPrimitive(HubProtocol.iso(nowMs())))
+            put("type", JsonPrimitive(type))
+            put("data", data)
+        })
+        quoteTick.value = nowMs()
+        HubScheduler.enqueueNow(app, 0L, "place")
     }
 
     /** When Opagent comes to the front: one expedited sync, at most once every two minutes. */

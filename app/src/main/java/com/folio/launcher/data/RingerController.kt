@@ -13,6 +13,7 @@ import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageEventsQuery
 import android.app.usage.UsageStatsManager
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +50,7 @@ class RingerController(private val context: Context) {
     fun start() {
         val filter = IntentFilter().apply {
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction("android.media.VOLUME_CHANGED_ACTION")
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
             // The policy alone can change the look: exceptions edited, a mode starting or ending.
             addAction(NotificationManager.ACTION_NOTIFICATION_POLICY_CHANGED)
@@ -72,6 +74,8 @@ class RingerController(private val context: Context) {
 
     fun refresh() {
         restoreUserPolicyIfIdle()
+        if (saved.getBoolean("release_pending", false) && !externalDnd()) releaseCap()
+        clampRing()
         val sys = readSystem()
         forgetSpentRingVolume(sys)
         follow(sys)
@@ -111,10 +115,57 @@ class RingerController(private val context: Context) {
         set(next)
     }
 
+    private val ringCap get() = saved.getInt("place_cap", -1).takeIf { it >= 0 }
+
+    private fun externalDnd(): Boolean = when (notifications.currentInterruptionFilter) {
+        NotificationManager.INTERRUPTION_FILTER_ALL -> false
+        NotificationManager.INTERRUPTION_FILTER_PRIORITY -> loadSavedPolicy() == null || !hasPolicyAccess()
+        else -> true
+    }
+
+    /** Separate from Vibrate's one-shot stash: going back to Sound doesn't end a stay. */
+    internal fun changePlace(mode: RingerVisual?, capPct: Int?) {
+        restoreUserPolicyIfIdle()
+        val blocked = externalDnd()
+        saved.edit {
+            putBoolean("place_skipped_dnd", blocked)
+            if (blocked && ringCap != null) putBoolean("release_pending", true)
+        }
+        if (blocked) return
+        releaseCap()
+        capPct?.takeIf { it in 0..100 }?.let {
+            val cap = maxRingVolume() * it / 100
+            val before = ringVolume().takeIf { level -> level > 0 } ?: saved.getInt(KEY_RING_VOLUME, 0)
+            saved.edit(commit = true) { putInt("place_cap", cap).putInt("before_cap", before) }
+            clampRing()
+        }
+        if (mode != null && !externalDnd()) set(mode)
+    }
+
+    private fun releaseCap() {
+        val cap = ringCap ?: return
+        val original = saved.getInt("before_cap", 0)
+        saved.edit { remove("place_cap").remove("before_cap").remove("release_pending") }
+        if (original <= cap) return
+        val current = ringVolume()
+        // A lower setting belongs to the owner. Don't unmute Vibrate or Silent on exit.
+        if (current == cap && audio.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+            setRingVolume(original)
+        } else if (current == 0 && saved.getInt(KEY_RING_VOLUME, cap) >= cap) {
+            storeRingVolume(original)
+        }
+    }
+
+    private fun clampRing() {
+        val cap = ringCap ?: return
+        if (!externalDnd() && ringVolume() > cap) setRingVolume(cap)
+    }
+
     fun set(visual: RingerVisual) {
         overrideVisual = visual
         _visual.value = visual
         apply(visual)
+        clampRing()
         val sys = readSystem()
         // Only a refused Silent is held: it has a hint to explain it. A Sound or Vibrate the system
         // refused (a DND Opagent can't end) shows the ringer as it is, not a ringing look on a muted phone.
@@ -123,20 +174,23 @@ class RingerController(private val context: Context) {
     }
 
     private fun apply(visual: RingerVisual) {
+        val cap = ringCap
+        if (visual != RingerVisual.Sound) {
+            rememberRingVolume()
+        }
         when (visual) {
             RingerVisual.Sound -> {
                 clearDnd()
                 setMode(AudioManager.RINGER_MODE_NORMAL)
-                restoreRingVolume()
+                restoreRingVolume(cap)
                 if (readSystem() != RingerVisual.Sound) {
-                    restoreRingVolume()
+                    restoreRingVolume(cap)
                     setMode(AudioManager.RINGER_MODE_NORMAL)
                 }
                 // Used once Sound takes. A Sound the system refused (DND it can't end) keeps it for the next.
                 forgetSpentRingVolume(readSystem())
             }
             RingerVisual.Vibrate -> {
-                rememberRingVolume()
                 clearDnd()
                 setMode(AudioManager.RINGER_MODE_VIBRATE)
                 setRingVolume(0)
@@ -146,7 +200,6 @@ class RingerController(private val context: Context) {
                 }
             }
             RingerVisual.Silent -> {
-                rememberRingVolume()
                 val silenced = trySilent()
                 if (!silenced && !hasPolicyAccess()) {
                     _needsDndAccess.value = true
@@ -177,9 +230,12 @@ class RingerController(private val context: Context) {
         if (volume > 0) storeRingVolume(volume)
     }
 
-    private fun restoreRingVolume() {
+    private fun restoreRingVolume(cap: Int?) {
         val remembered = saved.getInt(KEY_RING_VOLUME, 0).takeIf { it > 0 }
-        ringVolumeToRestore(ringVolume(), remembered, maxRingVolume())?.let(::setRingVolume)
+        val current = ringVolume()
+        val target = ringVolumeToRestore(current, remembered, maxRingVolume()) ?: current
+        val bounded = cap?.let { minOf(it, target) } ?: target
+        if (bounded != current) setRingVolume(bounded)
     }
 
     /**

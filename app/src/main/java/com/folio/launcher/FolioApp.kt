@@ -10,6 +10,7 @@ import com.folio.launcher.data.Connectivity
 import com.folio.launcher.data.PrefsStore
 import com.folio.launcher.data.ReplyChipsStore
 import com.folio.launcher.data.RingerController
+import com.folio.launcher.places.PlaceTracker
 import com.folio.launcher.data.UsageStore
 import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
@@ -89,6 +90,8 @@ class FolioApp : Application() {
     /** The hub link (Settings › Hub): background sync, connect/disconnect and the Home lines it brings. */
     internal lateinit var hub: HubSync
         private set
+    internal lateinit var places: PlaceTracker
+        private set
     internal lateinit var hubConfig: HubConfigStore
         private set
     internal lateinit var gym: GymStore
@@ -144,6 +147,7 @@ class FolioApp : Application() {
         signals = DeviceSignals(this)
         connectivity = Connectivity(this)
         hubConfig = HubConfigStore(this)
+        places = PlaceTracker(this)
         val events = HubEventsStore(this)
         gym = GymStore(this, events)
         routine = com.folio.launcher.routine.RoutineAlarms(this, healthyScope)
@@ -152,6 +156,7 @@ class FolioApp : Application() {
             eventsStore = events,
             parts = listOf(ConfigPart(hubConfig), OutboxPart(this), GymPart(gym)),
             clearConfig = { hubConfig.clear(); gym.clear() },
+            placeSource = { places.current.value },
             healthSource = healthReader::snapshot,
             tick = { id, at -> routine.tick(id, atMs = at) },
         )
@@ -161,6 +166,7 @@ class FolioApp : Application() {
         // drawer or the installer) must not take the app list or ringer away from the home one.
         appRepository.start()
         ringer.start()
+        places.start()
         signals.start()
     }
 

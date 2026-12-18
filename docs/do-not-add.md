@@ -69,6 +69,7 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
 - `ACCESS_NETWORK_STATE` is declared here in Opagent's own manifest and read by
   `data/Connectivity.kt` alone: the OpenCode poll stops while there is no network and backs off
   while the link fails. It reads the default network's capabilities only — no data, nothing logged.
-- `ACCESS_BACKGROUND_LOCATION` is declared for Settings › Hub only: the hub's background sync
+- `ACCESS_BACKGROUND_LOCATION` is shared by Settings › Hub and Places: Play Services geofences
+  notice arrivals and departures only with precise and background grants. The hub's background sync
   reads location only when "Allow all the time" is granted, never message text, and nothing is
   logged. The Settings › Hub row asks for fine location first, then opens App info for this.
