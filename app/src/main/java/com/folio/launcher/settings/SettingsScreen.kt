@@ -66,6 +66,10 @@ import com.folio.launcher.data.OpenCodeLink
 import com.folio.launcher.data.OpenCodeSaved
 import com.folio.launcher.data.PrintController
 import com.folio.launcher.data.Ranking
+import com.folio.launcher.hub.HubConnectResult
+import com.folio.launcher.hub.HubSaved
+import com.folio.launcher.hub.HubStatus
+import com.folio.launcher.hub.HubText
 import com.folio.launcher.home.saturation
 import com.folio.launcher.search.AppPicker
 import com.folio.launcher.ui.FrostScrim
@@ -78,8 +82,8 @@ import com.folio.launcher.ui.rememberFrostedPrint
 import com.folio.launcher.update.UpdatePanel
 import com.folio.launcher.update.UpdateStep
 
-/** The three pages of Settings: the main list, and the sub-pages it opens. */
-private enum class SettingsPage { Main, Advanced, PhoneTools, Health }
+/** The pages of Settings: the main list, and the sub-pages it opens. */
+private enum class SettingsPage { Main, Advanced, PhoneTools, Health, Hub }
 
 @Composable
 fun SettingsScreen(
@@ -132,6 +136,12 @@ fun SettingsScreen(
     onUpdateDownload: () -> Unit = {},
     onUpdateInstall: () -> Unit = {},
     onUpdatePermission: () -> Unit = {},
+    /** Settings › Hub: the link's last outcome (never the address or token). */
+    hubStatus: HubStatus = HubStatus(),
+    onHubLoad: suspend () -> HubSaved = { HubSaved("", false) },
+    onHubConnect: suspend (address: String, token: String) -> HubConnectResult = { _, _ -> HubConnectResult.Cancelled },
+    onHubSyncNow: () -> Unit = {},
+    onHubDisconnect: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var hiddenOpen by remember { mutableStateOf(false) }
@@ -346,6 +356,12 @@ fun SettingsScreen(
                         }
                     }
 
+                    SectionLabel("HUB")
+                    SettingsRow(
+                        "Hub",
+                        HubText.statusLine(hubStatus, System.currentTimeMillis()),
+                    ) { page = SettingsPage.Hub }
+
                     SectionLabel("PHONE")
                     SettingsRow(
                         "Health",
@@ -450,6 +466,15 @@ fun SettingsScreen(
             SettingsPage.Health -> SettingsHealthPage(
                 scroll = healthScroll,
                 accent = state.accent,
+                onBackToSettings = { page = SettingsPage.Main },
+            )
+            SettingsPage.Hub -> HubSettingsPage(
+                accent = state.accent,
+                status = hubStatus,
+                onLoad = onHubLoad,
+                onConnect = onHubConnect,
+                onSyncNow = onHubSyncNow,
+                onDisconnect = onHubDisconnect,
                 onBackToSettings = { page = SettingsPage.Main },
             )
         }

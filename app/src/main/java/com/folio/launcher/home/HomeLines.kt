@@ -15,13 +15,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -32,6 +36,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.folio.launcher.FolioApp
 import com.folio.launcher.data.HomeLine
 import com.folio.launcher.data.HomeLineKind
 import com.folio.launcher.ui.DocketSmallStyle
@@ -66,6 +71,16 @@ fun HomeLinesStack(
     if (lines.isEmpty()) return
     val limit = homeLineRowLimit(LocalDensity.current.fontScale)
     val shadow = printShadow()
+    // The hub hears which lines the home actually drew (the rows within this font scale's limit),
+    // never lines that merely exist; lines outside the limit are reported when a row makes room.
+    val hub = (LocalContext.current.applicationContext as? FolioApp)?.hubOrNull
+    val drawnIds = remember(lines, limit) { lines.take(limit).map { it.id } }
+    LaunchedEffect(drawnIds) {
+        if (drawnIds.isNotEmpty()) hub?.onLinesDrawn(drawnIds)
+    }
+    DisposableEffect(Unit) {
+        onDispose { hub?.onLinesHidden() }
+    }
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,

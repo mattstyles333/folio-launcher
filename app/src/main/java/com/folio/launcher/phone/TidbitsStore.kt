@@ -46,10 +46,11 @@ internal class TidbitsStore(context: Context) {
     val state: StateFlow<TidbitsSnapshot> = _state.asStateFlow()
 
     /**
-     * The new set replaces the current one (at most six kept, priority first). A new line whose id
-     * matches a current or historical line Dismissed within the last 24 hours stays dismissed.
+     * The new set replaces the current one (at most [limit] kept, priority first; six for
+     * `home_show`, up to sixteen from the hub). A new line whose id matches a current or
+     * historical line Dismissed within the last 24 hours stays dismissed.
      */
-    fun replace(accepted: List<Tidbit>, nowMs: Long) {
+    fun replace(accepted: List<Tidbit>, nowMs: Long, limit: Int = TidbitRules.MAX_LINES) {
         update { old ->
             val dismissedAt = HashMap<String, Long>()
             fun noteDismissed(list: List<Tidbit>) {
@@ -71,7 +72,7 @@ internal class TidbitsStore(context: Context) {
                         .thenByDescending { it.receivedAtMs },
                 )
             for (t in ordered) {
-                if (selected.size >= TidbitRules.MAX_LINES) break
+                if (selected.size >= limit) break
                 if (!seen.add(t.id)) continue
                 val dAt = dismissedAt[t.id]
                 val next = if (dAt != null && nowMs - dAt < TidbitRules.DISMISS_BLOCK_MS) {
@@ -217,7 +218,7 @@ internal class TidbitsStore(context: Context) {
     private fun parse(root: JSONObject, nowMs: Long): TidbitsSnapshot {
         val currentArray = root.getJSONArray("current")
         val historyArray = root.getJSONArray("history")
-        if (currentArray.length() > TidbitRules.MAX_LINES) error("too many lines")
+        if (currentArray.length() > MAX_STORED_LINES) error("too many lines")
         if (historyArray.length() > TidbitRules.MAX_HISTORY) error("too much history")
         val current = List(currentArray.length()) { currentArray.getJSONObject(it).toTidbit() }
         val history = List(historyArray.length()) { historyArray.getJSONObject(it).toTidbit() }
@@ -252,6 +253,8 @@ internal class TidbitsStore(context: Context) {
         put("receivedAtMs", receivedAtMs)
         put("state", state.name)
         put("stateAtMs", stateAtMs ?: JSONObject.NULL)
+        put("startsAtMs", startsAtMs ?: JSONObject.NULL)
+        put("place", place ?: JSONObject.NULL)
     }
 
     private fun JSONObject.toTidbit(): Tidbit {
@@ -265,6 +268,8 @@ internal class TidbitsStore(context: Context) {
         val receivedAtMs = getLong("receivedAtMs")
         val state = TidbitState.valueOf(getString("state"))
         val stateAtMs = if (isNull("stateAtMs")) null else getLong("stateAtMs")
+        val startsAtMs = if (!has("startsAtMs") || isNull("startsAtMs")) null else getLong("startsAtMs")
+        val place = if (!has("place") || isNull("place")) null else getString("place")
         return Tidbit(
             id = id,
             kind = kind,
@@ -276,12 +281,17 @@ internal class TidbitsStore(context: Context) {
             receivedAtMs = receivedAtMs,
             state = state,
             stateAtMs = stateAtMs,
+            startsAtMs = startsAtMs,
+            place = place,
         )
     }
 
-    private companion object {
+    internal companion object {
         const val SCHEMA = 1
         const val FILE_NAME = "tidbits.json"
         const val MAX_FILE_BYTES = 64L * 1024
+
+        /** The hub keeps up to sixteen current lines (some for later in the day). */
+        const val MAX_STORED_LINES = 16
     }
 }

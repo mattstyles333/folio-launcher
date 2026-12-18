@@ -15,10 +15,14 @@
     <!-- Brief folio-off-1: Opagent reads the default network (ConnectivityManager) to stop polling a
          dead OpenCode link. Declared here so the read is explicit and does not depend on a library. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Phone tools: the `location` tool (off by default) reads where the phone is only when an
-         agent calls it while Opagent is on screen; no background location. -->
+    <!-- Phone tools: the `location` tool (off by default) reads where the phone is when an agent
+         calls it; Settings › Hub also uses location in its snapshot (background only with the
+         background permission declared below). -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Settings › Hub: the background sync reads location only when "Allow all the time" is
+         granted. The row asks for fine location first, then opens App info for this. -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- Phone tools: the `calendar` tool (off by default) reads the owner's events only when an
          agent calls it while Opagent is on screen. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />

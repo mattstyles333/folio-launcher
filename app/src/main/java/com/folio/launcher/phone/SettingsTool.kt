@@ -26,7 +26,7 @@ internal class SettingsTool(
     override val name: String = "settings"
     override val title: String = "Opagent settings"
     override val description: String =
-        "Reads Opagent's own settings: home style, motion speed, clock, Ask provider, updates, pass held, diagnostics, whether OpenCode and Jev are set, phone tools and which are off, pins, hidden apps and photo count. Never returns server addresses, passwords or keys."
+        "Reads Opagent's own settings: home style, motion speed, clock, Ask provider, updates, pass held, diagnostics, whether OpenCode, Jev and the hub are set, phone tools and which are off, pins, hidden apps and photo count. Never returns server addresses, passwords, tokens or keys."
     override val inputSchema: JsonObject = buildJsonObject {
         put("type", "object")
         putJsonObject("properties") {}
@@ -54,6 +54,7 @@ internal class SettingsTool(
                 put("pass_held", held)
                 put("diagnostics", prefs.diagnostics)
                 put("open_code_connected", prefs.openCodeUrl.isNotEmpty() && prefs.openCodePassword.isNotEmpty())
+                put("hub_connected", prefs.hubAddress.isNotEmpty() && prefs.hubToken.isNotEmpty())
                 put("jev_key_set", prefs.openRouterKey.isNotBlank())
                 put("phone_tools_on", prefs.phoneToolsEnabled)
                 putJsonArray("phone_tools_off") {

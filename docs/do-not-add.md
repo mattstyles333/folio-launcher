@@ -24,23 +24,30 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   OpenCode chosen — EXCEPT the home refresh (off switch in Settings › OpenCode › Phone tools; one
   word, `refresh`; at most 24 a day), with Basic auth; plus the client-MCP WebSocket (`/api/experimental/client-mcp`,
   wss, saved server only, saved pair only, only while Opagent is on screen, on by default and
-  answering only the phone tools the owner has left on and permitted); and the diagnostics
+  answering only the phone tools the owner has left on and permitted); the owner's own hub
+  (Settings › Hub address and device token, `https` only, stored in `Prefs` only; `GET /health` and
+  `POST /v1/sync` with the token only in the Authorization header to that address; background sync
+  with WorkManager, no foreground service, and background location only with
+  `ACCESS_BACKGROUND_LOCATION`; the snapshot carries no notification or message text; lines go to
+  `tidbits.json` and events stay in the phone's own `hub_events.json` queue until a 200); and the diagnostics
   endpoint baked in by release CI (`FOLIO_DIAGNOSTICS_URL`; crash reports, errors and start-up time
   only, no content, no keys; off via Settings › Advanced › Diagnostics). Phone tools mostly read;
   two (`settings_set`, `layout_set`) change Opagent's own settings and layout through an explicit
   allowlist (`home_style`, `motion_speed`, `show_clock`, `ask_provider`, `pass_held`, the four dock
   pins and hidden apps). No tool acts outside Opagent: no other app, no Android setting, no
   message, no money. Never settable by any tool, now or later: the OpenCode address or password,
-  any key, `automatic_updates` and anything under Updates, diagnostics, the phone-tools master
-  switch and per-tool switches, and every home-refresh field (`homeRefresh`, its counters and
-  timestamps). Phone tool results never reach logs, telemetry or prefs: only the tool's name and
-  call time are stored, and no tool ever returns the OpenCode address or password, the OpenRouter
-  key or any token. Two things are stored on the phone: lines an agent sends with `home_show` in
-  `tidbits.json` to be drawn, and the last 20 agent changes in their own `folio_agent_changes`
-  DataStore (time, tool, a human line with setting names and app labels only, and undo data);
-  neither reaches logs or telemetry. Health Connect is read on-device only, only with the owner's
-  grants in Settings › Health: sleep, steps, heart and workouts never reach logs or telemetry, and
-  only readings, times and an exercise session's own title and type go to the owner's own hub and
+  the hub address or token, any key, `automatic_updates` and anything under Updates, diagnostics,
+  the phone-tools master switch and per-tool switches, and every home-refresh field
+  (`homeRefresh`, its counters and timestamps). Phone tool results never reach logs, telemetry or
+  prefs: only the tool's name and call time are stored, and no tool ever returns the OpenCode
+  address or password, the hub address or token, the OpenRouter key or any token. Stored on the
+  phone: lines an agent sends with `home_show` or the hub syncs in `tidbits.json` to be drawn, the
+  hub's event queue and config in `hub_events.json`/`hub_config.json` and its sync state in
+  `hub_state.json`, and the last 20 agent changes in their own `folio_agent_changes` DataStore
+  (time, tool, a human line with setting names and app labels only, and undo data); none reach
+  logs or telemetry. Health Connect is read on-device only, only with the owner's grants in
+  Settings › Health: sleep, steps, heart and workouts never reach logs or telemetry, and only
+  readings, times and an exercise session's own title and type go to the owner's own hub and
   allowed agents.
 - Never write that URL in code, tests, docs or commits. Never build an API key or server credential
   into the APK or CI: the repo and its Releases are public.
@@ -52,3 +59,6 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
 - `ACCESS_NETWORK_STATE` is declared here in Opagent's own manifest and read by
   `data/Connectivity.kt` alone: the OpenCode poll stops while there is no network and backs off
   while the link fails. It reads the default network's capabilities only — no data, nothing logged.
+- `ACCESS_BACKGROUND_LOCATION` is declared for Settings › Hub only: the hub's background sync
+  reads location only when "Allow all the time" is granted, never message text, and nothing is
+  logged. The Settings › Hub row asks for fine location first, then opens App info for this.
