@@ -49,7 +49,7 @@ internal fun GymControls(
     if (restUntil > 0 && edit == null) Rest(restUntil, restSeconds, visible, skip)
     else GymAction(if (edit == null) "Log set" else "Save set") {
         save(edit?.copy(weight_kg = kg, reps = reps) ?: GymSet(kg, reps, lift.exercise_id,
-            (sets.maxOfOrNull { it.set_index } ?: 0) + 1))
+            GymLog.nextIndex(sets)))
     }
 }
 

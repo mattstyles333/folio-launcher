@@ -8,6 +8,7 @@ import com.folio.launcher.hub.*
 import java.io.File
 import java.time.*
 import java.util.UUID
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
@@ -17,7 +18,8 @@ internal class GymStore(private val app: Context, private val queue: HubEventsSt
     private val current = MutableStateFlow<GymBlock?>(null)
     val state = current.asStateFlow()
     val waiting = MutableStateFlow(false)
-    val full = MutableStateFlow(false)
+    val failed = MutableStateFlow(false)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = app.getSharedPreferences("gym", Context.MODE_PRIVATE)
 
     init {
@@ -28,7 +30,7 @@ internal class GymStore(private val app: Context, private val queue: HubEventsSt
         current.value = null
         cached = null
         waiting.value = false
-        full.value = false
+        failed.value = false
         file.delete()
     }
 
@@ -51,7 +53,11 @@ internal class GymStore(private val app: Context, private val queue: HubEventsSt
         current.value = GymLog.merge(block, pending)
     }
 
-    @Synchronized fun start() {
+    fun start() {
+        scope.launch(Dispatchers.IO) { begin() }
+    }
+
+    @Synchronized private fun begin() {
         val block = current.value ?: return
         if (block.open_workout != null) return
         val now = LocalDateTime.now()
@@ -61,7 +67,13 @@ internal class GymStore(private val app: Context, private val queue: HubEventsSt
         if (record(block, "gym_start", id)) prefs.edit { putString("lastId", id) }
     }
 
-    @Synchronized fun change(workout: Workout, set: GymSet? = null, delete: Boolean = false): Boolean {
+    fun change(workout: Workout, set: GymSet? = null, delete: Boolean = false, saved: () -> Unit) {
+        scope.launch {
+            if (withContext(Dispatchers.IO) { commit(workout, set, delete) }) saved()
+        }
+    }
+
+    @Synchronized private fun commit(workout: Workout, set: GymSet?, delete: Boolean): Boolean {
         val block = current.value ?: return false
         val latest = block.open_workout ?: return false
         if (latest.id != workout.id || latest.sets.toSet() != workout.sets.toSet()) return false
@@ -88,8 +100,8 @@ internal class GymStore(private val app: Context, private val queue: HubEventsSt
                 }
             }
         }
-        full.value = !queue.enqueue(event)
-        if (full.value) return false
+        failed.value = !queue.saveWorkout(event)
+        if (failed.value) return false
         if (type == "gym_set") waiting.value = true
         current.value = GymLog.merge(block, listOf(event))
         HubScheduler.enqueueNow(app, if (type == "gym_finish") 0L else 10_000L, "unlock")

@@ -22,6 +22,7 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val title = QuoteStyle.copy(fontSize = 20.sp, fontFeatureSettings = "tnum")
 private fun GymSet.label() = "${weight_kg.kg()} kg × $reps"
@@ -32,7 +33,7 @@ internal fun GymPage(visible: Boolean) {
     val store = (LocalContext.current.applicationContext as FolioApp).gym
     val state by store.state.collectAsState()
     val waiting by store.waiting.collectAsState()
-    val full by store.full.collectAsState()
+    val failed by store.failed.collectAsState()
     val finish = rememberGymFinish()
     val active = visible && LocalWindowInfo.current.isWindowFocused
     val view = LocalView.current
@@ -61,7 +62,7 @@ internal fun GymPage(visible: Boolean) {
                 Meta(if (open == null) "Not started" else "$minutes min")
                 if (open != null) TextButton({ confirm = true }, Modifier.heightIn(min = 56.dp)) { Meta("Finish") }
             }
-            if (full) Meta("Not saved · sync your hub and try again")
+            if (failed) Meta("Not saved · check storage or sync your hub, then try again")
             else if (waiting) Meta("Saved on the phone · sends when there’s signal")
             if (open == null) {
                 val last = plan.exercises.mapNotNull { it.last?.date }.maxOrNull()
@@ -74,7 +75,7 @@ internal fun GymPage(visible: Boolean) {
                     onDismissRequest = { confirm = false },
                     title = { Name("Finish ${plan.name}?") },
                     text = { Meta("${open.sets.size} sets · $minutes min") },
-                    confirmButton = { GymAction("Finish") { confirm = false; if (store.change(open)) finish(open) } },
+                    confirmButton = { GymAction("Finish") { confirm = false; store.change(open) { finish(open) } } },
                     dismissButton = { TextButton({ confirm = false }, Modifier.heightIn(min = 56.dp)) { Meta("Keep going") } },
                 )
             }
@@ -96,14 +97,14 @@ private fun ColumnScope.Session(store: GymStore, block: GymBlock, open: Workout,
     val edit = sets.find { it.set_index == editIndex }
     var until by rememberSaveable { mutableLongStateOf(0) }
     var seconds by rememberSaveable { mutableIntStateOf(0) }
-    var undo by remember { mutableStateOf<GymSet?>(null) }
+    val undo = remember { mutableStateListOf<Pair<Long, GymSet>>() }
     var picker by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     LaunchedEffect(selected, editIndex) { scroll.scrollTo(0) }
     fun select(id: String) { selected = id; editIndex = 0; picker = false }
     Column(Modifier.weight(1f).verticalScroll(scroll), Arrangement.spacedBy(8.dp)) {
         Name(lift.name)
-        val number = edit?.set_index ?: (sets.size + 1)
+        val number = edit?.set_index ?: GymLog.nextIndex(sets)
         Meta("Set $number" + if (lift.sets > 0) " of ${lift.sets}" else "")
         val target = lift.target
         Text(target?.label() ?: "Pick a weight you can lift 10 times", Modifier.fillMaxWidth(),
@@ -118,12 +119,11 @@ private fun ColumnScope.Session(store: GymStore, block: GymBlock, open: Workout,
             }
             Meta("Last: $line · ${date(history.date)}")
         }
-        key(lift.exercise_id, edit?.set_index, sets.maxOfOrNull { it.set_index }) {
+        key(lift.exercise_id, edit?.set_index, number) {
             GymControls(lift, block.exercises.find { it.id == lift.exercise_id }?.kind, sets, edit, active,
                 until, seconds, { until = 0 }) { set ->
-                if (store.change(open, set)) {
+                store.change(open, set) {
                     editIndex = 0
-                    undo = null
                     if (edit == null && lift.rest_s > 0) {
                         seconds = lift.rest_s
                         until = System.currentTimeMillis() + seconds * 1000L
@@ -134,9 +134,9 @@ private fun ColumnScope.Session(store: GymStore, block: GymBlock, open: Workout,
         sets.forEach { set ->
             key(set.exercise_id, set.set_index) {
                 SetRow(set, { editIndex = set.set_index; until = 0 }) {
-                    if (store.change(open, set, delete = true)) {
+                    store.change(open, set, delete = true) {
                         editIndex = 0
-                        undo = set
+                        undo.add(System.nanoTime() to set)
                     }
                 }
             }
@@ -148,10 +148,18 @@ private fun ColumnScope.Session(store: GymStore, block: GymBlock, open: Workout,
         }
         TextButton({ picker = true }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Meta("Add exercise") }
     }
-    undo?.let { deleted ->
-        LaunchedEffect(deleted) { delay(3000); undo = null }
-        TextButton({ if (store.change(open, deleted)) undo = null }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-            Meta("Set deleted · Undo")
+    undo.forEach { entry ->
+        key(entry.first) {
+            val deleted = entry.second
+            LaunchedEffect(entry) { delay(3000); undo.remove(entry) }
+            TextButton({
+                val existing = open.sets.filter { it.exercise_id == deleted.exercise_id }
+                val restore = if (existing.none { it.set_index == deleted.set_index }) deleted
+                    else deleted.copy(set_index = GymLog.nextIndex(existing))
+                store.change(open, restore) { undo.remove(entry) }
+            }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                Meta("Set ${deleted.set_index} deleted · Undo")
+            }
         }
     }
     if (picker) AlertDialog(onDismissRequest = { picker = false }, title = { Name("Add exercise") },
@@ -168,8 +176,9 @@ private fun ColumnScope.Session(store: GymStore, block: GymBlock, open: Workout,
 @Composable
 private fun SetRow(set: GymSet, edit: () -> Unit, delete: () -> Unit) {
     val state = rememberSwipeToDismissBoxState()
+    val scope = rememberCoroutineScope()
     SwipeToDismissBox(state, backgroundContent = { Meta("Delete") }, enableDismissFromStartToEnd = false,
-        onDismiss = { delete() }) {
+        onDismiss = { delete(); scope.launch { state.reset() } }) {
         Box(Modifier.fillMaxWidth().background(DocketPaper).heightIn(min = 56.dp).clickable(onClick = edit)
             .semantics { customActions = listOf(CustomAccessibilityAction("Delete set") { delete(); true }) },
             contentAlignment = Alignment.CenterStart) { Meta("${set.set_index}     ${set.label()}") }

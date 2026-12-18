@@ -35,10 +35,30 @@ internal class HubEventsStore(context: Context) {
         load()
     }
 
-    fun enqueue(event: JsonObject): Boolean = synchronized(lock) {
-        if (!addEvent(event)) return false
+    fun enqueue(event: JsonObject) = synchronized(lock) {
+        addEvent(event)
         persistLocked()
-        true
+    }
+
+    /** Called off main. Don't expose a workout change to sync or the UI before its atomic write. */
+    fun saveWorkout(event: JsonObject): Boolean {
+        val gen = synchronized(lock) { epoch }
+        return writer.submit<Boolean> {
+            synchronized(lock) {
+                if (gen != epoch) return@synchronized false
+                val before = events.toList()
+                if (!addEvent(event)) return@synchronized false
+                val saved = runCatching {
+                    val raw = toJson().toString()
+                    raw.toByteArray().size <= MAX_FILE_BYTES && writeAtomic(file, temp, raw)
+                }.getOrDefault(false)
+                if (!saved) {
+                    events.clear()
+                    events.addAll(before)
+                }
+                saved
+            }
+        }.get()
     }
 
     /** Queues a `line_state: shown` for [lineId] unless one was already queued for that id. */
@@ -94,10 +114,11 @@ internal class HubEventsStore(context: Context) {
 
     private fun persistLocked() {
         val gen = epoch
-        val raw = toJson().toString()
         writer.execute {
-            val stale = synchronized(lock) { gen != epoch }
-            if (stale) return@execute
+            val raw = synchronized(lock) {
+                if (gen != epoch) return@execute
+                toJson().toString()
+            }
             writeAtomic(file, temp, raw)
         }
     }
@@ -259,7 +280,7 @@ internal object JsonObjectCodec {
             .getOrElse { JsonObject(emptyMap()) }
 }
 
-private fun writeAtomic(file: File, temp: File, raw: String) {
+private fun writeAtomic(file: File, temp: File, raw: String): Boolean {
     val moved = runCatching {
         temp.writeText(raw)
         try {
@@ -274,4 +295,5 @@ private fun writeAtomic(file: File, temp: File, raw: String) {
         }
     }.isSuccess
     if (!moved) runCatching { temp.delete() }
+    return moved
 }

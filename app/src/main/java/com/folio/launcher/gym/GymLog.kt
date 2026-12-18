@@ -6,6 +6,11 @@ import java.util.Locale
 import kotlinx.serialization.json.*
 
 internal object GymLog {
+    fun nextIndex(sets: List<GymSet>): Int {
+        val used = sets.mapTo(mutableSetOf()) { it.set_index }
+        return (1..used.size + 1).first { it !in used }
+    }
+
     fun workoutId(at: LocalDateTime) = at.format(DateTimeFormatter.ofPattern("'w_'yyyyMMdd_HHmm", Locale.ROOT))
 
     fun merge(block: GymBlock, pending: List<JsonObject>): GymBlock =
