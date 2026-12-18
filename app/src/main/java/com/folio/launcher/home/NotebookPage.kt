@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -156,7 +157,7 @@ private fun RecordSlab(queue: NotesOutbox, visible: Boolean) {
     val permission = Manifest.permission.RECORD_AUDIO
     val prefs = remember { context.getSharedPreferences("notebook", 0) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        prefs.edit().putBoolean("denied", !it).apply()
+        prefs.edit { putBoolean("denied", !it) }
         mic.message = if (it) "Hold again to record" else "Allow microphone in App info to record"
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -178,7 +179,7 @@ private fun RecordSlab(queue: NotesOutbox, visible: Boolean) {
                     return@awaitEachGesture
                 }
                 try {
-                    if (prefs.getBoolean("denied", false)) prefs.edit().remove("denied").apply()
+                    if (prefs.getBoolean("denied", false)) prefs.edit { remove("denied") }
                     mic.start()
                     while (mic.active) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
