@@ -238,6 +238,7 @@ class HomeViewModel(
      * prefs and the first read land.
      */
     private val firstFrame: HomeUiState = initialFrame(openCode.storedBoard)
+    private val healthAvailable by lazy { app.healthReader.available() }
 
     val state: StateFlow<HomeUiState> = combine(
         prefsStore.data,
@@ -821,6 +822,7 @@ class HomeViewModel(
             sessionGroups = sessionGroups,
             homeStyle = homeStyle,
             pageLayout = pageLayoutFor(homeStyle, openCode, prefs),
+            pageLayoutReady = true,
             motionSpeed = prefs.motionSpeed,
             passHeld = extraState.passHeld,
             serviceDay = prefs.serviceDay,
@@ -851,7 +853,7 @@ class HomeViewModel(
     /**
      * Today's pages: Home always, and Sessions only under the rule the two-page pager always had
      * (Sessions style with an OpenCode server set). Notebook requires a configured hub.
-     * Place `first_right_page` comes later.
+     * Day also works without a hub when Health Connect is available.
      */
     private fun pageLayoutFor(style: HomeStyle, link: OpenCodeLink, prefs: Prefs? = null): PageLayout {
         val available = buildSet {
@@ -859,11 +861,17 @@ class HomeViewModel(
             if (prefs != null && prefs.hubAddress.isNotEmpty() && prefs.hubToken.isNotEmpty()) {
                 add(HomePage.Notebook)
                 add(HomePage.Gym)
-            }
+                add(HomePage.Day)
+            } else if (prefs != null && healthAvailable) add(HomePage.Day)
             if (style == HomeStyle.Sessions && link != OpenCodeLink.NotSet) add(HomePage.Sessions)
         }
-        val order = app.hubConfig.state.value?.pages?.order ?: PageOrder.DEFAULT_ORDER
-        val first = app.hubConfig.state.value?.profiles?.find { it.place == app.places.current.value }
+        val config = app.hubConfig.state.value
+        val configured = config?.pages?.order ?: PageOrder.DEFAULT_ORDER
+        // A reminder needs a destination even with a custom order predating Day.
+        val order = if (config?.routine != null && HomePage.Day.wire !in configured) {
+            configured + HomePage.Day.wire
+        } else configured
+        val first = config?.profiles?.find { it.place == app.places.current.value }
             ?.firstRightPage?.takeIf { app.places.store.enabled.value }?.let(HomePage::fromWire)
         return PageOrder.resolve(order, available, firstRight = first)
     }

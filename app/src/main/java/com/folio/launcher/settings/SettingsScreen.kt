@@ -87,6 +87,7 @@ private enum class SettingsPage { Main, Advanced, PhoneTools, Health, Hub, Routi
 
 @Composable
 fun SettingsScreen(
+    startHealth: Boolean,
     state: HomeUiState,
     onBack: () -> Unit,
     onPickPhoto: () -> Unit,
@@ -152,7 +153,7 @@ fun SettingsScreen(
     // The OpenCode form (brief folio-13): an address and a password, checked before they're saved.
     var openCodeForm by remember { mutableStateOf(false) }
     // Advanced is a page of Settings, not an overlay: one value, and Back returns here.
-    var page by rememberSaveable { mutableStateOf(SettingsPage.Main) }
+    var page by rememberSaveable { mutableStateOf(if (startHealth) SettingsPage.Health else SettingsPage.Main) }
     // Hoisted so leaving a page and coming back lands where the owner was.
     val mainScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     val advancedScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }

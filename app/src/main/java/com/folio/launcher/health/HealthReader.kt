@@ -46,6 +46,43 @@ import kotlinx.serialization.json.putJsonArray
  * the whole read is bounded to [TIMEOUT_MS].
  */
 internal class HealthReader(private val app: Context) {
+    fun available() = runCatching { HealthConnectClient.getSdkStatus(app) == SDK_AVAILABLE }.getOrDefault(false)
+
+    data class Day(
+        val sleepGranted: Boolean = false,
+        val nights: Map<LocalDate, JsonObject> = emptyMap(),
+        val steps: Long? = null,
+        val restingHr: Int? = null,
+    )
+
+    /** Day only: one sleep range, keyed by wake date. Never update the hub snapshot or Settings summary. */
+    suspend fun day(date: LocalDate, zone: ZoneId): Day = coroutineScope {
+        val client = clientOrNull() ?: return@coroutineScope Day()
+        val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
+        val grants = part(deadline) { client.permissionController.getGrantedPermissions() }
+            ?: return@coroutineScope Day()
+        val body = async {
+            readDay(client, grants.intersect(setOf(PERMISSION_STEPS, PERMISSION_RESTING_HEART_RATE)), date, zone, deadline)
+        }
+        val sleepGranted = PERMISSION_SLEEP in grants
+        val nights = if (!sleepGranted) null else part(deadline) {
+            val sessions = client.readRecords(ReadRecordsRequest(
+                recordType = SleepSessionRecord::class,
+                timeRangeFilter = TimeRangeFilter.between(
+                    date.minusDays(14).atTime(18, 0).atZone(zone).toInstant(),
+                    date.atTime(14, 0).atZone(zone).toInstant(),
+                ),
+            )).records
+            (0L..13L).mapNotNull { offset ->
+                val wakeDate = date.minusDays(offset)
+                mainSleep(sessions, wakeDate, zone)?.let { wakeDate to it }
+            }.toMap()
+        }
+        val today = body.await()
+        Day(sleepGranted, nights.orEmpty(), (today["steps"] as? JsonPrimitive)?.content?.toLongOrNull(),
+            (today["resting_hr"] as? JsonPrimitive)?.content?.toIntOrNull())
+    }
+
     /** The last read's numbers for Settings › Health, or null before the first read. */
     @Volatile
     var lastSummary: HealthSummary? = null
@@ -206,9 +243,13 @@ internal class HealthReader(private val app: Context) {
                 timeRangeFilter = TimeRangeFilter.between(windowStart, windowEnd),
             ),
         )
+        return mainSleep(response.records, date, zone)
+    }
+
+    private fun mainSleep(sessions: List<SleepSessionRecord>, date: LocalDate, zone: ZoneId): JsonObject? {
         val early = LocalTime.of(3, 0)
         val late = LocalTime.of(13, 0)
-        val main = response.records
+        val main = sessions
             .filter { session ->
                 val end = session.endTime.atZone(zone)
                 end.toLocalDate() == date &&
