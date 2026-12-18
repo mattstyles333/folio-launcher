@@ -88,6 +88,8 @@ class FolioApp : Application() {
         private set
     internal lateinit var hubConfig: HubConfigStore
         private set
+    internal lateinit var routine: com.folio.launcher.routine.RoutineAlarms
+        private set
 
     internal val hubOrNull: HubSync?
         get() = if (::hub.isInitialized) hub else null
@@ -137,13 +139,16 @@ class FolioApp : Application() {
         signals = DeviceSignals(this)
         connectivity = Connectivity(this)
         hubConfig = HubConfigStore(this)
+        routine = com.folio.launcher.routine.RoutineAlarms(this, healthyScope)
         hub = HubSync(
             this, prefsStore, tidbitsStore, connectivity,
             parts = listOf(ConfigPart(hubConfig), OutboxPart(this)),
             clearConfig = hubConfig::clear,
             healthSource = healthReader::snapshot,
+            tick = { id, at -> routine.tick(id, atMs = at) },
         )
         hub.start()
+        routine.start()
         // Once per process, never stopped: a MainActivity going away (Back, or one opened from a
         // drawer or the installer) must not take the app list or ringer away from the home one.
         appRepository.start()

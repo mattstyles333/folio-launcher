@@ -34,6 +34,7 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.
 - `phone/` — phone-tool MCP server for the owner's agents: handler, tools, link, coordinator.
 - `health/` — Health Connect reader (`HealthReader.kt`) and its permissions-rationale activity.
+- `routine/` — offline hub plan, wake and ticks, alarms and Opagent's only notifications (Routine).
 - `update/` — self-updater; `safemode/` — crash-loop ledger, decision, bare home.
 - `settings/` — the one Settings screen and the OpenCode connect form.
 - `telemetry/`, `ui/`, `recents/`, `onboarding/` — diagnostics install, theme/icons, dock, first-run walk.

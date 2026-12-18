@@ -533,6 +533,7 @@ class HomeViewModel(
     fun mintAskToken(): Long = ask.mintAskToken()
 
     fun onStarted(isStarted: Boolean) {
+        app.routine.foreground(isStarted)
         openCode.onStarted(isStarted)
         if (isStarted) {
             app.hub.onForeground()

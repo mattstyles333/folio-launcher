@@ -188,6 +188,14 @@ internal class HealthReader(private val app: Context) {
         day
     }
 
+    suspend fun sleepEnd(date: LocalDate, zone: ZoneId): Instant? =
+        part(SystemClock.elapsedRealtime() + 3000) {
+            val client = clientOrNull() ?: return@part null
+            if (PERMISSION_SLEEP !in client.permissionController.getGrantedPermissions()) return@part null
+            val sleep = readMainSleep(client, date, zone)
+            (sleep?.get("end") as? JsonPrimitive)?.content?.let(Instant::parse)
+        }
+
     /** Longest sleep session ending 03:00–13:00 local on [date], with its stages summed. */
     private suspend fun readMainSleep(client: HealthConnectClient, date: LocalDate, zone: ZoneId): JsonObject? {
         val windowStart = date.minusDays(1).atTime(LocalTime.of(18, 0)).atZone(zone).toInstant()
