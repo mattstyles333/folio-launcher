@@ -256,7 +256,7 @@ class HomeViewModel(
                 replyChipsStore.chips,
                 replyChipsStore.count,
                 phone.state,
-                app.hubConfig.state,
+                combine(app.hubConfig.state, app.places.current, app.places.store.enabled, ::Triple),
                 combine(
                     tidbitsStore.state,
                     homeRefresh.state,
@@ -314,6 +314,7 @@ class HomeViewModel(
 
     fun refreshSystemState() {
         ringer.refresh()
+        app.places.resume()
         // Callbacks lag in doze: a return re-reads the network now (brief folio-off-1), and reads
         // OpenCode again at once, cancelling any pending backoff (brief folio-off-1b note 2).
         app.connectivity.refresh()
@@ -636,7 +637,7 @@ class HomeViewModel(
     private fun initialFrame(stored: StoredBoard?): HomeUiState {
         val mode = ringer.visual.value
         val now = System.currentTimeMillis()
-        val liveTidbits = TidbitRules.live(tidbitsStore.state.value.current, now)
+        val liveTidbits = TidbitRules.live(tidbitsStore.state.value.current, now, app.places.current.value)
         val firstLines = TidbitRules.lines(liveTidbits).map { it.toHomeLine() }
         val firstQuote = TidbitRules.quote(liveTidbits)?.toHomeLine()
         if (stored == null) {
@@ -703,7 +704,7 @@ class HomeViewModel(
         val bank = QuoteBank.load(app)
         val quote = bank.getOrNull(prefs.quoteFit)?.takeIf { prefs.isBingPrint }
             ?: QuoteBank.pick(bank, QuoteBank.todayIndex(), prefs.quoteSalt)
-        val liveTidbits = TidbitRules.live(aux.tidbits.current, System.currentTimeMillis())
+        val liveTidbits = TidbitRules.live(aux.tidbits.current, System.currentTimeMillis(), app.places.current.value)
         val homeLines = TidbitRules.lines(liveTidbits).map { it.toHomeLine() }
         val agentQuote = TidbitRules.quote(liveTidbits)?.toHomeLine()
         val packages = apps.mapTo(HashSet()) { it.packageName }
@@ -861,7 +862,9 @@ class HomeViewModel(
             if (style == HomeStyle.Sessions && link != OpenCodeLink.NotSet) add(HomePage.Sessions)
         }
         val order = app.hubConfig.state.value?.pages?.order ?: PageOrder.DEFAULT_ORDER
-        return PageOrder.resolve(order, available, firstRight = null)
+        val first = app.hubConfig.state.value?.profiles?.find { it.place == app.places.current.value }
+            ?.firstRightPage?.takeIf { app.places.store.enabled.value }?.let(HomePage::fromWire)
+        return PageOrder.resolve(order, available, firstRight = first)
     }
 
     private data class HomeAux(

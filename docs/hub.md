@@ -14,6 +14,19 @@ stores the transcript, not the recording. Only a 201 or 200 with the same id cle
 Foreground and successful sync retry with increasing delays. After seven days tap Retry.
 Disconnect leaves files for that hub. No note content, audio or search terms go to diagnostics.
 
+## Settings › Places
+
+Confirm a current fix to set Home, Work or Gym. `folio_places` holds it until the hub echoes
+the `place_set` event. Precise location allows a recent fix on resume; “Allow all the time”
+also enables Play Services geofences and an unlock check. Changes queue `place` events and
+request immediate sync. Place ids filter lines even with **Behave by place** off.
+
+That switch defaults on. Geofence arrivals require a two-minute dwell. A transition sets the
+ringer once, except on a return within 30 minutes or during external DND. Silent falls back
+to vibrate without policy access. Manual mode changes hold; a ring cap lasts throughout
+the stay, including manual Sound. Leaving restores a capped level unless lowered by hand.
+An available first-right page follows the active profile.
+
 ## Settings › Hub
 
 - **Address and token**: the hub's https address (e.g. `https://hub.example`) and the device token,
@@ -47,7 +60,7 @@ Disconnect leaves files for that hub. No note content, audio or search terms go 
 
 Built from what Opagent already reads; every field optional, absent means unknown, never guessed:
 status (`screen`, `battery`, `ringer`, `dnd`), `location` (permission rules above), `place`
-(`placeSource`, null until places are wired), `calendar` (next 24 h, ≤ 10, titles and times only),
+(`placeSource`, the phone's current place if known), `calendar` (next 24 h, ≤ 10, titles and times only),
 `notifications` (grouped by app and conversation title, `since` and `count`, **no message,
 subject or notification text**, ≤ 20), `media` and `health` (today and yesterday only when Health
 Connect is available and every read is granted; background runs require background access too).
