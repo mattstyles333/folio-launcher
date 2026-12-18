@@ -11,10 +11,11 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
   change is seen on the owner's phone after release; say "not seen on a device" in reports until then.
 - **Do not add** (full list and reasons: `docs/do-not-add.md`): car surfaces, widget host, icon packs,
   news/feed, accounts, ads, a microphone, network beyond Bing, GitHub releases and OpenCode.
-- **OpenCode is the only server Opagent writes to.** Every write is on a press — plain-https GETs (plus `/api/event` SSE while on screen) plus exactly five POSTs
+- **OpenCode is the only server Opagent writes to, apart from the owner's hub.** Every OpenCode write is on a press — plain-https GETs (plus `/api/event` SSE while on screen) plus exactly five POSTs
   (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`, `/api/session/<id>/interrupt`), each sent once, never retried —
   EXCEPT the home refresh (off switch in Settings › OpenCode › Phone tools; one word, `refresh`; at most 24 a day);
   plus the client-MCP WebSocket (`/api/experimental/client-mcp`) for phone tools, on by default, only while on screen, answering only the tools the owner left on; two tools change Opagent's own settings and layout, allowlisted; never the server pair, keys, updates, diagnostics, tool switches or refresh counters.
+- **The hub (Settings › Hub) is the owner's own always-on mirror** (`docs/hub.md`, contract `opagent-hub-contract`): with its https address and device token saved, Opagent calls `GET /health` and `POST /v1/sync` (plain https, token only in the Authorization header to that address), syncs in the background with WorkManager (no foreground service), and draws the lines it sends; location is read in the background only with `ACCESS_BACKGROUND_LOCATION`; nothing of a session or notification text goes to the hub; no tool returns the hub address or token, and telemetry carries only status codes and counts.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
 - **Nothing of a session's content is logged.** No titles, text, prompts or URLs; telemetry carries names, codes and statuses only.
 - **Health Connect is read on-device only.** Sleep, steps, heart and workouts from Health Connect are read only with the owner's grants in Settings › Health; what is read is never logged or sent to telemetry and goes only to the owner's own hub and allowed agents, as readings, times and an exercise session's own title and type (never notes or routes).
@@ -28,6 +29,7 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 
 - `home/` — print and Sessions home, pass layout/motion, Pulse Rail, the peek docket (`SessionPeek.kt`, `SessionPeekParts.kt`), sheet, rail, long-press menus.
 - `data/` — state and edges: prefs, ranking, Bing, quotes, OpenCode client/board, search brain, ringer and DND.
+- `hub/` — the owner's hub link: `HubClient` (health and sync), `HubProtocol` (pure contract JSON), `HubSnapshot` (reuses the phone tools' readers), `HubStores` (event queue, state, config), `HubSync` (one sync at a time, connect/disconnect, status) and `HubScheduler` (WorkManager `hub-sync` / `hub-sync-now`).
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.
 - `phone/` — phone-tool MCP server for the owner's agents: handler, tools, link, coordinator.
 - `health/` — Health Connect reader (`HealthReader.kt`) and its permissions-rationale activity.
@@ -74,6 +76,7 @@ release by marking it prerelease (or deleting it); a phone drops it at its next 
 - `docs/search-and-ai.md` — local ranking, Jev, Ask providers, what leaves the phone.
 - `docs/opencode.md` — the edge, poll, board, docket and the five writes, Ask with OpenCode.
 - `docs/health.md` — Health Connect read, permissions, rationale, Settings › Health and the `health` tool.
+- `docs/hub.md` — the hub link, snapshot, lines and events, Settings › Hub and the background sync.
 - `docs/system.md` — updater and its automatic rules, safe mode, diagnostics.
 - `docs/build-and-release.md` — toolchain, R8, serializers, keystore, tag flow, pulling a release.
 - `docs/hard-rules.md` — the two absolutes and where they came from.

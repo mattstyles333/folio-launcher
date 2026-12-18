@@ -14,6 +14,7 @@ import com.folio.launcher.data.UsageStore
 import com.folio.launcher.data.DeviceSignals
 import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.health.HealthReader
+import com.folio.launcher.hub.HubSync
 import com.folio.launcher.phone.AgentChangesStore
 import com.folio.launcher.phone.TidbitsStore
 import com.folio.launcher.safemode.START_WINDOW_MS
@@ -78,6 +79,12 @@ class FolioApp : Application() {
         private set
     lateinit var updates: UpdateController
         private set
+    /** The hub link (Settings › Hub): background sync, connect/disconnect and the Home lines it brings. */
+    internal lateinit var hub: HubSync
+        private set
+
+    internal val hubOrNull: HubSync?
+        get() = if (::hub.isInitialized) hub else null
 
     override fun onCreate() {
         super.onCreate()
@@ -123,6 +130,8 @@ class FolioApp : Application() {
         wallpaper = WallpaperRepository(this)
         signals = DeviceSignals(this)
         connectivity = Connectivity(this)
+        hub = HubSync(this, prefsStore, tidbitsStore, connectivity)
+        hub.start()
         // Once per process, never stopped: a MainActivity going away (Back, or one opened from a
         // drawer or the installer) must not take the app list or ringer away from the home one.
         appRepository.start()

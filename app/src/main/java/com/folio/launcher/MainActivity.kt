@@ -121,6 +121,7 @@ class MainActivity : ComponentActivity() {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val searchHint by viewModel.searchHint.collectAsStateWithLifecycle()
                 val updatePanel by app.updates.panel.collectAsStateWithLifecycle()
+                val hubStatus by app.hub.status.collectAsStateWithLifecycle()
                 val nav = rememberNavController()
                 var idleEpoch by remember { mutableIntStateOf(0) }
                 var passPage by remember { mutableStateOf(false) }
@@ -391,6 +392,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onUpdatePermission = { openUnknownSources() },
+                            hubStatus = hubStatus,
+                            onHubLoad = { app.hub.saved() },
+                            onHubConnect = { address, token -> app.hub.connect(address, token) },
+                            onHubSyncNow = { app.hub.syncNow() },
+                            onHubDisconnect = { app.hub.disconnect() },
                         )
                     }
                 }

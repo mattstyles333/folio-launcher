@@ -69,6 +69,44 @@ internal class NotificationsTool(private val app: Context) : PhoneTool {
 
     private data class Row(val app: String, val title: String?, val text: String?, val postTime: Long)
 
+    /** One notification for the hub snapshot: app and person only, never the message text. */
+    internal data class HubRow(
+        val pkg: String,
+        val label: String,
+        val who: String?,
+        val postTimeMs: Long,
+    )
+
+    /**
+     * What is waiting in the shade for the hub snapshot, grouped later by app and person: title
+     * (the person or conversation) only, never the text. Null when notification access is off.
+     */
+    internal fun hubRows(): List<HubRow>? {
+        val access = runCatching {
+            app.packageName in NotificationManagerCompat.getEnabledListenerPackages(app)
+        }.getOrDefault(false)
+        if (!access) return null
+        val snapshot = FolioSessionListener.activeNotificationsSnapshot() ?: return null
+        return snapshot.mapNotNull { sbn -> runCatching { hubRow(sbn) }.getOrNull() }
+            .sortedByDescending { it.postTimeMs }
+            .take(MAX)
+    }
+
+    private fun hubRow(sbn: StatusBarNotification): HubRow? {
+        val pkg = sbn.packageName ?: return null
+        if (pkg == app.packageName) return null
+        val notification = sbn.notification ?: return null
+        val flags = notification.flags
+        if (flags and Notification.FLAG_ONGOING_EVENT != 0) return null
+        if (flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+        if (notification.visibility == Notification.VISIBILITY_SECRET) return null
+        val public = notification.visibility == Notification.VISIBILITY_PRIVATE && notification.publicVersion != null
+        val extras = if (public) notification.publicVersion?.extras else notification.extras
+        // Title only: the text is the message and never leaves the phone.
+        val who = readText(extras, Notification.EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let(::clip)
+        return HubRow(pkg = pkg, label = appLabel(pkg), who = who, postTimeMs = sbn.postTime)
+    }
+
     private fun row(sbn: StatusBarNotification): Row? {
         val pkg = sbn.packageName ?: return null
         if (pkg == app.packageName) return null

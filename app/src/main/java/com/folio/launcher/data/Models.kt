@@ -140,7 +140,7 @@ data class AgentChange(
 )
 
 /** What kind of agent-set line a [HomeLine] is, for the home's own styling. */
-enum class HomeLineKind { Nudge, Quote, Session, Weather, Info }
+enum class HomeLineKind { Nudge, Quote, Session, Weather, Info, Routine, Gym, Health }
 
 /** One agent-set line on the home print, with its optional action string as data only. */
 data class HomeLine(

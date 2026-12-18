@@ -13,7 +13,10 @@ internal enum class TidbitKind(val wire: String) {
     Quote("quote"),
     Session("session"),
     Weather("weather"),
-    Info("info");
+    Info("info"),
+    Routine("routine"),
+    Gym("gym"),
+    Health("health");
 
     companion object {
         fun fromWire(value: String): TidbitKind? = entries.firstOrNull { it.wire == value }
@@ -40,6 +43,10 @@ internal data class Tidbit(
     val receivedAtMs: Long,
     val state: TidbitState = TidbitState.Shown,
     val stateAtMs: Long? = null,
+    /** Not drawn before this time (null = now); hub lines carry their own start. */
+    val startsAtMs: Long? = null,
+    /** Drawn only while the current place equals this id (null = anywhere). */
+    val place: String? = null,
 )
 
 /**
@@ -60,14 +67,21 @@ internal object TidbitRules {
     const val MAX_HISTORY = 20
     const val MAX_TIME_MS = 10_000_000_000_000L
 
+    /** Pages `open_page:` may name; p2's pager decides what exists. */
+    val OPEN_PAGES = setOf("home", "sessions", "day", "gym", "notebook")
+
     private const val RAW_CAP = 4096
     private const val MAX_ID_CHARS = 64
     private const val MAX_URL_CHARS = 2048
     private const val MAX_PACKAGE_CHARS = 255
     private const val MAX_SESSION_CHARS = 200
+    private const val MAX_PLACE_CHARS = 64
+    private const val MAX_CHECK_ID_CHARS = 64
 
     private val PACKAGE = Regex("[A-Za-z0-9_.]+")
     private val SESSION = Regex("[A-Za-z0-9_-]+")
+    private val ITEM = Regex("[A-Za-z0-9_.:-]{1,64}")
+    private val PLACE = Regex("[A-Za-z0-9_-]{1,64}")
 
     internal data class Result(
         val tidbit: Tidbit? = null,
@@ -117,6 +131,31 @@ internal object TidbitRules {
             ?.coerceIn(0, 100)
             ?: 50
 
+        var startsAtMs: Long? = null
+        val startsElement = raw["starts_at"]
+        if (startsElement != null && startsElement !is JsonNull) {
+            val rawStarts = raw.string("starts_at")
+            val parsedStarts = rawStarts?.let {
+                runCatching { OffsetDateTime.parse(it.trim()).toInstant().toEpochMilli() }.getOrNull()
+            }
+            if (parsedStarts == null || parsedStarts !in 1..MAX_TIME_MS) {
+                notes += "starts_at ignored (bad format)"
+            } else {
+                startsAtMs = parsedStarts
+            }
+        }
+
+        var place: String? = null
+        val placeElement = raw["place"]
+        if (placeElement != null && placeElement !is JsonNull) {
+            val rawPlace = raw.string("place")?.trim()
+            if (rawPlace == null || rawPlace.length > MAX_PLACE_CHARS || !PLACE.matches(rawPlace)) {
+                notes += "place dropped (bad place)"
+            } else {
+                place = rawPlace
+            }
+        }
+
         var requestedExpiry: Long? = null
         val expiresElement = raw["expires_at"]
         if (expiresElement != null && expiresElement !is JsonNull) {
@@ -155,13 +194,23 @@ internal object TidbitRules {
             receivedAtMs = nowMs,
             state = TidbitState.Shown,
             stateAtMs = null,
+            startsAtMs = startsAtMs,
+            place = place,
         )
         return Result(tidbit = tidbit, notes = notes)
     }
 
-    /** Not expired and still shown, highest priority first, then newest. */
-    fun live(all: List<Tidbit>, nowMs: Long): List<Tidbit> =
-        all.filter { it.state == TidbitState.Shown && it.expiresAtMs > nowMs }
+    /**
+     * Started, not expired, still shown and in place ([place] is the phone's current place id, null
+     * when unknown; a place-bound line is not drawn until the place matches), highest priority
+     * first, then newest.
+     */
+    fun live(all: List<Tidbit>, nowMs: Long, place: String? = null): List<Tidbit> =
+        all.filter {
+            it.state == TidbitState.Shown && it.expiresAtMs > nowMs &&
+                (it.startsAtMs == null || it.startsAtMs <= nowMs) &&
+                (it.place == null || it.place == place)
+        }
             .sortedWith(
                 compareByDescending<Tidbit> { it.priority }
                     .thenByDescending { it.receivedAtMs }
@@ -190,6 +239,10 @@ internal object TidbitRules {
             tidbit.priority in 0..100 &&
             tidbit.expiresAtMs in 1..MAX_TIME_MS &&
             tidbit.receivedAtMs in 1..MAX_TIME_MS &&
+            (tidbit.startsAtMs == null || tidbit.startsAtMs in 1..MAX_TIME_MS) &&
+            (tidbit.place == null || (
+                tidbit.place.length <= MAX_PLACE_CHARS && PLACE.matches(tidbit.place)
+                )) &&
             (tidbit.state == TidbitState.Shown || (tidbit.stateAtMs != null && tidbit.stateAtMs in 1..MAX_TIME_MS))
 
     private data class ActionCheck(val action: String?, val reason: String?)
@@ -211,6 +264,19 @@ internal object TidbitRules {
                 ActionCheck(null, "bad session id")
             }
         }
+        action.startsWith("open_page:") -> {
+            val page = action.removePrefix("open_page:")
+            if (page in OPEN_PAGES) ActionCheck(action, null) else ActionCheck(null, "unknown page")
+        }
+        action.startsWith("check:") -> {
+            val id = action.removePrefix("check:")
+            if (id.length <= MAX_CHECK_ID_CHARS && ITEM.matches(id)) {
+                ActionCheck(action, null)
+            } else {
+                ActionCheck(null, "bad routine item id")
+            }
+        }
+        action == "talk" -> ActionCheck(null, "talk not supported yet")
         action.startsWith("open_url:") -> {
             val url = action.removePrefix("open_url:").trim()
             val uri = runCatching { URI(url) }.getOrNull()

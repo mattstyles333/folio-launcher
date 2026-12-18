@@ -1,0 +1,434 @@
+package com.folio.launcher.hub
+
+import android.content.Context
+import android.os.Build
+import com.folio.launcher.BuildConfig
+import com.folio.launcher.data.Connectivity
+import com.folio.launcher.data.Net
+import com.folio.launcher.data.PrefsStore
+import com.folio.launcher.phone.Tidbit
+import com.folio.launcher.phone.TidbitRules
+import com.folio.launcher.phone.TidbitState
+import com.folio.launcher.phone.TidbitsStore
+import com.folio.launcher.phone.wire
+import com.folio.launcher.telemetry.Telemetry
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/** The newest Settings › Hub connect attempt: only the newest may save (Disconnect aborts). */
+internal object HubAttempt {
+    private val newest = AtomicLong(0)
+
+    fun begin(): Long = newest.incrementAndGet()
+
+    fun abort() {
+        newest.incrementAndGet()
+    }
+
+    fun isCurrent(attempt: Long): Boolean = newest.get() == attempt
+}
+
+/**
+ * The hub link (contract v1): one sync at a time, background WorkManager scheduling, connect,
+ * disconnect and the Settings status. The address and device token are read from Prefs and are
+ * sent only in the Authorization header of a request to that address; nothing here logs, stores
+ * elsewhere or returns them. Lines go through [TidbitRules.accept] into [TidbitsStore]; config is
+ * kept in `hub_config.json` (no consumer yet); outbox is ignored and never acked.
+ */
+internal class HubSync(
+    context: Context,
+    private val prefsStore: PrefsStore,
+    private val tidbitsStore: TidbitsStore,
+    private val connectivity: Connectivity,
+    private val healthSource: suspend () -> JsonObject? = { null },
+    private val placeSource: () -> String? = { null },
+    private val client: HubClient = HubClient(),
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val app: Context = context.applicationContext
+    private val eventsStore = HubEventsStore(app)
+    private val stateStore = HubStateStore(app)
+    private val snapshot = HubSnapshot(app, healthSource, placeSource)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncLock = Mutex()
+    private val statusLock = Any()
+
+    @Volatile
+    private var configured = false
+
+    @Volatile
+    private var lastForegroundAtMs = 0L
+
+    private val loaded = stateStore.read()
+
+    private val _status = MutableStateFlow(
+        HubStatus(
+            configured = false,
+            lastSyncAtMs = loaded.lastSyncAtMs,
+            linesCount = loaded.linesCount,
+            result = HubResult.fromWire(loaded.lastResult),
+            httpCode = loaded.lastHttpCode,
+        ),
+    )
+    val status: StateFlow<HubStatus> = _status.asStateFlow()
+
+    /** Starts following Prefs: schedules the periodic sync whenever both address and token are saved. */
+    fun start() {
+        scope.launch {
+            var lastOn: Boolean? = null
+            prefsStore.data.collect { prefs ->
+                val on = prefs.hubAddress.isNotEmpty() && prefs.hubToken.isNotEmpty()
+                if (lastOn == on) return@collect
+                lastOn = on
+                configured = on
+                updateStatus { it.copy(configured = on) }
+                if (on) HubScheduler.configure(app) else HubScheduler.cancel(app)
+            }
+        }
+    }
+
+    /** When Opagent comes to the front: one expedited sync, at most once every two minutes. */
+    fun onForeground() {
+        if (!configured) return
+        val now = nowMs()
+        val delta = now - lastForegroundAtMs
+        if (delta in 0 until FOREGROUND_GAP_MS) return
+        lastForegroundAtMs = now
+        HubScheduler.enqueueNow(app, 0L, "unlock")
+    }
+
+    /** Settings › Hub: Sync now (foreground, so location needs only fine permission). */
+    fun syncNow() {
+        scope.launch { sync("manual", background = false) }
+    }
+
+    /** Settings › Hub: what the form opens with. */
+    suspend fun saved(): HubSaved {
+        val prefs = prefsStore.data.first()
+        return HubSaved(prefs.hubAddress, prefs.hubToken.isNotEmpty())
+    }
+
+    /**
+     * Settings › Hub: Connect. Checks /health (no token), then one sync with the typed values
+     * before anything is saved; only a 200 saves address + token + a stable device id and starts
+     * the background sync. Every failure saves nothing.
+     */
+    suspend fun connect(address: String, token: String): HubConnectResult {
+        val attempt = HubAttempt.begin()
+        val url = HubProtocol.parseAddress(address) ?: return HubConnectResult.BadAddress
+        val saved = prefsStore.data.first()
+        val typed = token.trim()
+        val secret = when {
+            typed.isNotEmpty() -> typed
+            url == saved.hubAddress -> saved.hubToken
+            else -> ""
+        }
+        if (secret.isEmpty()) return HubConnectResult.MissingToken
+        if (!HubAttempt.isCurrent(attempt)) return HubConnectResult.Cancelled
+
+        when (val health = client.health(url)) {
+            HubHealth.Ok -> Unit
+            HubHealth.NotHub -> return HubConnectResult.NotHub
+            is HubHealth.Status -> return HubConnectResult.Status(health.code)
+            HubHealth.Unreachable -> {
+                if (noNetwork()) return HubConnectResult.NoNetwork
+                return HubConnectResult.Unreachable(hostOf(url))
+            }
+        }
+        if (!HubAttempt.isCurrent(attempt)) return HubConnectResult.Cancelled
+
+        // A different hub must never receive the old hub's queued events or versions.
+        if (url != saved.hubAddress) {
+            withContext(Dispatchers.IO) {
+                eventsStore.clear()
+                stateStore.clear()
+                HubConfigFile.clear(app)
+            }
+        }
+        val deviceId = saved.hubDeviceId.ifEmpty { UUID.randomUUID().toString() }
+        val outcome = syncWith(url, secret, deviceId, trigger = "manual", background = false)
+        if (!HubAttempt.isCurrent(attempt)) return HubConnectResult.Cancelled
+        return when (outcome) {
+            is HubSyncOutcome.Ok -> {
+                val written = try {
+                    prefsStore.update { it.copy(hubAddress = url, hubToken = secret, hubDeviceId = deviceId) }
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
+                if (!written) return HubConnectResult.SaveFailed
+                configured = true
+                updateStatus { it.copy(configured = true) }
+                lastForegroundAtMs = nowMs()
+                HubScheduler.configure(app)
+                noteShown(nowMs())
+                val lines = "${outcome.linesCount} ${if (outcome.linesCount == 1) "line" else "lines"}"
+                HubConnectResult.Connected(lines)
+            }
+            HubSyncOutcome.Refused -> HubConnectResult.RefusedToken
+            HubSyncOutcome.NoNetwork -> HubConnectResult.NoNetwork
+            HubSyncOutcome.Unreachable, HubSyncOutcome.Failed -> HubConnectResult.Unreachable(hostOf(url))
+            is HubSyncOutcome.Http -> HubConnectResult.Status(outcome.code)
+            HubSyncOutcome.NotConfigured -> HubConnectResult.Cancelled
+        }
+    }
+
+    /** Settings › Hub: Disconnect — stops the background sync and forgets the pair and hub state. */
+    fun disconnect() {
+        HubAttempt.abort()
+        configured = false
+        lastForegroundAtMs = 0L
+        HubScheduler.cancel(app)
+        eventsStore.clear()
+        stateStore.clear()
+        HubConfigFile.clear(app)
+        updateStatus { HubStatus(configured = false) }
+        scope.launch {
+            runCatching { prefsStore.update { it.copy(hubAddress = "", hubToken = "") } }
+        }
+    }
+
+    /**
+     * A home line was tapped or dismissed: queue its `line_state` event (and a `routine_check` for
+     * today when a `check:` line was tapped), and ask for a sync 10 seconds from now.
+     */
+    fun onLineState(lineId: String, state: TidbitState, line: Tidbit?, atMs: Long) {
+        if (!configured) return
+        eventsStore.enqueue(HubProtocol.lineStateEvent(UUID.randomUUID().toString(), atMs, lineId, state.wire))
+        val action = line?.action
+        if (state == TidbitState.Tapped && action != null && action.startsWith("check:")) {
+            val itemId = action.removePrefix("check:")
+            if (itemId.isNotEmpty()) {
+                eventsStore.enqueue(
+                    HubProtocol.routineCheckEvent(
+                        id = UUID.randomUUID().toString(),
+                        atMs = atMs,
+                        itemId = itemId,
+                        date = HubProtocol.localDate(atMs),
+                    ),
+                )
+            }
+        }
+        HubScheduler.enqueueNow(app, EVENT_SYNC_DELAY_MS, "unlock")
+    }
+
+    /** Queues one `line_state: shown` per live hub line id that never reported shown before. */
+    fun noteShown(now: Long = nowMs()) {
+        if (!configured) return
+        val live = runCatching {
+            TidbitRules.live(tidbitsStore.state.value.current, now, placeSource())
+        }.getOrDefault(emptyList<Tidbit>())
+        for (line in live) {
+            eventsStore.shownOnce(line.id, now)
+        }
+    }
+
+    /** One sync at a time, from the worker, Sync now or Connect. */
+    suspend fun sync(trigger: String, background: Boolean): HubSyncOutcome {
+        val prefs = runCatching { prefsStore.data.first() }.getOrNull() ?: return HubSyncOutcome.NotConfigured
+        if (prefs.hubAddress.isEmpty() || prefs.hubToken.isEmpty()) return HubSyncOutcome.NotConfigured
+        return syncWith(prefs.hubAddress, prefs.hubToken, prefs.hubDeviceId, trigger, background)
+    }
+
+    private suspend fun syncWith(
+        address: String,
+        token: String,
+        deviceId: String,
+        trigger: String,
+        background: Boolean,
+    ): HubSyncOutcome = syncLock.withLock {
+        performSync(address, token, deviceId, trigger, background)
+    }
+
+    private suspend fun performSync(
+        address: String,
+        token: String,
+        deviceIdParam: String,
+        trigger: String,
+        background: Boolean,
+    ): HubSyncOutcome {
+        if (noNetwork()) {
+            recordFailure(HubResult.NoNetwork, null, trigger)
+            return HubSyncOutcome.NoNetwork
+        }
+        updateStatus { it.copy(syncing = true) }
+        return try {
+            val now = nowMs()
+            val state = stateStore.read()
+            val events = eventsStore.pending(MAX_EVENTS_PER_SYNC)
+            val deviceId = deviceIdParam.ifEmpty { UUID.randomUUID().toString() }
+            val model = runCatching { Build.MODEL }.getOrNull()
+            val version = runCatching { BuildConfig.VERSION_NAME }.getOrDefault("")
+            var request = HubProtocol.syncRequest(
+                deviceId = deviceId,
+                appVersion = version,
+                model = model,
+                sentAtMs = now,
+                linesVersion = state.linesVersion.takeIf { it.isNotEmpty() },
+                configVersion = state.configVersion.takeIf { it.isNotEmpty() },
+                snapshot = snapshot.build(trigger, background, now),
+                events = events,
+            )
+            if (!HubProtocol.requestSizeOk(request)) {
+                request = HubProtocol.syncRequest(
+                    deviceId = deviceId,
+                    appVersion = version,
+                    model = model,
+                    sentAtMs = now,
+                    linesVersion = state.linesVersion.takeIf { it.isNotEmpty() },
+                    configVersion = state.configVersion.takeIf { it.isNotEmpty() },
+                    snapshot = null,
+                    events = events,
+                )
+            }
+            val reply = client.sync(address, token, request.toString())
+            when (reply) {
+                is HubPost.Ok -> {
+                    val parsed = HubProtocol.parseSyncResponse(reply.body)
+                    if (parsed == null) {
+                        recordFailure(HubResult.Http, 200, trigger)
+                        return HubSyncOutcome.Failed
+                    }
+                    applyResponse(parsed, events, now, trigger)
+                }
+                HubPost.Unauthorized -> {
+                    recordFailure(HubResult.Refused, 401, trigger)
+                    HubSyncOutcome.Refused
+                }
+                is HubPost.Status -> {
+                    recordFailure(HubResult.Http, reply.code, trigger)
+                    HubSyncOutcome.Http(reply.code)
+                }
+                HubPost.Unreachable -> {
+                    recordFailure(HubResult.Unreachable, null, trigger)
+                    HubSyncOutcome.Unreachable
+                }
+            }
+        } finally {
+            updateStatus { it.copy(syncing = false) }
+        }
+    }
+
+    private suspend fun applyResponse(
+        response: HubResponse,
+        sentEvents: List<JsonObject>,
+        now: Long,
+        trigger: String,
+    ): HubSyncOutcome {
+        val sentIds = sentEvents.mapNotNull { obj ->
+            (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        }.toSet()
+        // Only a 200 removes the events sent; anything queued meanwhile stays.
+        eventsStore.acknowledge(sentIds)
+
+        var newLinesVersion: String? = null
+        response.lines?.let { block ->
+            val accepted = ArrayList<Tidbit>()
+            for (item in block.items) {
+                val tidbit = TidbitRules.accept(item, now).tidbit ?: continue
+                accepted += tidbit
+            }
+            tidbitsStore.replace(accepted, now, limit = TidbitsStore.MAX_STORED_LINES)
+            newLinesVersion = block.version
+        }
+
+        var newConfigVersion: String? = null
+        response.config?.let { config ->
+            withContext(Dispatchers.IO) { HubConfigFile.write(app, config) }
+            newConfigVersion = (config["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        }
+
+        val live = TidbitRules.live(tidbitsStore.state.value.current, now, placeSource())
+        val linesCount = live.size
+        stateStore.update {
+            it.copy(
+                linesVersion = newLinesVersion ?: it.linesVersion,
+                configVersion = newConfigVersion ?: it.configVersion,
+                lastSyncAtMs = now,
+                linesCount = linesCount,
+                lastResult = HubResult.Ok.wire,
+                lastHttpCode = 200,
+            )
+        }
+        updateStatus {
+            it.copy(lastSyncAtMs = now, linesCount = linesCount, result = HubResult.Ok, httpCode = 200)
+        }
+        noteShown(now)
+        note(
+            trigger = trigger,
+            result = HubResult.Ok,
+            httpCode = 200,
+            lines = linesCount,
+            sent = sentEvents.size,
+            accepted = response.acceptedEvents,
+        )
+        return HubSyncOutcome.Ok(linesCount, sentEvents.size, response.acceptedEvents)
+    }
+
+    private fun recordFailure(result: HubResult, httpCode: Int?, trigger: String) {
+        stateStore.update {
+            it.copy(lastResult = result.wire, lastHttpCode = httpCode)
+        }
+        updateStatus { it.copy(result = result, httpCode = httpCode) }
+        note(trigger = trigger, result = result, httpCode = httpCode, lines = null, sent = null, accepted = null)
+    }
+
+    private fun noNetwork(): Boolean {
+        if (connectivity.network.value != Net.None) return false
+        connectivity.refresh()
+        return connectivity.network.value == Net.None
+    }
+
+    private fun hostOf(url: String): String =
+        runCatching { java.net.URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url
+
+    private fun updateStatus(transform: (HubStatus) -> HubStatus) {
+        synchronized(statusLock) { _status.value = transform(_status.value) }
+    }
+
+    /** `hub.sync`: a result name, status codes and counts only — never the address, token or content. */
+    private fun note(
+        trigger: String,
+        result: HubResult,
+        httpCode: Int?,
+        lines: Int?,
+        sent: Int?,
+        accepted: Int?,
+    ) {
+        val attrs = buildMap<String, Any> {
+            put("trigger", trigger)
+            put("result", result.wire)
+            httpCode?.let { put("http_status", it) }
+            lines?.let { put("lines", it) }
+            sent?.let { put("events_sent", it) }
+            accepted?.let { put("events_accepted", it) }
+        }
+        if (result == HubResult.Ok) {
+            Telemetry.event("hub.sync", attrs)
+        } else {
+            Telemetry.warn("hub.sync", null, attrs)
+        }
+    }
+
+    private companion object {
+        const val FOREGROUND_GAP_MS = 2L * 60 * 1000
+        const val EVENT_SYNC_DELAY_MS = 10_000L
+        const val MAX_EVENTS_PER_SYNC = 200
+    }
+}

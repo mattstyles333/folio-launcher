@@ -84,9 +84,10 @@ internal class SettingsSetTool(
 
             // Allowlisted keys only, by construction: each branch validates its own value and calls
             // its own setter. Never settable by any tool, now or later: the OpenCode address or
-            // password, any key, automatic_updates and anything under Updates, diagnostics, the
-            // phone-tools master switch and per-tool switches, and every home-refresh field
-            // (homeRefresh, its counters and timestamps): no tool may write a refresh counter.
+            // password, the hub address or token (hubAddress, hubToken, hubDeviceId), any key,
+            // automatic_updates and anything under Updates, diagnostics, the phone-tools master
+            // switch and per-tool switches, and every home-refresh field (homeRefresh, its counters
+            // and timestamps): no tool may write a refresh counter.
             when (key) {
                 "home_style" -> {
                     val style = when (stringValue?.trim()?.lowercase()) {

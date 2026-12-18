@@ -1,0 +1,64 @@
+# Opagent — the hub link
+
+Opagent now also talks to the owner's own hub (contract `opagent-hub-contract`, v1): an always-on
+mirror of the phone that holds the home lines, config and an outbox. The phone syncs in the
+background with WorkManager — no foreground service — and draws the lines the hub sends.
+
+## Settings › Hub
+
+- **Address and token**: the hub's https address (e.g. `https://hub.example`) and the device token,
+  entered in Settings › Hub and stored only in `Prefs` (`hubAddress`, `hubToken`), with one stable
+  random `hubDeviceId` made on the first connect. Neither the address nor the token is returned by
+  any phone tool, settable through `settings_set`, logged or telemetered; the token is sent only in
+  the `Authorization: Bearer` header to that saved address (plain https, no redirects).
+- **Connect**: checks `GET /health` (no token), then one `POST /v1/sync` with the typed values
+  before anything is saved; only a 200 saves the pair, applies the reply and starts the background
+  sync. Every failure says what happened and saves nothing: not an https address, missing token,
+  refused token (401), not the hub, unreachable, no network, another status.
+- **Sync now**: one foreground sync (location needs only fine permission).
+- **Status line**: `Synced 3 min ago · 2 lines`, `Hub refused the token`, `No network`,
+  `Couldn't reach the hub` or `Hub answered <code>`.
+- **Background location**: the row asks for fine location first; once granted, a tap opens App
+  info where Android's "Allow all the time" grants `ACCESS_BACKGROUND_LOCATION`. Background syncs
+  include location only when that permission is granted; foreground syncs use fine location.
+- **Disconnect**: cancels the scheduled work, forgets the address, token, queued events, versions,
+  stored config and last status.
+
+## Background sync
+
+- `hub-sync`: one unique periodic WorkManager job every 15 minutes, network-connected constraint,
+  exponential backoff from 30 s (the worker returns `Result.retry()` on no network, unreachable or
+  a 5xx; never on 401). Scheduled whenever both address and token are saved.
+- `hub-sync-now`: one unique one-shot, expedited when Opagent comes to the front (at most once every
+  two minutes) and scheduled 10 seconds after a home line is tapped or dismissed.
+- One sync at a time (a `Mutex` in `HubSync`). The sync is safe to repeat.
+
+## Snapshot
+
+Built from what Opagent already reads; every field optional, absent means unknown, never guessed:
+status (`screen`, `battery`, `ringer`, `dnd`), `location` (permission rules above), `place`
+(`placeSource`, null until places are wired), `calendar` (next 24 h, ≤ 10, titles and times only),
+`notifications` (grouped by app and person label, `since` and `count`, **no message or
+notification text**, ≤ 20), `media` and `health` (`healthSource`, null until Health Connect is
+wired). `trigger` is `periodic`, `unlock` or `manual`.
+
+## Lines, config and events
+
+- `lines` in a reply (not null) replace the tidbit set: each line goes through
+  `TidbitRules.accept` into `TidbitsStore.replace` (up to sixteen stored, at most three drawn).
+  New kinds `routine`, `gym`, `health`; actions `open_page:<home|sessions|day|gym|notebook>` and
+  `check:<id>`; `talk` is dropped with a note for now; `starts_at` waits, `place` draws only while
+  the current place matches. `check:` on tap marks the line tapped and queues `routine_check` for
+  today. `config` is written to `hub_config.json` with its version (no consumer yet). `outbox` is
+  ignored and never acked (slice p1b).
+- Events: `line_state` (`shown` once per line id, and `tapped`/`dismissed`) and `routine_check`,
+  file-backed in `hub_events.json` (≤ 500, oldest dropped). Up to 200 go with the next sync and are
+  removed only after a 200.
+
+## What never leaves the phone
+
+No session content, no notification or message text, no keys, and no hub address or token outside
+the Authorization header to that address. Telemetry (`hub.sync`) carries only the trigger, the
+result name, HTTP status codes and counts.
+
+Not seen on a device until a release; no tests or emulator by repo rule.

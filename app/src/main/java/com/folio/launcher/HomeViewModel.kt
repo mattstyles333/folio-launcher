@@ -333,6 +333,7 @@ class HomeViewModel(
         openCode.pollNow()
         phone.refreshPermissions()
         tidbitsStore.prune(System.currentTimeMillis())
+        app.hub.noteShown(System.currentTimeMillis())
         val grants = access.grants()
         val wasGranted = extra.value.grants.usage
         extra.value = extra.value.copy(
@@ -573,7 +574,10 @@ class HomeViewModel(
 
     fun mintAskToken(): Long = ask.mintAskToken()
 
-    fun onStarted(isStarted: Boolean) = openCode.onStarted(isStarted)
+    fun onStarted(isStarted: Boolean) {
+        openCode.onStarted(isStarted)
+        if (isStarted) app.hub.onForeground()
+    }
 
     fun openGoogleSearch(host: Context) = ask.openGoogleSearch(host)
 
@@ -604,9 +608,19 @@ class HomeViewModel(
 
     fun refreshPhonePermissions() = phone.refreshPermissions()
 
-    fun tapHomeLine(id: String) = tidbitsStore.mark(id, TidbitState.Tapped, System.currentTimeMillis())
+    fun tapHomeLine(id: String) {
+        val now = System.currentTimeMillis()
+        val line = tidbitsStore.state.value.current.firstOrNull { it.id == id }
+        tidbitsStore.mark(id, TidbitState.Tapped, now)
+        app.hub.onLineState(id, TidbitState.Tapped, line, now)
+    }
 
-    fun dismissHomeLine(id: String) = tidbitsStore.mark(id, TidbitState.Dismissed, System.currentTimeMillis())
+    fun dismissHomeLine(id: String) {
+        val now = System.currentTimeMillis()
+        val line = tidbitsStore.state.value.current.firstOrNull { it.id == id }
+        tidbitsStore.mark(id, TidbitState.Dismissed, now)
+        app.hub.onLineState(id, TidbitState.Dismissed, line, now)
+    }
 
     fun openSession(host: Context, sessionId: String) = docket.openSession(host, sessionId)
 
@@ -901,6 +915,9 @@ class HomeViewModel(
             TidbitKind.Session -> HomeLineKind.Session
             TidbitKind.Weather -> HomeLineKind.Weather
             TidbitKind.Info -> HomeLineKind.Info
+            TidbitKind.Routine -> HomeLineKind.Routine
+            TidbitKind.Gym -> HomeLineKind.Gym
+            TidbitKind.Health -> HomeLineKind.Health
         },
         text = text,
         detail = detail,

@@ -50,7 +50,15 @@ internal class HomeShowTool(private val app: Context) : PhoneTool {
                         }
                         putJsonObject("action") {
                             put("type", "string")
-                            put("description", "Optional: open_app:<package>, open_session:<session id>, or open_url:<https url>.")
+                            put("description", "Optional: open_app:<package>, open_session:<session id>, open_url:<https url>, open_page:<home|sessions|day|gym|notebook>, or check:<routine item id>.")
+                        }
+                        putJsonObject("starts_at") {
+                            put("type", "string")
+                            put("description", "Optional ISO-8601 time with offset or Z; not drawn before it.")
+                        }
+                        putJsonObject("place") {
+                            put("type", "string")
+                            put("description", "Optional place id (e.g. home, work, gym); drawn only while the phone is there.")
                         }
                         putJsonObject("priority") {
                             put("type", "integer")

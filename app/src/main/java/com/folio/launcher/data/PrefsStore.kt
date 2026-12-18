@@ -114,6 +114,11 @@ data class Prefs(
     val homeRefreshCount: Int = 0,
     /** Crash reports, errors and start-up time to the build's diagnostics endpoint (never content). On by default. */
     val diagnostics: Boolean = true,
+    /** Settings › Hub: the owner's own hub, https address only, and its device token. Neither ever leaves Prefs except in the Authorization header to that address. */
+    val hubAddress: String = "",
+    val hubToken: String = "",
+    /** Stable random id made once on the first hub connect. */
+    val hubDeviceId: String = "",
 ) {
     val isBingPrint: Boolean get() = bingId.isNotEmpty()
 
