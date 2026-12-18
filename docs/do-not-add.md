@@ -7,8 +7,9 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
 - Car surfaces: Android Auto, the car board and Call OpenCode were removed in 2.8.0. Do not bring
   them back, and do not add any of the things they needed: no widget host (nothing is ever drawn on
   the home screen), no overlay permission (`SYSTEM_ALERT_WINDOW` is not declared), no foreground
-  service, no media3, and no car templates or microphone (no `RECORD_AUDIO`, no voice search beyond
-  the session's empty default). Opagent posts no notification of its own, and a session's title or
+  service, no media3, and no car templates or voice search. `RECORD_AUDIO` is solely for a voice
+  note while the owner holds the record slab on the visible Notebook page (ten minutes maximum).
+  No background listening. Opagent posts no notification of its own, and a session's title or
   text is never logged: the now-playing metadata comes from the system's notification listener, and
   session data goes nowhere beyond the OpenCode calls described below. The short follow-up lines
   he sends are counted on the phone to offer as reply chips, are never sent anywhere except as the
@@ -26,7 +27,7 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   wss, saved server only, saved pair only, only while Opagent is on screen, on by default and
   answering only the phone tools the owner has left on and permitted); the owner's own hub
   (Settings › Hub address and device token, `https` only, stored in `Prefs` only; `GET /health` and
-  `POST /v1/sync` with the token only in the Authorization header to that address; background sync
+  `POST /v1/sync` plus `/v1/notes` and its audio and item routes with the token only in the Authorization header to that address; background sync
   with WorkManager, no foreground service, and background location only with
   `ACCESS_BACKGROUND_LOCATION`; the snapshot carries no notification or message text; lines go to
   `tidbits.json` and events stay in the phone's own `hub_events.json` queue until a 200); and the diagnostics

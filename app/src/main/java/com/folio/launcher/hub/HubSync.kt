@@ -390,7 +390,7 @@ internal class HubSync(
             fresh = false,
             expectedGeneration = generation,
         )
-    }
+    }.also { if (it is HubSyncOutcome.Ok) com.folio.launcher.notebook.NotesOutbox.flush(app) }
 
     private suspend fun performSync(
         address: String,

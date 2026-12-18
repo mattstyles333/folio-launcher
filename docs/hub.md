@@ -4,6 +4,14 @@ Opagent now also talks to the owner's own hub (contract `opagent-hub-contract`, 
 mirror of the phone that holds the home lines, config and an outbox. The phone syncs in the
 background with WorkManager — no foreground service — and draws the lines the hub sends.
 
+## Notebook
+
+Typed notes and voice recordings wait in `noBackupFilesDir/notes/`, separated by hub address.
+The phone posts to `/v1/notes` or `/v1/notes/audio`. The hub transcribes through OpenAI and
+stores the transcript, not the recording. Only a 201 or 200 with the same id clears the file.
+Foreground and successful sync retry with increasing delays. After seven days tap Retry.
+Disconnect leaves files for that hub. No note content, audio or search terms go to diagnostics.
+
 ## Settings › Hub
 
 - **Address and token**: the hub's https address (e.g. `https://hub.example`) and the device token,

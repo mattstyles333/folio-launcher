@@ -10,7 +10,7 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
 - **No emulator.** Do not start, install to or drive an Android emulator or any virtual device (`adb` included) as proof. A
   change is seen on the owner's phone after release; say "not seen on a device" in reports until then.
 - **Do not add** (full list and reasons: `docs/do-not-add.md`): car surfaces, widget host, icon packs,
-  news/feed, accounts, ads, a microphone, network beyond Bing, GitHub releases and OpenCode.
+  news/feed, accounts, ads, microphone use outside held Notebook voice notes, network outside `docs/do-not-add.md`.
 - **OpenCode is the only server Opagent writes to, apart from the owner's hub.** Every OpenCode write is on a press — plain-https GETs (plus `/api/event` SSE while on screen) plus exactly five POSTs
   (`form/<id>/reply`, `permission/<id>/reply`, `/api/session`, `/api/session/<id>/prompt`, `/api/session/<id>/interrupt`), each sent once, never retried —
   EXCEPT the home refresh (off switch in Settings › OpenCode › Phone tools; one word, `refresh`; at most 24 a day);
@@ -27,7 +27,8 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
 
 One package per decision under `app/src/main/java/com/folio/launcher/`:
 
-- `home/` — print and Sessions home, pass layout/motion, Pulse Rail, the peek docket (`SessionPeek.kt`, `SessionPeekParts.kt`), sheet, rail, long-press menus.
+- `home/` — print, Notebook and Sessions home, pass layout/motion, Pulse Rail, the peek docket (`SessionPeek.kt`, `SessionPeekParts.kt`), sheet, rail, long-press menus.
+- `notebook/` — held voice notes only while Notebook is visible, typed notes, private queue and the owner's `/v1/notes` routes. No note content in logs or telemetry.
 - `data/` — state and edges: prefs, ranking, Bing, quotes, OpenCode client/board, search brain, ringer and DND.
 - `hub/` — the owner's hub link: `HubClient` (health and sync), `HubProtocol` (pure contract JSON), `HubSnapshot` (reuses the phone tools' readers), `HubStores` (event queue, state, config), `HubSync` (one sync at a time, connect/disconnect, status) and `HubScheduler` (WorkManager `hub-sync` / `hub-sync-now`).
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.

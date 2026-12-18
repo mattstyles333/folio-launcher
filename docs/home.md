@@ -213,6 +213,13 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
 
 ## Touch contracts
 
+With Settings › Hub connected, swipe right from the print for Notebook instead of Google.
+Swipe left or Back to return. The note list scrolls; Write and Hold to record replace the dock.
+The first hold asks for microphone permission. Hold again to speak, release to save. Recording
+stops on leaving the page or losing focus, or after ten minutes. Less than a second of audio
+is discarded. Tap a saved note to read it; Delete gives three seconds to undo.
+The Print and Sessions gestures below describe the layout without a hub.
+
 ### The app sheet, the grid and the rail
 
 - Swipe up on wallpaper/rail: app sheet follows the finger (layout/draw only — do not read

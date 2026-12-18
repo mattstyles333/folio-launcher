@@ -38,7 +38,7 @@ internal class HubClient(
     private val connectMs: Long = CONNECT_MS,
     private val readMs: Long = READ_MS,
 ) {
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    internal val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
         .readTimeout(readMs, TimeUnit.MILLISECONDS)
         .writeTimeout(readMs, TimeUnit.MILLISECONDS)
