@@ -22,8 +22,12 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
     private val alarms = app.getSystemService(AlarmManager::class.java)
     private val notices = app.getSystemService(NotificationManager::class.java)
     private val config get() = app.hubConfig.state.value
-    private val timer = PendingIntent.getBroadcast(
-        app, 1, Intent(app, RoutineReceiver::class.java).setAction("routine.next"), PendingIntent.FLAG_IMMUTABLE,
+    // A broadcast already dispatched by Android retains its keys even if a cold-start
+    // config emission replaces the alarm and trims stale replay entries before onReceive.
+    private fun timer(keys: Set<String>) = PendingIntent.getBroadcast(
+        app, 1, Intent(app, RoutineReceiver::class.java).setAction("routine.next")
+            .putExtra("scheduled", keys.toTypedArray()),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
     fun start() {
@@ -76,7 +80,10 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
     }
 
     @Synchronized fun receive(intent: Intent) {
-        if (intent.action == "routine.next") return replan(deliver = true)
+        if (intent.action == "routine.next") {
+            val scheduled = intent.getStringArrayExtra("scheduled").orEmpty().toSet()
+            return replan(delivery = scheduled)
+        }
         val day = LocalDate.now(config?.zone ?: return)
         val id = intent.getStringExtra("item") ?: return
         if (store.enabled && intent.getStringExtra("date") == day.toString() && id in store.posted(day) &&
@@ -87,15 +94,15 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
     // an inexact midnight broadcast may arrive after the first item of the new day.
     private var chainStarted = false
 
-    @Synchronized fun replan(deliver: Boolean = false, newWake: LocalDate? = null) = guardRoutine {
-        updatePlan(deliver, newWake)
+    @Synchronized fun replan(delivery: Set<String>? = null, newWake: LocalDate? = null) = guardRoutine {
+        updatePlan(delivery, newWake)
     }
 
-    private fun updatePlan(deliver: Boolean, newWake: LocalDate?) {
+    private fun updatePlan(delivery: Set<String>?, newWake: LocalDate?) {
         val current = config?.takeIf { store.enabled && it.routine != null }
         val now = Instant.now()
         val day = current?.let { now.atZone(it.zone).toLocalDate() }
-        val previous = store.pending
+        val previous = store.pending + delivery.orEmpty()
         val plan = if (current == null || day == null) emptyList() else {
             store.prune(day)
             listOf(day, day.plusDays(1)).flatMap {
@@ -112,9 +119,9 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
                 id in store.posted(date) -> false
                 nudge.time > now -> true
                 // A live chain can be delayed by Doze. Only trim stale persisted work on recovery.
-                !deliver && !chainStarted && nudge.time < now.minusSeconds(15 * 60L) -> false
+                delivery == null && !chainStarted && nudge.time < now.minusSeconds(15 * 60L) -> false
                 nudge.key !in previous && !(date == newWake && nudge.item.afterWakeMin != null) -> false
-                !deliver -> true
+                delivery == null -> true
                 else -> {
                     post(nudge, date, date.plusDays(1).atStartOfDay(current!!.zone).toInstant())
                     false
@@ -122,16 +129,17 @@ internal class RoutineAlarms(private val app: FolioApp, private val scope: Corou
             }
         }
         store.pending = next.map { it.key }.toSet()
+        val timer = timer(store.pending)
         if (day == null) alarms.cancel(timer)
         else {
             val midnight = day.plusDays(1).atStartOfDay(current.zone).toInstant()
-            schedule(minOf(midnight, next.firstOrNull()?.time ?: midnight).toEpochMilli())
+            schedule(minOf(midnight, next.firstOrNull()?.time ?: midnight).toEpochMilli(), timer)
         }
         chainStarted = day != null
         store.revision.value++
     }
 
-    private fun schedule(at: Long) {
+    private fun schedule(at: Long, timer: PendingIntent) {
         try {
             if (exact()) return alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, timer)
         } catch (_: SecurityException) {
