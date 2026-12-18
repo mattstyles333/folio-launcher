@@ -16,6 +16,9 @@ import com.folio.launcher.data.WallpaperRepository
 import com.folio.launcher.health.HealthReader
 import com.folio.launcher.hub.HubSync
 import com.folio.launcher.hub.ConfigPart
+import com.folio.launcher.hub.GymPart
+import com.folio.launcher.hub.HubEventsStore
+import com.folio.launcher.gym.GymStore
 import com.folio.launcher.hub.HubConfigStore
 import com.folio.launcher.hub.OutboxPart
 import com.folio.launcher.hub.snapshot
@@ -88,6 +91,8 @@ class FolioApp : Application() {
         private set
     internal lateinit var hubConfig: HubConfigStore
         private set
+    internal lateinit var gym: GymStore
+        private set
 
     internal val hubOrNull: HubSync?
         get() = if (::hub.isInitialized) hub else null
@@ -137,10 +142,13 @@ class FolioApp : Application() {
         signals = DeviceSignals(this)
         connectivity = Connectivity(this)
         hubConfig = HubConfigStore(this)
+        val events = HubEventsStore(this)
+        gym = GymStore(this, events)
         hub = HubSync(
             this, prefsStore, tidbitsStore, connectivity,
-            parts = listOf(ConfigPart(hubConfig), OutboxPart(this)),
-            clearConfig = hubConfig::clear,
+            eventsStore = events,
+            parts = listOf(ConfigPart(hubConfig), OutboxPart(this), GymPart(gym)),
+            clearConfig = { hubConfig.clear(); gym.clear() },
             healthSource = healthReader::snapshot,
         )
         hub.start()

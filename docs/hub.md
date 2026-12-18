@@ -74,7 +74,8 @@ Connect is available and every read is granted; background runs require backgrou
   on the home page while Opagent is in front; lines received in Settings, on another page or while
   locked wait until drawn, and a cold start before Prefs load replays what was drawn — and
   `tapped`/`dismissed`) and `routine_check`, file-backed in
-  `hub_events.json` (≤ 500, oldest dropped). Up to 200 go with the next sync and are removed only
+  `hub_events.json` (≤ 500, oldest non-Gym event dropped; if all 500 are workout events,
+  Gym asks for a sync before accepting another). Up to 200 go with the next sync and are removed only
   after a 200.
 
 ## What never leaves the phone

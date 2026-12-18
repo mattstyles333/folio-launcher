@@ -52,7 +52,8 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   logs or telemetry. Health Connect is read on-device only, only with the owner's grants in
   Settings › Health: sleep, steps, heart and workouts never reach logs or telemetry, and only
   readings, times and an exercise session's own title and type go to the owner's own hub and
-  allowed agents.
+  allowed agents. Gym Finish can separately save the session times as strength training with
+  `WRITE_EXERCISE`. The hub workout plan and open log are cached in `hub_gym.json`.
 - Never write that URL in code, tests, docs or commits. Never build an API key or server credential
   into the APK or CI: the repo and its Releases are public.
 - The OpenRouter key is pasted in Settings → Advanced → Jev and lives only in `Prefs`; the OpenCode

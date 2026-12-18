@@ -58,10 +58,9 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   so its "refused the password" line shows. Paging between the pages is the one sideways movement;
   vertical "home never scrolls" still holds.
 - The pager is Compose `HorizontalPager`, fed by the `PageLayout` in `HomeUiState` (`home/Pages.kt`,
-  resolved in `HomeViewModel`): N pages in the configured order, today `[Home, Sessions]` in Sessions
-  style with OpenCode set and Home alone with no pager otherwise (Print style or no OpenCode server).
-  Page content follows the page: Home draws the photograph, Sessions the pass; Notebook, Day and Gym
-  are not built yet and never in today's layout. The start page is Home (or Sessions when
+  resolved in `HomeViewModel`): N pages in the configured order. Home draws the photograph,
+  Sessions the pass in Sessions style with OpenCode set. Notebook and Gym require a configured hub.
+  The start page is Home (or Sessions when
   `startOnPass`). The wallpaper ground is one full-screen layer under the pages and does not slide;
   the frosted print and pass scrim fade in with the pager's offset relative to the Sessions page,
   read in draw only. Each page draws its own `ClockCluster` (the photograph's quote/Pulse Rail sits
@@ -212,6 +211,12 @@ centre punch-hole, 120 Hz AMOLED, gesture nav, rounded corners.
   still reads, and the blob itself is kept as `prefs_json_bad` (removed with the Jev key).
 
 ## Touch contracts
+
+Gym is available with a configured hub. Back returns home. Scroll vertically, hold a stepper
+to repeat, tap a logged set to edit or swipe it left to delete (three seconds to undo).
+An open workout keeps the visible page awake. The rest timer buzzes only on screen.
+The plan is cached in `hub_gym.json`; pending events replay in queue order by workout,
+exercise and set number. Finish requests immediate sync and an optional Health Connect copy.
 
 With Settings › Hub connected, swipe right from the print for Notebook instead of Google.
 Swipe left or Back to return. The note list scrolls; Write and Hold to record replace the dock.

@@ -18,7 +18,7 @@ no feed, no account. Primary device: Galaxy S23, Android 14+ (One UI), 6.1" 1080
 - **The hub (Settings › Hub) is the owner's own always-on mirror** (`docs/hub.md`, contract `opagent-hub-contract`): with its https address and device token saved, Opagent calls `GET /health` and `POST /v1/sync` (plain https, token only in the Authorization header to that address), syncs in the background with WorkManager (no foreground service), and draws the lines it sends; location is read in the background only with `ACCESS_BACKGROUND_LOCATION`; nothing of a session or notification text goes to the hub; no tool returns the hub address or token, and telemetry carries only status codes and counts.
 - **Never "always".** A permission is approved once (hold) or denied; "always" is never sent.
 - **Nothing of a session's content is logged.** No titles, text, prompts or URLs; telemetry carries names, codes and statuses only.
-- **Health Connect is read on-device only.** Sleep, steps, heart and workouts from Health Connect are read only with the owner's grants in Settings › Health; what is read is never logged or sent to telemetry and goes only to the owner's own hub and allowed agents, as readings, times and an exercise session's own title and type (never notes or routes).
+- **Health Connect:** Gym Finish can write a strength session with its own grant. Sleep, steps, heart and workouts are read only with the owner's grants in Settings › Health; what is read is never logged or sent to telemetry and goes only to the owner's own hub and allowed agents, as readings, times and an exercise session's own title and type (never notes or routes).
 - **No secrets in the build, the repo or prose.** Never build an API key or server credential into the APK or CI; never write
   the diagnostics URL in code, tests, docs or commits; the OpenRouter key and the OpenCode pair live only in `Prefs`. No cleartext.
 - **Release only through a tag.** Never `gh release create` by hand.
@@ -34,6 +34,7 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.
 - `phone/` — phone-tool MCP server for the owner's agents: handler, tools, link, coordinator.
 - `health/` — Health Connect reader (`HealthReader.kt`) and its permissions-rationale activity.
+- `gym/` — cached plan and optimistic workout log over the hub event queue; `home/GymPage.kt`, `health/GymHealth.kt`.
 - `update/` — self-updater; `safemode/` — crash-loop ledger, decision, bare home.
 - `settings/` — the one Settings screen and the OpenCode connect form.
 - `telemetry/`, `ui/`, `recents/`, `onboarding/` — diagnostics install, theme/icons, dock, first-run walk.

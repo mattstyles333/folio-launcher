@@ -8,12 +8,13 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * The hub's outgoing event queue, file-backed in `filesDir/hub_events.json`: at most 500 events
- * (oldest dropped), removed only after the hub answers a sync with 200, plus the line ids whose
+ * (oldest non-workout dropped), removed only after the hub answers a sync with 200, plus the line ids whose
  * `shown` event was already queued so each line id reports shown once. In memory and synchronous
  * to callers; disk writes are atomic and serial on one background thread. A damaged file is
  * removed rather than half-read.
@@ -34,11 +35,30 @@ internal class HubEventsStore(context: Context) {
         load()
     }
 
-    fun enqueue(event: JsonObject) {
-        synchronized(lock) {
-            addEvent(event)
-            persistLocked()
-        }
+    fun enqueue(event: JsonObject) = synchronized(lock) {
+        addEvent(event)
+        persistLocked()
+    }
+
+    /** Called off main. Don't expose a workout change to sync or the UI before its atomic write. */
+    fun saveWorkout(event: JsonObject): Boolean {
+        val gen = synchronized(lock) { epoch }
+        return writer.submit<Boolean> {
+            synchronized(lock) {
+                if (gen != epoch) return@synchronized false
+                val before = events.toList()
+                if (!addEvent(event)) return@synchronized false
+                val saved = runCatching {
+                    val raw = toJson().toString()
+                    raw.toByteArray().size <= MAX_FILE_BYTES && writeAtomic(file, temp, raw)
+                }.getOrDefault(false)
+                if (!saved) {
+                    events.clear()
+                    events.addAll(before)
+                }
+                saved
+            }
+        }.get()
     }
 
     /** Queues a `line_state: shown` for [lineId] unless one was already queued for that id. */
@@ -79,9 +99,14 @@ internal class HubEventsStore(context: Context) {
         writer.execute { deleteFiles() }
     }
 
-    private fun addEvent(event: JsonObject) {
+    private fun addEvent(event: JsonObject): Boolean {
+        if (events.size >= MAX_EVENTS) {
+            val disposable = events.indexOfFirst { (it["type"] as? JsonPrimitive)?.content?.startsWith("gym_") != true }
+            if (disposable < 0) return false
+            events.removeAt(disposable)
+        }
         events.add(event)
-        while (events.size > MAX_EVENTS) events.removeAt(0)
+        return true
     }
 
     private fun idOf(event: JsonObject): String? =
@@ -89,10 +114,11 @@ internal class HubEventsStore(context: Context) {
 
     private fun persistLocked() {
         val gen = epoch
-        val raw = toJson().toString()
         writer.execute {
-            val stale = synchronized(lock) { gen != epoch }
-            if (stale) return@execute
+            val raw = synchronized(lock) {
+                if (gen != epoch) return@execute
+                toJson().toString()
+            }
             writeAtomic(file, temp, raw)
         }
     }
@@ -254,7 +280,7 @@ internal object JsonObjectCodec {
             .getOrElse { JsonObject(emptyMap()) }
 }
 
-private fun writeAtomic(file: File, temp: File, raw: String) {
+private fun writeAtomic(file: File, temp: File, raw: String): Boolean {
     val moved = runCatching {
         temp.writeText(raw)
         try {
@@ -269,4 +295,5 @@ private fun writeAtomic(file: File, temp: File, raw: String) {
         }
     }.isSuccess
     if (!moved) runCatching { temp.delete() }
+    return moved
 }
