@@ -120,6 +120,7 @@ fun HomeScreen(
     onReorder: (Int, Int) -> Unit,
     onSetRinger: (RingerVisual) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenHealth: () -> Unit,
     onPickPhoto: () -> Unit,
     onSetDefault: () -> Unit,
     onSkipRole: () -> Unit,
@@ -272,6 +273,7 @@ fun HomeScreen(
         }
     }
     val notebookShown = pagerState?.settledPage?.let { pages[it] == HomePage.Notebook } == true
+    val dayShown = pagerState?.settledPage?.let { pages[it] == HomePage.Day } == true
     val gymShown = pagerState?.settledPage?.let { pages[it] == HomePage.Gym } == true
     val passPageShown = rememberUpdatedState(onPassPageShown)
     LaunchedEffect(showPass) { passPageShown.value(showPass) }
@@ -363,7 +365,8 @@ fun HomeScreen(
         flashLook = false
     }
 
-    LaunchedEffect(idleEpoch) {
+    // A notification can launch the process before the first prefs-backed layout.
+    if (requestedPage == null || state.pageLayoutReady) LaunchedEffect(idleEpoch) {
         if (idleEpoch == 0) return@LaunchedEffect
         searchOpen = false
         askOpen = false
@@ -554,7 +557,7 @@ fun HomeScreen(
 
         BackHandler(
             enabled = boardOpen || state.peek != null || searchOpen || askOpen || pull.showing ||
-                pinSlot >= 0 || showPass || notebookShown || gymShown,
+                pinSlot >= 0 || showPass || notebookShown || gymShown || dayShown,
         ) {
             when {
                 // The board is the topmost thing home can show (brief sh-2a): Back closes it first.
@@ -574,7 +577,7 @@ fun HomeScreen(
                 pull.locked -> animateSheetTo(peekSheetPx)
                 pull.showing -> collapse()
                 // After the overlays (and the sheet), Back on the pass page returns to the print.
-                showPass || notebookShown || gymShown -> moveToPage(homeIndex)
+                showPass || notebookShown || gymShown || dayShown -> moveToPage(homeIndex)
                 else -> collapse()
             }
         }
@@ -968,14 +971,14 @@ fun HomeScreen(
                     HomePage.Sessions -> passPage()
                     HomePage.Notebook -> NotebookPage(notebookShown && !ps.isScrollInProgress && gesturesEnabled && sheetAtRest)
                     HomePage.Gym -> GymPage(gymShown && !ps.isScrollInProgress && gesturesEnabled && sheetAtRest)
-                    HomePage.Day -> Box(Modifier.fillMaxSize())
+                    HomePage.Day -> DayPage(dayShown && !ps.isScrollInProgress && gesturesEnabled && sheetAtRest, onOpenHealth)
                 }
             }
         } else {
             printPage()
         }
 
-        if (!notebookShown && !gymShown) Box(
+        if (!notebookShown && !gymShown && !dayShown) Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()

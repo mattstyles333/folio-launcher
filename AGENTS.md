@@ -36,7 +36,7 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 - `phone/` — phone-tool MCP server for the owner's agents: handler, tools, link, coordinator.
 - `health/` — Health Connect reader (`HealthReader.kt`) and its permissions-rationale activity.
 - `gym/` — cached plan and optimistic workout log over the hub event queue; `home/GymPage.kt`, `health/GymHealth.kt`.
-- `routine/` — offline hub plan, wake and ticks, alarms and Opagent's only notifications (Routine).
+- `routine/` — offline hub plan, wake and ticks, alarms and Opagent's only notifications (Routine); `home/DayPage.kt` shows the checklist and health.
 - `update/` — self-updater; `safemode/` — crash-loop ledger, decision, bare home.
 - `settings/` — the one Settings screen and the OpenCode connect form.
 - `telemetry/`, `ui/`, `recents/`, `onboarding/` — diagnostics install, theme/icons, dock, first-run walk.

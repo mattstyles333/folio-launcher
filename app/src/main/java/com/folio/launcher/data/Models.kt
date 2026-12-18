@@ -214,6 +214,7 @@ data class HomeUiState(
      * in Sessions style with OpenCode configured); hub config and place profiles feed it later.
      */
     val pageLayout: PageLayout = HomeOnlyLayout,
+    val pageLayoutReady: Boolean = false,
     /** Pass animation pacing chosen in Settings › Home. */
     val motionSpeed: MotionSpeed = MotionSpeed.Normal,
     /** Focus clip: while true, non-rush buzzing pauses and waiting tickets tuck under a clip. */

@@ -128,7 +128,7 @@ class MainActivity : ComponentActivity() {
                 var passPage by remember { mutableStateOf(false) }
                 val backStack by nav.currentBackStackEntryAsState()
                 val screenLabel = when {
-                    backStack?.destination?.route == "settings" -> "settings"
+                    backStack?.destination?.route == "settings?start={start}" -> "settings"
                     state.onboarding != null -> "onboarding"
                     state.peek != null -> "docket"
                     passPage -> "home_pass"
@@ -299,6 +299,7 @@ class MainActivity : ComponentActivity() {
                             onReorder = { from, to -> viewModel.reorderRail(from, to) },
                             onSetRinger = { viewModel.setRinger(it) },
                             onOpenSettings = { nav.navigate("settings") },
+                            onOpenHealth = { nav.navigate("settings?start=health") },
                             onPickPhoto = { openPhotoPicker() },
                             onSetDefault = { openHomeRole() },
                             onSkipRole = { viewModel.skipRole() },
@@ -352,9 +353,13 @@ class MainActivity : ComponentActivity() {
                             onPassPageShown = { passPage = it },
                         )
                     }
-                    composable("settings") {
+                    composable(
+                        "settings?start={start}",
+                        arguments = listOf(androidx.navigation.navArgument("start") { defaultValue = "main" }),
+                    ) { entry ->
                         val settingsLifecycle = LocalLifecycleOwner.current.lifecycle
                         SettingsScreen(
+                            startHealth = entry.arguments?.getString("start") == "health",
                             state = state,
                             onBack = { nav.popToHome() },
                             onPickPhoto = { openPhotoPicker() },
