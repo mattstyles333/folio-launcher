@@ -21,11 +21,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.folio.launcher.FolioApp
+import com.folio.launcher.routine.Nudge
 import com.folio.launcher.routine.RoutinePlanner
 import com.folio.launcher.routine.zone
 import com.folio.launcher.ui.PrintInk
@@ -51,7 +54,7 @@ internal fun ColumnScope.RoutineSettings(accent: Color, connected: Boolean, back
         }
     }
 
-    Text("Routine", color = PrintInk, fontSize = 28.sp)
+    Text("Routine", color = PrintInk, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Light, fontSize = 28.sp)
     Spacer(Modifier.height(28.dp))
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         val summary = when {
@@ -70,7 +73,9 @@ internal fun ColumnScope.RoutineSettings(accent: Color, connected: Boolean, back
                 val detail = when {
                     item.id in store.ticks(day) -> "Done ✓"
                     time == null && wake == null && item.afterWakeMin != null -> "Waits for your first unlock"
+                    item.id in store.posted(day) -> "Nudge sent"
                     !store.enabled || !allowed || !item.notify -> "No nudge"
+                    time != null && Nudge(item, time).key in store.pending -> "Will nudge"
                     time == null || time <= now -> "Missed"
                     else -> "Will nudge"
                 }
@@ -83,8 +88,8 @@ internal fun ColumnScope.RoutineSettings(accent: Color, connected: Boolean, back
         SettingsRow("Notifications", if (allowed) "Allowed" else "Tap to allow") {
             if (Build.VERSION.SDK_INT >= 33 &&
                 app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                !context.getSharedPreferences("routine", 0).getBoolean("asked", false)) {
-                context.getSharedPreferences("routine", 0).edit().putBoolean("asked", true).apply()
+                !store.askedForNotifications) {
+                store.askedForNotifications = true
                 request.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))
         }
