@@ -57,7 +57,7 @@ internal class NotesOutbox(private val app: FolioApp, address: String) {
 
     fun begin(): File {
         check(recording == null)
-        return newFile("m4a").also { recording = it }
+        return newFile("aac").also { recording = it }
     }
 
     fun finish() {
@@ -76,7 +76,7 @@ internal class NotesOutbox(private val app: FolioApp, address: String) {
     }
 
     fun pending() = dir.listFiles().orEmpty().filter {
-        it != recording && it.extension in setOf("txt", "m4a")
+        it != recording && it.extension in setOf("txt", "aac")
     }.map(::Pending).sortedByDescending { it.time }
 
     fun changed() {

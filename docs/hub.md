@@ -7,7 +7,9 @@ background with WorkManager — no foreground service — and draws the lines th
 ## Notebook
 
 Typed notes and voice recordings wait in `noBackupFilesDir/notes/`, separated by hub address.
-The phone posts to `/v1/notes` or `/v1/notes/audio`. The hub transcribes through OpenAI and
+The phone keeps AAC frames in ADTS so a process interruption doesn't strand an unfinished MP4.
+It packages complete frames as MPEG-4 for upload, without re-encoding. The phone posts to
+`/v1/notes` or `/v1/notes/audio`. The hub transcribes through OpenAI and
 stores the transcript, not the recording. Only a 201 or 200 with the same id clears the file.
 Foreground and successful sync retry with increasing delays. After seven days tap Retry.
 Disconnect leaves files for that hub. No note content, audio or search terms go to diagnostics.

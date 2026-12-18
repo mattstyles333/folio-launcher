@@ -78,7 +78,7 @@ private fun Notebook(queue: NotesOutbox, visible: Boolean) {
         TextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search notes") })
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(pending) { item ->
-                val kind = if (item.file.extension == "m4a") "Voice note" else "Written note"
+                val kind = if (item.file.extension == "aac") "Voice note" else "Written note"
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("$kind · ${stamp.format(item.time)} · ${if (item.failed) "Failed" else "Pending"}",
                         Modifier.weight(1f).padding(vertical = 12.dp), style = DocketSmallStyle, color = PrintInk)
@@ -154,10 +154,11 @@ private fun RecordSlab(queue: NotesOutbox, visible: Boolean) {
     val context = LocalContext.current
     val mic = remember(queue) { NotesRecorder(context, queue) }
     val permission = Manifest.permission.RECORD_AUDIO
+    val prefs = remember { context.getSharedPreferences("notebook", 0) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        prefs.edit().putBoolean("denied", !it).apply()
         mic.message = if (it) "Hold again to record" else "Allow microphone in App info to record"
     }
-    val prefs = remember { context.getSharedPreferences("notebook", 0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val enabled = visible && LocalWindowInfo.current.isWindowFocused &&
         lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED
@@ -171,13 +172,13 @@ private fun RecordSlab(queue: NotesOutbox, visible: Boolean) {
                 val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
                 if (held.id != down.id || lifecycle.currentState != Lifecycle.State.RESUMED) return@awaitEachGesture
                 if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
-                    if (!prefs.getBoolean("asked", false)) {
-                        prefs.edit().putBoolean("asked", true).apply()
+                    if (!prefs.getBoolean("denied", false)) {
                         launcher.launch(permission)
                     } else mic.message = "Allow microphone in App info to record"
                     return@awaitEachGesture
                 }
                 try {
+                    if (prefs.getBoolean("denied", false)) prefs.edit().remove("denied").apply()
                     mic.start()
                     while (mic.active) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break

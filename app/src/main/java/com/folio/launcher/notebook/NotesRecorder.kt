@@ -27,7 +27,8 @@ internal class NotesRecorder(private val context: Context, private val queue: No
             val mic = MediaRecorder(context)
             device = mic
             mic.setAudioSource(MediaRecorder.AudioSource.MIC)
-            mic.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            // ADTS frames survive process death without a final MP4 index. Mux on upload.
+            mic.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS)
             mic.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             mic.setAudioChannels(1)
             mic.setAudioSamplingRate(44100)

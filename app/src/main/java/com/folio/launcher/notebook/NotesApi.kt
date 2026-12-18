@@ -69,11 +69,21 @@ internal class NotesApi(private val app: FolioApp, val address: String) {
     suspend fun send(file: File, time: Instant): Boolean {
         val id = file.nameWithoutExtension
         val meta = JSONObject().put("id", id).put("created_at", time.toString())
-        val voice = file.extension == "m4a"
-        val body = if (voice) MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("meta", meta.toString())
-            .addFormDataPart("audio", "note.m4a", file.asRequestBody("audio/mp4".toMediaType()))
-            .build() else meta.put("text", file.readText()).json()
-        return request(if (voice) "audio" else "", method = "POST", body = body) { it.getString("id") == id } == true
+        if (file.extension == "txt") {
+            return request(method = "POST", body = meta.put("text", file.readText()).json()) {
+                it.getString("id") == id
+            } == true
+        }
+        val upload = File("$file.mp4")
+        try {
+            packageAudio(file, upload)
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("meta", meta.toString())
+                .addFormDataPart("audio", "note.m4a", upload.asRequestBody("audio/mp4".toMediaType()))
+                .build()
+            return request("audio", method = "POST", body = body) { it.getString("id") == id } == true
+        } finally {
+            upload.delete()
+        }
     }
 }
