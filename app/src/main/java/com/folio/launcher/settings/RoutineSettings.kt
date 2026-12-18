@@ -3,7 +3,6 @@ package com.folio.launcher.settings
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.folio.launcher.FolioApp
@@ -50,7 +50,7 @@ internal fun ColumnScope.RoutineSettings(accent: Color, connected: Boolean, back
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { engine.replan() }
     fun open(intent: Intent) {
         runCatching { context.startActivity(intent) }.onFailure {
-            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}")))
+            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${app.packageName}".toUri()))
         }
     }
 
@@ -94,7 +94,7 @@ internal fun ColumnScope.RoutineSettings(accent: Color, connected: Boolean, back
             } else open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))
         }
         SettingsRow("Exact times", if (exact) "Allowed" else "Nudges may be a few minutes late — tap to allow") {
-            open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${app.packageName}")))
+            open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${app.packageName}".toUri()))
         }
     }
     SettingsBack(accent, back)
