@@ -257,7 +257,7 @@ client-MCP phone socket, the five writes and the home refresh.
   `automatic_updates` and anything under Updates, diagnostics, the phone-tools master switch and
   per-tool switches, and every home-refresh field (`homeRefresh`, its counters and timestamps) —
   a tool that could write a refresh counter would defeat its cap. Each key is its own branch
-  calling the ViewModel setter Settings uses; the tool writes no prefs itself.
+  calling the same setter as Settings and the hub; the tool writes no prefs itself.
 - `layout_set` (`pins`, `hide`, `unhide`, all optional, at least one; no permission) changes the
   dock and hidden apps. `pins` is exactly four installed, launchable package names from Opagent's
   app repository, in order, with no duplicates; `hide` and `unhide` are arrays of installed

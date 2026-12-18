@@ -29,7 +29,7 @@ One package per decision under `app/src/main/java/com/folio/launcher/`:
 
 - `home/` — print and Sessions home, pass layout/motion, Pulse Rail, the peek docket (`SessionPeek.kt`, `SessionPeekParts.kt`), sheet, rail, long-press menus.
 - `data/` — state and edges: prefs, ranking, Bing, quotes, OpenCode client/board, search brain, ringer and DND.
-- `hub/` — the owner's hub link: `HubClient` (health and sync), `HubProtocol` (pure contract JSON), `HubSnapshot` (reuses the phone tools' readers), `HubStores` (event queue, state, config), `HubSync` (one sync at a time, connect/disconnect, status) and `HubScheduler` (WorkManager `hub-sync` / `hub-sync-now`).
+- `hub/` — the owner's hub link: `HubClient`, `HubProtocol`, `HubSnapshot`, `HubStores` (events and state), `HubSync` (serial sync), `HubSyncPart` (config and allowlisted settings/layout outbox with Undo; registered in `FolioApp`) and `HubScheduler` (WorkManager).
 - `search/` — search overlay, Ask overlay and the OpenCode Ask pane.
 - `phone/` — phone-tool MCP server for the owner's agents: handler, tools, link, coordinator.
 - `health/` — Health Connect reader (`HealthReader.kt`) and its permissions-rationale activity.

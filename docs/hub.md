@@ -39,8 +39,9 @@ Built from what Opagent already reads; every field optional, absent means unknow
 status (`screen`, `battery`, `ringer`, `dnd`), `location` (permission rules above), `place`
 (`placeSource`, null until places are wired), `calendar` (next 24 h, ≤ 10, titles and times only),
 `notifications` (grouped by app and conversation title, `since` and `count`, **no message,
-subject or notification text**, ≤ 20), `media` and `health` (`healthSource`, null until Health Connect is
-wired). `trigger` is `periodic`, `unlock` or `manual`.
+subject or notification text**, ≤ 20), `media` and `health` (today and yesterday only when Health
+Connect is available and every read is granted; background runs require background access too).
+`trigger` is `periodic`, `unlock` or `manual`.
 
 ## Lines, config and events
 
@@ -51,8 +52,13 @@ wired). `trigger` is `periodic`, `unlock` or `manual`.
   New kinds `routine`, `gym`, `health`; actions `open_page:<home|sessions|day|gym|notebook>` and
   `check:<id>`; `talk` is dropped with a note for now; `starts_at` waits, `place` draws only while
   the current place matches. `check:` on tap marks the line tapped and queues `routine_check` for
-  today. `config` is written to `hub_config.json` with its version (no consumer yet). `outbox` is
-  ignored and never acked (slice p1b).
+  today. `hub_config.json` keeps the last readable config. Its `pages.order` orders available pages.
+- A connected hub (e.g. `https://hub.example`) can change Opagent's settings and layout through
+  the same allowlist as the phone tools. Changes appear under **Changed by an agent** with a Hub
+  label and Undo. `hub_receipts.json` records IDs before execution, never payloads. The next sync
+  reports done or failed; an interrupted command counts as failed rather than running twice.
+  Disconnect retains receipts for replay protection. Expired items, `notify` and unknown kinds
+  get no acknowledgement.
 - Events: `line_state` (`shown` once per line id, reported by the visible home renderer — the rows
   actually drawn within its font-scale limit and the quote slot, keyed on the rendered line's id,
   on the home page while Opagent is in front; lines received in Settings, on another page or while

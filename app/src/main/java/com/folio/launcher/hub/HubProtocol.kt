@@ -22,11 +22,11 @@ import kotlinx.serialization.json.putJsonObject
 /** The hub's lines block in a sync reply: a whole new set and its version. */
 internal data class HubLines(val version: String, val items: List<JsonObject>)
 
-/** The parts of a 200 /v1/sync reply the phone uses; outbox is ignored (slice p1b). */
+/** Core fields and the original 200 response for registered parts. */
 internal data class HubResponse(
     val acceptedEvents: Int,
     val lines: HubLines?,
-    val config: JsonObject?,
+    val raw: JsonObject,
 )
 
 /**
@@ -86,7 +86,7 @@ internal object HubProtocol {
         model: String?,
         sentAtMs: Long,
         linesVersion: String?,
-        configVersion: String?,
+        fields: Map<String, JsonElement>,
         snapshot: JsonObject?,
         events: List<JsonObject>,
     ): JsonObject = buildJsonObject {
@@ -97,10 +97,10 @@ internal object HubProtocol {
         }
         put("sent_at", iso(sentAtMs))
         if (linesVersion.isNullOrEmpty()) put("lines_version", JsonNull) else put("lines_version", linesVersion)
-        if (configVersion.isNullOrEmpty()) put("config_version", JsonNull) else put("config_version", configVersion)
+        fields.forEach { (key, value) -> put(key, value) }
         if (snapshot != null) put("snapshot", snapshot) else put("snapshot", JsonNull)
         putJsonArray("events") { events.forEach { add(it) } }
-        putJsonArray("acks") {}
+        if ("acks" !in fields) putJsonArray("acks") {}
     }
 
     fun parseSyncResponse(body: String): HubResponse? {
@@ -112,8 +112,7 @@ internal object HubProtocol {
             val items = (obj["items"] as? JsonArray)?.mapNotNull { it as? JsonObject }
             if (version != null && items != null) HubLines(version, items) else null
         }
-        val config = root["config"] as? JsonObject
-        return HubResponse(acceptedEvents = accepted, lines = lines, config = config)
+        return HubResponse(acceptedEvents = accepted, lines = lines, raw = root)
     }
 
     /** The `/health` body is the hub's own: `{"ok":true,...}`. Anything else is not the hub. */

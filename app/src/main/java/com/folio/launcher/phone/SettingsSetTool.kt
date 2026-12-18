@@ -190,7 +190,7 @@ internal class SettingsSetTool(
         id = UUID.randomUUID().toString(),
         atMs = System.currentTimeMillis(),
         tool = NAME,
-        line = line,
+        line = if (hands()?.hubLive != null) "Hub: $line" else line,
         settingKey = settingKey,
         previousString = previousString,
         previousBool = previousBool,
