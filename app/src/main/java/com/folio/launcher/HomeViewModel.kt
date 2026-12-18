@@ -333,7 +333,6 @@ class HomeViewModel(
         openCode.pollNow()
         phone.refreshPermissions()
         tidbitsStore.prune(System.currentTimeMillis())
-        app.hub.noteShown(System.currentTimeMillis())
         val grants = access.grants()
         val wasGranted = extra.value.grants.usage
         extra.value = extra.value.copy(

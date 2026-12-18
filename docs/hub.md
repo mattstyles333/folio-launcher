@@ -52,8 +52,9 @@ wired). `trigger` is `periodic`, `unlock` or `manual`.
   the current place matches. `check:` on tap marks the line tapped and queues `routine_check` for
   today. `config` is written to `hub_config.json` with its version (no consumer yet). `outbox` is
   ignored and never acked (slice p1b).
-- Events: `line_state` (`shown` once per drawn line id while Opagent is in front — the three live
-  lines and the quote — and `tapped`/`dismissed`) and `routine_check`, file-backed in
+- Events: `line_state` (`shown` once per line id the home actually drew while Opagent is in front —
+  the three live lines and the quote; lines received in Settings or while locked wait until the
+  home draws them — and `tapped`/`dismissed`) and `routine_check`, file-backed in
   `hub_events.json` (≤ 500, oldest dropped). Up to 200 go with the next sync and are removed only
   after a 200.
 
