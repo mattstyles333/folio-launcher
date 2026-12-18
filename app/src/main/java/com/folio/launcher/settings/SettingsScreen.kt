@@ -79,7 +79,7 @@ import com.folio.launcher.update.UpdatePanel
 import com.folio.launcher.update.UpdateStep
 
 /** The three pages of Settings: the main list, and the sub-pages it opens. */
-private enum class SettingsPage { Main, Advanced, PhoneTools }
+private enum class SettingsPage { Main, Advanced, PhoneTools, Health }
 
 @Composable
 fun SettingsScreen(
@@ -147,6 +147,7 @@ fun SettingsScreen(
     val mainScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     val advancedScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     val phoneScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val healthScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     LaunchedEffect(state.brain) {
         val key = pendingKey ?: return@LaunchedEffect
         when (state.brain) {
@@ -346,6 +347,12 @@ fun SettingsScreen(
                     }
 
                     SectionLabel("PHONE")
+                    SettingsRow(
+                        "Health",
+                        "Sleep, steps, heart and workouts from Health Connect",
+                    ) {
+                        if (!overlayOpen) page = SettingsPage.Health
+                    }
                     // One switch for the automatic updater, then one line of status with the three
                     // things a finger can do by hand: check, download, install.
                     SwitchRow(
@@ -438,6 +445,11 @@ fun SettingsScreen(
                 onOpenUsageAccess = onOpenUsageAccess,
                 onOpenNotificationAccess = onOpenNotificationAccess,
                 onUndoAgentChange = onUndoAgentChange,
+                onBackToSettings = { page = SettingsPage.Main },
+            )
+            SettingsPage.Health -> SettingsHealthPage(
+                scroll = healthScroll,
+                accent = state.accent,
                 onBackToSettings = { page = SettingsPage.Main },
             )
         }

@@ -38,7 +38,10 @@ The full "do not add" list. The short form and its pointer are in `AGENTS.md`; t
   key or any token. Two things are stored on the phone: lines an agent sends with `home_show` in
   `tidbits.json` to be drawn, and the last 20 agent changes in their own `folio_agent_changes`
   DataStore (time, tool, a human line with setting names and app labels only, and undo data);
-  neither reaches logs or telemetry.
+  neither reaches logs or telemetry. Health Connect is read on-device only, only with the owner's
+  grants in Settings › Health: sleep, steps, heart and workouts never reach logs or telemetry, and
+  only readings, times and an exercise session's own title and type go to the owner's own hub and
+  allowed agents.
 - Never write that URL in code, tests, docs or commits. Never build an API key or server credential
   into the APK or CI: the repo and its Releases are public.
 - The OpenRouter key is pasted in Settings → Advanced → Jev and lives only in `Prefs`; the OpenCode

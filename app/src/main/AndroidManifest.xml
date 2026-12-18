@@ -22,6 +22,16 @@
     <!-- Phone tools: the `calendar` tool (off by default) reads the owner's events only when an
          agent calls it while Opagent is on screen. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- Health Connect (Settings › Health): read-only, on-device health data the Google Health app
+         writes; nothing read is logged or sent to telemetry. Background reading is its own grant. -->
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE_VARIABILITY" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- Opagent updates itself from its own GitHub Release (Settings › Updates): the one-time
          "install unknown apps" allow, and silent installs for an app updating itself. -->
@@ -83,6 +93,8 @@
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="smsto" />
         </intent>
+        <!-- Health Connect on Android 13 and lower is an app, not a framework module. -->
+        <package android:name="com.google.android.apps.healthdata" />
     </queries>
 
     <application
@@ -148,5 +160,26 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Health Connect's privacy-policy link: plain-text rationale of what is read and where
+             it goes. Android 13 and lower use the activity; Android 14+ the alias below. -->
+        <activity
+            android:name=".health.HealthRationaleActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Folio">
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+            </intent-filter>
+        </activity>
+        <activity-alias
+            android:name=".health.ViewPermissionUsageActivity"
+            android:exported="true"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE"
+            android:targetActivity=".health.HealthRationaleActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
     </application>
 </manifest>
