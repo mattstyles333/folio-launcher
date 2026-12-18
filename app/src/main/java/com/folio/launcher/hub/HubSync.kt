@@ -20,7 +20,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -177,7 +177,11 @@ internal class HubSync(
                 quoteTick.value = now
                 val next = nextTrailingTransition(now)
                 val wait = if (next != null) (next - now).coerceIn(MIN_TICK_MS, MAX_TICK_MS) else MAX_TICK_MS
-                delay(wait)
+                // A store change (a new quote with an earlier start) wakes the ticker to reschedule.
+                val snap = tidbitsStore.state.value
+                withTimeoutOrNull(wait) {
+                    tidbitsStore.state.first { it != snap }
+                }
             }
         }
     }
